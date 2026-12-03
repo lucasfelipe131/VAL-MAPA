@@ -26,30 +26,56 @@ export const TIPOS_ONUS = {
 }
 const TRANSMISSOES = new Set(['compra_venda', 'doacao', 'heranca_partilha', 'permuta', 'dacao_em_pagamento', 'arrematacao_adjudicacao', 'usucapiao', 'integralizacao_capital'])
 
-// --- esquema da saída (saída estruturada: todo objeto fechado e com todos os campos; "" ou null quando não há) -----
-const S = { type: 'string' }, B = { type: 'boolean' }, N = { anyOf: [{ type: 'number' }, { type: 'null' }] }
+// --- esquema da saída --------------------------------------------------------------------------------
+// Saída estruturada enxuta: listas de valores (tipos de ato e de ônus) e números que aceitam nulo deixam a gramática
+// grande demais para a API ("compiled grammar is too large"). Então os tipos vão como texto livre com a lista na
+// descrição, os números usam 0 para "não há", e normalizarLeitura() confere tudo no servidor.
+const S = { type: 'string' }, B = { type: 'boolean' }, N = { type: 'number' }
+const txt = description => ({ type: 'string', description })
 const obj = props => ({ type: 'object', properties: props, required: Object.keys(props), additionalProperties: false })
 const lista = items => ({ type: 'array', items })
-const um = valores => ({ type: 'string', enum: valores })
 export const ESQUEMA_MATRICULA = obj({
   ehMatricula: B,
-  legibilidade: um(['boa', 'parcial', 'ruim']),
+  legibilidade: txt('boa, parcial ou ruim'),
   observacaoLeitura: S,
   imovel: obj({
-    matricula: S, cartorio: S, cns: S, comarca: S, municipio: S, uf: S, denominacao: S, rural: B, areaHa: N, areaTexto: S,
+    matricula: S, cartorio: S, cns: S, comarca: S, municipio: S, uf: S, denominacao: S, rural: B, areaHa: { type: 'number', description: 'hectares; 0 se não der para saber' }, areaTexto: S,
     codigoIncra: S, nirf: S, car: S, certificacaoIncra: S, georreferenciado: B, matriculaOrigem: S, encerrada: B, motivoEncerramento: S, dataCertidao: S
   }),
-  atos: lista(obj({ ato: S, data: S, tipo: um(TIPOS_ATO), resumo: S, valor: N, moeda: S, partes: lista(obj({ nome: S, papel: S })), cancelaAtos: lista(S) })),
+  atos: lista(obj({ ato: S, data: S, tipo: txt(`um destes: ${TIPOS_ATO.join(', ')}`), resumo: S, valor: { type: 'number', description: '0 se não houver valor' }, moeda: S, partes: lista(obj({ nome: S, papel: S })), cancelaAtos: lista(S) })),
   proprietarios: lista(obj({
-    nome: S, tipo: um(['pessoa', 'empresa', 'espolio', 'outro']), fracao: S, percentual: N, conjuge: S, regimeBens: S,
+    nome: S, tipo: txt('pessoa, empresa, espolio ou outro'), fracao: S, percentual: { type: 'number', description: '0 a 100; 0 se não der para saber' }, conjuge: S, regimeBens: S,
     atoAquisicao: S, formaAquisicao: S, dataAquisicao: S, valorAquisicao: N
   })),
   onus: lista(obj({
-    ato: S, tipo: um(Object.keys(TIPOS_ONUS)), descricao: S, credor: S, devedor: S, valor: N, moeda: S, titulo: S, grau: S,
+    ato: S, tipo: txt(`um destes: ${Object.keys(TIPOS_ONUS).join(', ')}`), descricao: S, credor: S, devedor: S, valor: N, moeda: S, titulo: S, grau: S,
     dataRegistro: S, vencimento: S, processo: S, cancelado: B, canceladoPor: S
   })),
-  alertas: lista(obj({ nivel: um(['critico', 'atencao', 'info']), texto: S, ato: S }))
+  alertas: lista(obj({ nivel: txt('critico, atencao ou info'), texto: S, ato: S }))
 })
+
+// confere e completa a leitura (tipos fora da lista viram "outro", 0 vira "sem valor", campos que faltarem ficam
+// vazios); vale tanto para a saída estruturada quanto para o JSON em texto da segunda tentativa
+const texto = v => (typeof v === 'string' ? v.trim() : v === null || v === undefined ? '' : String(v))
+const numero = v => { const n = typeof v === 'number' ? v : Number(String(v ?? '').replace(/\./g, '').replace(',', '.')); return Number.isFinite(n) && n !== 0 ? n : null }
+const umDe = (v, opcoes, padrao) => { const s = texto(v).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[\s-]+/g, '_'); return opcoes.includes(s) ? s : padrao }
+const arr = v => (Array.isArray(v) ? v : [])
+export function normalizarLeitura(x = {}) {
+  const im = x.imovel || {}
+  return {
+    ehMatricula: x.ehMatricula !== false, legibilidade: umDe(x.legibilidade, ['boa', 'parcial', 'ruim'], 'boa'), observacaoLeitura: texto(x.observacaoLeitura),
+    imovel: { matricula: texto(im.matricula), cartorio: texto(im.cartorio), cns: texto(im.cns), comarca: texto(im.comarca), municipio: texto(im.municipio), uf: texto(im.uf), denominacao: texto(im.denominacao),
+      rural: im.rural !== false, areaHa: numero(im.areaHa), areaTexto: texto(im.areaTexto), codigoIncra: texto(im.codigoIncra), nirf: texto(im.nirf), car: texto(im.car), certificacaoIncra: texto(im.certificacaoIncra),
+      georreferenciado: im.georreferenciado === true, matriculaOrigem: texto(im.matriculaOrigem), encerrada: im.encerrada === true, motivoEncerramento: texto(im.motivoEncerramento), dataCertidao: texto(im.dataCertidao) },
+    atos: arr(x.atos).map(a => ({ ato: texto(a?.ato), data: texto(a?.data), tipo: umDe(a?.tipo, TIPOS_ATO, 'outro'), resumo: texto(a?.resumo), valor: numero(a?.valor), moeda: texto(a?.moeda),
+      partes: arr(a?.partes).map(p => ({ nome: texto(p?.nome), papel: texto(p?.papel) })), cancelaAtos: arr(a?.cancelaAtos).map(texto).filter(Boolean) })),
+    proprietarios: arr(x.proprietarios).map(p => ({ nome: texto(p?.nome), tipo: umDe(p?.tipo, ['pessoa', 'empresa', 'espolio', 'outro'], 'pessoa'), fracao: texto(p?.fracao), percentual: numero(p?.percentual),
+      conjuge: texto(p?.conjuge), regimeBens: texto(p?.regimeBens), atoAquisicao: texto(p?.atoAquisicao), formaAquisicao: texto(p?.formaAquisicao), dataAquisicao: texto(p?.dataAquisicao), valorAquisicao: numero(p?.valorAquisicao) })).filter(p => p.nome),
+    onus: arr(x.onus).map(o => ({ ato: texto(o?.ato), tipo: umDe(o?.tipo, Object.keys(TIPOS_ONUS), 'outro'), descricao: texto(o?.descricao), credor: texto(o?.credor), devedor: texto(o?.devedor), valor: numero(o?.valor),
+      moeda: texto(o?.moeda), titulo: texto(o?.titulo), grau: texto(o?.grau), dataRegistro: texto(o?.dataRegistro), vencimento: texto(o?.vencimento), processo: texto(o?.processo), cancelado: o?.cancelado === true, canceladoPor: texto(o?.canceladoPor) })),
+    alertas: arr(x.alertas).map(a => ({ nivel: umDe(a?.nivel, ['critico', 'atencao', 'info'], 'info'), texto: texto(a?.texto), ato: texto(a?.ato) })).filter(a => a.texto)
+  }
+}
 
 export const SISTEMA_MATRICULA = `Você lê certidões de matrícula de imóveis do Registro de Imóveis do Brasil para a equipe comercial do VAL, que compra grãos, arrenda e aceita áreas em garantia no Rio Grande do Sul. Transcreva o que está escrito, sem inventar nem completar.
 
@@ -190,22 +216,27 @@ export function createLeitorMatricula({ cliente = null, apiKey = process.env.ANT
     const conteudo = arquivos.map(a => (a.ext === 'pdf'
       ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: a.dados.toString('base64') } }
       : { type: 'image', source: { type: 'base64', media_type: TIPOS_ARQ_MATRICULA[a.ext], data: a.dados.toString('base64') } }))
-    conteudo.push({ type: 'text', text: arquivos.length > 1 ? `Leia esta matrícula (${arquivos.length} arquivos, na ordem das páginas) e preencha o esquema.` : 'Leia esta matrícula e preencha o esquema.' })
-    let msg
-    try {
-      // streaming: a resposta de uma matrícula longa pode passar de alguns minutos
-      msg = await api.beta.messages.stream({
-        model: modelo, max_tokens: 64000, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
-        system: SISTEMA_MATRICULA, output_config: { effort: 'high', format: { type: 'json_schema', schema: ESQUEMA_MATRICULA } },
-        messages: [{ role: 'user', content: conteudo }]
-      }).finalMessage()
-    } catch (e) { throw Object.assign(new Error(mensagemErro(e)), { statusCode: 502 }) }
+    const pedido = arquivos.length > 1 ? `Leia esta matrícula (${arquivos.length} arquivos, na ordem das páginas)` : 'Leia esta matrícula'
+    // streaming: a resposta de uma matrícula longa pode passar de alguns minutos
+    const chamar = comEsquema => api.beta.messages.stream({
+      model: modelo, max_tokens: 64000, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default', system: SISTEMA_MATRICULA,
+      output_config: comEsquema ? { effort: 'high', format: { type: 'json_schema', schema: ESQUEMA_MATRICULA } } : { effort: 'high' },
+      messages: [{ role: 'user', content: [...conteudo, { type: 'text', text: comEsquema ? `${pedido} e preencha o esquema.`
+        : `${pedido}. Responda só com um objeto JSON, sem texto antes nem depois, com os campos deste esquema (JSON Schema):\n${JSON.stringify(ESQUEMA_MATRICULA)}` }] }]
+    }).finalMessage()
+    let msg, comEsquema = true
+    try { msg = await chamar(true) } catch (e) {
+      // a API recusou o esquema (gramática grande demais ou recurso indisponível): segunda tentativa com o JSON em texto
+      if (!(e?.status === 400 && /grammar|schema|output_config|format/i.test(e?.message || ''))) throw Object.assign(new Error(mensagemErro(e)), { statusCode: 502 })
+      comEsquema = false
+      try { msg = await chamar(false) } catch (e2) { throw Object.assign(new Error(mensagemErro(e2)), { statusCode: 502 }) }
+    }
     if (msg.stop_reason === 'refusal') throw Object.assign(new Error('A IA não leu este arquivo (recusa de segurança). Confira se é a certidão de matrícula.'), { statusCode: 422 })
     if (msg.stop_reason === 'max_tokens') throw Object.assign(new Error('A matrícula é longa demais para uma leitura só. Divida o PDF em partes.'), { statusCode: 422 })
-    const texto = (msg.content || []).filter(c => c.type === 'text').map(c => c.text).join('')
+    const resposta = (msg.content || []).filter(c => c.type === 'text').map(c => c.text).join('')
     let x
-    try { x = JSON.parse(texto) } catch { throw Object.assign(new Error('A leitura voltou num formato inesperado. Tente de novo.'), { statusCode: 502 }) }
-    return { extraido: limparDocumentos(x), modelo: msg.model || modelo, uso: msg.usage ? { entrada: msg.usage.input_tokens, saida: msg.usage.output_tokens } : null }
+    try { x = JSON.parse(comEsquema ? resposta : resposta.slice(resposta.indexOf('{'), resposta.lastIndexOf('}') + 1)) } catch { throw Object.assign(new Error('A leitura voltou num formato inesperado. Tente de novo.'), { statusCode: 502 }) }
+    return { extraido: limparDocumentos(normalizarLeitura(x)), modelo: msg.model || modelo, uso: msg.usage ? { entrada: msg.usage.input_tokens, saida: msg.usage.output_tokens } : null, comEsquema }
   }
   return { status, ler }
 }
