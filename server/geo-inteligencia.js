@@ -14,6 +14,7 @@ import { municipalityMesh } from './malhas.js'
 import { createEmpresas, formatarCnpj, GRUPOS } from './geo-empresas.js'
 import { montarProspectos, filtrarProspectos, primeirosNomes, nomeProdutor } from './geo-prospeccao.js'
 import { createGeoIA } from './geo-ia.js'
+import { perimetro, memorial, usoDoSolo, kml, geojson, gpx, csvVertices, memorialHtml, zip, shapefileZip } from './geo-exportar.js'
 
 // ---------------------------------------------------------------------------------------------
 // Funções puras (testadas em test/geo-inteligencia.test.js)
@@ -698,6 +699,94 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Arquivos prontos de um imóvel (Google Earth, GIS, GPS) com uso do solo e memorial descritivo
+  // ---------------------------------------------------------------------------------------------
+  // Uso do solo pelo PRODES do INPE (Mata Atlântica e Pampa): área convertida até 2000 + desmatamento anual + resíduo =
+  // aberta; hidrografia = água; o resto do imóvel = vegetação nativa remanescente. Consulta por janela, guardada.
+  const usoCache = new Map()
+  const INPE_WFS = 'https://terrabrasilis.dpi.inpe.br/geoserver/ows'
+  async function usoSoloDoImovel(r) {
+    if (usoCache.has(r.id)) return usoCache.get(r.id)
+    const [w, s, e, n] = r.b, m = 0.002, bbox = [w - m, s - m, e + m, n + m].map(v => v.toFixed(5)).join(',')
+    const pedir = async camada => {
+      const url = `${INPE_WFS}?service=WFS&version=1.1.0&request=GetFeature&typeName=${camada}&outputFormat=application/json&srsName=EPSG:4326&bbox=${bbox},EPSG:4326&maxFeatures=3000`
+      const res = await fetchImpl(url, { signal: AbortSignal.timeout(90000) }); if (!res.ok) throw new Error(`INPE HTTP ${res.status}`)
+      return (await res.json()).features || []
+    }
+    const biomas = ['prodes-mata-atlantica-nb', 'prodes-pampa-nb']
+    const antro = biomas.flatMap(b => ['accumulated_deforestation_2000', 'yearly_deforestation', 'residual'].map(c => `${b}:${c}`)), aguaC = biomas.map(b => `${b}:hydrography`)
+    const resp = await Promise.allSettled([...antro, ...aguaC].map(pedir))
+    if (resp.every(x => x.status === 'rejected')) throw domainError(`Uso do solo indisponível agora (INPE): ${resp[0].reason?.message || 'sem resposta'}`, 502)
+    const feats = i => (resp[i].status === 'fulfilled' ? resp[i].value : [])
+    const fAntro = antro.flatMap((_, i) => feats(i)), fAgua = aguaC.flatMap((_, i) => feats(antro.length + i))
+    const ano = Math.max(2000, ...fAntro.map(f => Number(f.properties?.year) || 0))
+    const u = usoDoSolo(JSON.parse(base.geom.get(r.id)), { antropizada: fAntro.map(f => f.geometry).filter(Boolean), agua: fAgua.map(f => f.geometry).filter(Boolean) }, { areaHa: r.a || null })
+    const out = u ? { ...u, fonte: `INPE, PRODES Mata Atlântica e Pampa (área convertida até ${ano} e hidrografia); vegetação nativa = o resto do imóvel; grade de ${u.celulaM} m`, parcial: resp.some(x => x.status === 'rejected') } : null
+    if (usoCache.size > 300) usoCache.delete(usoCache.keys().next().value)
+    usoCache.set(r.id, out)
+    return out
+  }
+  // Confrontante de cada lado: o imóvel (CAR ou parcela SIGEF) logo do lado de fora do meio do lado
+  function confrontantesDe(r, per) {
+    if (per.vertices > 400) return null
+    const proprios = new Set([r.id, r.lk, ...(r.parcelas || [])].filter(Boolean))
+    const nome = x => (x.f === 'SIGEF' ? `a parcela SIGEF${x.nome ? ` “${x.nome}”` : ''}${x.mat ? ` (matrícula ${x.mat})` : ''}` : `o imóvel CAR ${x.car || x.id}${x.nome ? ` (“${x.nome}”)` : ''}`)
+    return per.glebas.map(g => g.lados.map((l, i) => {
+      const a = g.vertices[i], b = g.vertices[(i + 1) % g.vertices.length]
+      const az = l.az * Math.PI / 180, mlat = (a.lat + b.lat) / 2, mlng = (a.lng + b.lng) / 2
+      // lado de fora: à esquerda de quem percorre o perímetro em sentido horário
+      const dx = -Math.cos(az) * 5, dy = Math.sin(az) * 5
+      const lng = mlng + dx / (111320 * Math.cos(mlat * Math.PI / 180)), lat = mlat + dy / 110540
+      const achados = buscarPonto(lng, lat, 0.01).dentro.map(x => x.r).filter(x => !proprios.has(x.id) && !proprios.has(x.lk))
+      const x = achados.find(y => y.f === 'SIGEF' && y.nome) || achados.find(y => y.f === 'CAR') || achados[0]
+      return x ? nome(x) : ''
+    }))
+  }
+  const FORMATOS = {
+    kmz: ['application/vnd.google-earth.kmz', 'kmz'], kml: ['application/vnd.google-earth.kml+xml; charset=utf-8', 'kml'], geojson: ['application/geo+json; charset=utf-8', 'geojson'],
+    shp: ['application/zip', 'shp.zip'], gpx: ['application/gpx+xml; charset=utf-8', 'gpx'], csv: ['text/csv; charset=utf-8', 'vertices.csv'], txt: ['text/plain; charset=utf-8', 'memorial.txt'], html: ['text/html; charset=utf-8', 'memorial.html']
+  }
+  const slugArq = s => slugNome(s).replace(/ /g, '-').slice(0, 60) || 'imovel'
+  async function exportar(id, sp) {
+    const b = carregar(), r = b.porId.get(id); if (!r) throw domainError('Imóvel não encontrado.', 404)
+    const geom = JSON.parse(b.geom.get(r.id))
+    const saida = ['norte', 'sul', 'leste', 'oeste'].includes(sp.get('saida')) ? sp.get('saida') : 'norte'
+    const pi = String(sp.get('inicio') || '').split(',').map(Number), inicio = pi.length === 2 && pi.every(Number.isFinite) && Math.abs(pi[0]) <= 90 ? [pi[1], pi[0]] : null
+    // SIGEF: cada vértice é um marco do levantamento, fica todo; CAR (desenhado pelo possuidor): tira os alinhados (< 0,5 m)
+    const per = perimetro(geom, { saida, inicio, tolerancia: r.f === 'SIGEF' ? 0 : 0.5 }); if (!per?.glebas.length) throw domainError('Perímetro inválido para exportar.', 422)
+    let uso = null, usoErro = ''
+    if (sp.get('uso') !== '0') { try { uso = await usoSoloDoImovel(r) } catch (e) { usoErro = e.message } }
+    const conf = sp.get('confrontantes') === '0' ? null : confrontantesDe(r, per)
+    const carDe = r.f === 'CAR' ? r.car : (r.lk ? b.porId.get(r.lk)?.car : '')
+    const im = { titulo: r.nome || (r.f === 'CAR' ? `CAR ${r.car}` : `Parcela SIGEF ${r.parcela || r.id}`), nome: r.nome || '', fonte: r.f, municipio: r.municipio, matricula: r.mat || '', cns: r.cns || '', car: carDe || '', parcela: r.parcela || '', codigoIncra: r.incra || '', usoSolo: uso }
+    const texto = memorial(im, per, { saida, inicio, confrontantes: conf })
+    return { r, im, per, geom, uso, usoErro, texto, conf, inicio, nomeArq: slugArq(im.titulo) }
+  }
+  async function enviarExportacao(response, id, sp) {
+    const formato = FORMATOS[sp.get('formato')] ? sp.get('formato') : sp.get('formato') === 'resumo' ? 'resumo' : 'kmz'
+    const x = await exportar(id, sp)
+    if (formato === 'resumo') {
+      const v0 = x.per.glebas[0].vertices[0]
+      return { titulo: x.im.titulo, fonte: x.im.fonte, municipio: x.im.municipio, areaHa: Math.round(x.per.areaHa * 10000) / 10000, perimetroM: Math.round(x.per.perimetroM * 100) / 100, vertices: x.per.vertices, glebas: x.per.glebas.length, fuso: `${x.per.fuso}S`,
+        saida: { vertice: v0.nome, lat: v0.lat, lng: v0.lng }, uso: x.uso ? { classes: x.uso.classes.map(({ geom, ...c }) => c), fonte: x.uso.fonte, parcial: x.uso.parcial } : null, usoErro: x.usoErro, confrontantes: Boolean(x.conf), memorial: x.texto.split('\n').slice(0, 14).join('\n') }
+    }
+    const [tipo, ext] = FORMATOS[formato]
+    let corpo
+    if (formato === 'kml') corpo = kml(x.im, x.per, x.geom, { uso: x.uso, memorialTxt: x.texto, inicio: x.inicio })
+    else if (formato === 'kmz') corpo = zip([{ nome: 'doc.kml', dados: kml(x.im, x.per, x.geom, { uso: x.uso, memorialTxt: x.texto, inicio: x.inicio }) }, { nome: 'memorial-descritivo.txt', dados: x.texto }])
+    else if (formato === 'geojson') corpo = geojson(x.im, x.per, x.geom, { uso: x.uso })
+    else if (formato === 'shp') corpo = shapefileZip(x.im, x.per, x.geom, { uso: x.uso })
+    else if (formato === 'gpx') corpo = gpx(x.im, x.per)
+    else if (formato === 'csv') corpo = csvVertices(x.per, x.conf)
+    else if (formato === 'txt') corpo = `﻿${x.texto.replace(/\n/g, '\r\n')}`
+    else corpo = memorialHtml(x.im, x.per, x.texto)
+    const nome = `${x.nomeArq}.${ext}`
+    response.writeHead(200, { 'Content-Type': tipo, 'Content-Disposition': `${formato === 'html' ? 'inline' : 'attachment'}; filename="${nome}"; filename*=UTF-8''${encodeURIComponent(nome)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
+    response.end(corpo)
+    return null
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Consultas da pesquisa com IA (só leitura). Saída compacta: vai para o modelo como resultado de ferramenta.
   // ---------------------------------------------------------------------------------------------
   const r1 = v => Math.round(v * 10) / 10
@@ -880,6 +969,12 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       const b = carregar(), vinc = new Map()
       for (const l of await vinculos()) { const r = b.porId.get(l.imovelId); if (r) { if (!vinc.has(r.mun)) vinc.set(r.mun, new Set()); vinc.get(r.mun).add(r.id) } }
       return json(response, 200, { regiao: b.cab.regiao, itens: panorama().map(x => { const e = estruturaDe(x.codigoIbge); return { ...x, imoveisVinculados: vinc.get(x.codigoIbge)?.size || 0, armazemT: e?.armazens?.capacidadeT || 0, vtnLavouraBoa: e?.vtn?.lavouraBoa || null } }) })
+    }
+    // arquivos prontos do imóvel: ?formato=kmz|kml|geojson|shp|gpx|csv|txt|html|resumo&saida=norte|sul|leste|oeste&inicio=lat,lng
+    if (rota === 'exportar' && method === 'GET' && id) {
+      const resumoExp = await enviarExportacao(response, id, url.searchParams)
+      if (resumoExp) return json(response, 200, resumoExp)
+      return
     }
     // camadas por janela do mapa: glebas financiadas (crédito rural, BCB) e outorgas de água (ANA)
     if ((rota === 'glebas' || rota === 'outorgas') && method === 'GET') {

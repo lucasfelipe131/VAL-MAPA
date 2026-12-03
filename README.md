@@ -73,6 +73,31 @@ Arquivos gerados por `scripts/geo-nomes.mjs`:
 - `--embargos [csv]` → `data/geo/embargos-responsaveis.json` (nome do responsável por cada termo de embargo do IBAMA no RS; CNPJ só de empresa).
 - `--outorgas` → `data/geo/outorgas-rs.json` (outorgas de uso de água da ANA no RS, estaduais e federais, superficiais e subterrâneas: ponto, finalidade, vazão, validade, empreendimento e responsável; sem CPF/CNPJ).
 
+### Arquivos prontos do imóvel e memorial descritivo (`server/geo-exportar.js`)
+
+No cartão de qualquer imóvel (CAR ou SIGEF), **Baixar arquivos** abre a janela de exportação. A rota é `GET /api/geo/exportar/:id?formato=kmz|kml|shp|geojson|gpx|csv|txt|html|resumo&saida=norte|sul|leste|oeste&inicio=lat,lng[&uso=0][&confrontantes=0]`.
+
+| Formato | Conteúdo |
+|---|---|
+| KMZ / KML (Google Earth) | perímetro com estilo, pasta "Uso do solo" (área aberta/agricultável, vegetação nativa, água, cada uma com a área em ha), vértice de saída marcado, pasta de vértices, e o memorial na descrição (no KMZ também em `memorial-descritivo.txt`) |
+| Shapefile (.zip) | `imovel_perimetro`, `imovel_uso_do_solo` e `imovel_vertices`, em SIRGAS 2000 (.prj), com atributos |
+| GeoJSON | perímetro, classes de uso e vértices numa FeatureCollection |
+| GPX | trilha do perímetro e um waypoint por vértice, para o GPS de campo |
+| CSV | vértices com lat/long, N/E em UTM, fuso, azimute e distância até o próximo, e confrontante |
+| Memorial (TXT e página para imprimir/PDF) | cabeçalho (imóvel, município, matrícula, CAR/SIGEF, área, perímetro, SIRGAS 2000, fuso e meridiano central) e a descrição do perímetro em sentido horário: "Inicia-se no vértice V-001, de coordenadas N… e E…; deste, segue confrontando com…, com azimute de…° e distância de… m, até o vértice V-002…", o quadro de uso do solo e a ressalva de que não substitui levantamento com ART/TRT |
+
+Detalhes:
+- **Saída do memorial:** o vértice V-001 é o mais ao norte (padrão), ao sul, a leste ou a oeste, ou o mais perto de um ponto escolhido, clicando no mapa ou digitando a coordenada.
+- **Cálculo:** azimutes e distâncias no plano UTM (SIRGAS 2000, fuso 21 ou 22).
+- **Vértices:** o SIGEF mantém todos, porque cada um é um marco. No CAR saem os alinhados com menos de 0,5 m de desvio.
+- **Confrontantes:** o imóvel (parcela SIGEF com nome, ou CAR) do lado de fora do meio de cada lado. Valem para perímetros de até 400 vértices.
+- **Uso do solo:** vem do PRODES do INPE (Mata Atlântica e Pampa), consultado por janela no TerraBrasilis e guardado em memória.
+  - Área convertida até 2000, mais o desmatamento anual e o resíduo, é a **área aberta / agricultável** (lavoura, pastagem plantada, silvicultura).
+  - A hidrografia é **água**.
+  - O resto do perímetro é **vegetação nativa remanescente** (mata ou campo nativo).
+  - O cálculo é feito numa grade de 10 m ou mais, e as áreas fecham com a área do perímetro.
+  - Se o INPE não responder, os arquivos saem só com o perímetro.
+
 ### Camadas do GeoMart a partir das fontes oficiais
 
 O GeoMart mostra SIGEF, SNCI, CAR, Crédito rural, Indígenas, Outorgas e Ambiental. O Geomap busca cada uma na fonte original:
