@@ -345,6 +345,54 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     return x ? { ...x, ano: m.ano, fonte: m.fonte } : null
   }
   const coberturaMun = cod => { const m = mapbiomasBase(); return m ? coberturaDe(m.municipios?.[cod]) : null }
+  // --- relevo (Copernicus DEM, scripts/geo-relevo.mjs) e solos (IBGE, scripts/geo-solos.mjs) por imóvel ---------------
+  // Tabelas "id TAB valores" (1ª linha: cabeçalho JSON): cada imóvel guarda a linha dele (r[campo]) e os números ficam
+  // numa Float32Array; carregadas na primeira consulta.
+  function tabelaPorImovel(arquivo, campo, largura, ler) {
+    try {
+      const buf = zlib.gunzipSync(fs.readFileSync(path.join(dataDir, arquivo))), b = carregar()
+      let fim = buf.indexOf(10); if (fim < 0) fim = buf.length
+      const meta = JSON.parse(buf.toString('utf8', 0, fim))
+      let total = 1; for (let i = fim + 1; i < buf.length; i++) if (buf[i] === 10) total++
+      const tab = new Float32Array(total * largura)
+      let ini = fim + 1, linha = 0
+      while (ini < buf.length) {
+        let f = buf.indexOf(10, ini); if (f < 0) f = buf.length
+        const t = buf.indexOf(9, ini)
+        if (t > ini && t < f) { const r = b.porId.get(buf.toString('utf8', ini, t)); if (r) { ler(buf.toString('latin1', t + 1, f), tab, linha * largura); r[campo] = linha++ } }
+        ini = f + 1
+      }
+      return { ...meta, tab, largura, imoveis: linha }
+    } catch { return false }
+  }
+  let relevo = null, solos = null
+  const relevoBase = () => (relevo ??= tabelaPorImovel('relevo-imoveis.tsv.gz', 'rv', 10, (s, tab, o) => s.split(',').forEach((v, k) => { tab[o + k] = Number(v) || 0 })))
+  const solosBase = () => (solos ??= tabelaPorImovel('solos-imoveis.tsv.gz', 'so', 10, (s, tab, o) => s.split(',').slice(0, 5).forEach((p, k) => { const [i, ha] = p.split(':'); tab[o + 2 * k] = Number(i) || 0; tab[o + 2 * k + 1] = Number(ha) || 0 })))
+  const FAIXAS_DECL = ['0–3%', '3–8%', '8–12%', '12–20%', '20–45%', '45%+']
+  const titulo = s => String(s || '').toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase())
+  // v = [ha por faixa ×6, altitude média, mínima, máxima, declividade média]; mecanizável = até 12%
+  function relevoVetor(v, areaHa = 0) {
+    const s = v[0] + v[1] + v[2] + v[3] + v[4] + v[5]; if (!(s > 0)) return null
+    const f = areaHa > 0 ? areaHa / s : 1, r1 = x => Math.round(x * 10) / 10
+    return { altitudeMedia: Math.round(v[6]), altitudeMin: Math.round(v[7]), altitudeMax: Math.round(v[8]), declividadeMedia: r1(v[9]),
+      classes: FAIXAS_DECL.map((faixa, i) => ({ faixa, ha: r1(v[i] * f), pct: r1(v[i] / s * 100) })),
+      mecanizavelHa: r1((v[0] + v[1] + v[2]) * f), mecanizavelPct: r1((v[0] + v[1] + v[2]) / s * 100), planoPct: r1((v[0] + v[1]) / s * 100) }
+  }
+  const relevoDe = r => { const m = relevoBase(); if (!m || r.rv === undefined) return null; const x = relevoVetor(m.tab.subarray(r.rv * 10, r.rv * 10 + 10), r.a); return x && { ...x, fonte: m.fonte } }
+  const relevoMun = cod => { const m = relevoBase(), v = m && m.municipios?.[cod]; const x = v && relevoVetor(v); return x ? { ...x, fonte: m.fonte } : null }
+  // "pedregosa", "pedregosa e não pedregosa", "epipedregosa" contam; "não pedregosa" e vazio, não
+  const temSim = (t, palavra) => new RegExp(palavra).test(t || '') && !new RegExp(`^não ${palavra}$`).test(t)
+  function solosLista(pares, areaHa = 0) {
+    const m = solosBase(); if (!m || !pares.length) return null
+    const s = pares.reduce((a, p) => a + p[1], 0); if (!(s > 0)) return null
+    const f = areaHa > 0 ? areaHa / s : 1
+    return pares.map(([i, ha]) => { const l = m.legendas[i - 1] || {}; return { cod: l.cod || '', nome: l.nome || 'Sem legenda', ordem: titulo(l.ordem), subordem: titulo(l.subordem), textura: l.textura || '', relevo: l.relevo || '', pedregosa: temSim(l.pedregosidade ?? (l.pedregosa ? 'pedregosa' : ''), 'pedregosa'), rochosa: temSim(l.rochosidade ?? (l.rochosa ? 'rochosa' : ''), 'rochosa'), pedregosidade: l.pedregosidade || '', rochosidade: l.rochosidade || '', ha: Math.round(ha * f * 10) / 10, pct: Math.round(ha / s * 1000) / 10 } })
+  }
+  const solosDe = r => { const m = solosBase(); if (!m || r.so === undefined) return null; const pares = []; for (let k = 0; k < 5; k++) { const i = m.tab[r.so * 10 + 2 * k], ha = m.tab[r.so * 10 + 2 * k + 1]; if (i && ha) pares.push([i, ha]) } return solosLista(pares, r.a) }
+  const solosMun = cod => { const m = solosBase(), p = m && m.municipios?.[cod]; return p ? solosLista(p.slice(0, 8)) : null }
+  // resumo para o cartão e as listas
+  const relevoCurto = r => { const x = relevoDe(r); return x ? { mecanizavelPct: x.mecanizavelPct, declividadeMedia: x.declividadeMedia, altitudeMin: x.altitudeMin, altitudeMax: x.altitudeMax } : null }
+  const soloCurto = r => { const l = solosDe(r); return l?.length ? { cod: l[0].cod, nome: l[0].nome, pct: l[0].pct, outros: l.slice(1, 3).map(x => `${x.nome} ${Math.round(x.pct)}%`) } : null }
   // resumo por grupo para o cartão e as listas (só o que tem área)
   function coberturaCurta(r) {
     const v = haIm(r); if (!v) return null
@@ -437,7 +485,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       dentroDoCar: r.dup ? r.lk : '', parcelas: r.parcelas || [], ponto: r.c, bbox: r.b,
       produtores: vinc ? (vinc.get(r.id) || []) : [],
       socioambiental: r.risco || null, moduloFiscalHa: b.moduloHa[r.mun] || null, porte: porte(modulosDe(r)),
-      cobertura: coberturaCurta(r)
+      cobertura: coberturaCurta(r), relevo: relevoCurto(r), solo: soloCurto(r)
     }
   }
   // módulos fiscais do imóvel: o do CAR; para parcela SIGEF, a área ÷ módulo do município
@@ -643,7 +691,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         unidadesConservacao: { imoveis: comAlgo.uc, lista: [...uc.values()].map(x => ({ ...x, ha: r1(x.ha) })).sort((x, y) => y.ha - x.ha) },
         supressao: { imoveis: comAlgo.supressao, depoisDe2020Ha: somaHa(supressao.filter(x => x.ano >= 2021)), de2009a2020Ha: somaHa(supressao.filter(x => x.ano >= 2009 && x.ano <= 2020)), porAno: supressao }
       },
-      cobertura: coberturaMun(cod),
+      cobertura: coberturaMun(cod), relevo: relevoMun(cod), solos: solosMun(cod),
       camadas: b.cab.camadas || null
     }
     b.fichas.set(cod, f)
@@ -746,8 +794,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     return {
       id: r.id, nomes, empresas: comEmpresa.slice(0, 6), produtorDaBase: lead ? resumoProspecto(lead, clienteDe(lead)) : null,
       valorTerra, armazemMaisPerto: arm(armEmp), cooperativaMaisPerto: arm(armCoop),
-      credito: cred, outorgas: outs.slice(0, 12).map(outorgaObj), carDoCredito: carRec.car || r.car || '', cobertura: coberturaDe(haIm(r)),
-      fontes: { embargos: responsaveis?.fonte || null, empresas: empresas.info()?.fonte || null, terra: pre.estrutura?.fontes?.vtn || null, credito: cred?.fonte || null, outorgas: outorgasArq?.fonte || null, cobertura: mapbiomasBase()?.fonte || null },
+      credito: cred, outorgas: outs.slice(0, 12).map(outorgaObj), carDoCredito: carRec.car || r.car || '', cobertura: coberturaDe(haIm(r)), relevo: relevoDe(r), solos: solosDe(r),
+      fontes: { embargos: responsaveis?.fonte || null, empresas: empresas.info()?.fonte || null, terra: pre.estrutura?.fontes?.vtn || null, credito: cred?.fonte || null, outorgas: outorgasArq?.fonte || null, cobertura: mapbiomasBase()?.fonte || null, relevo: relevoBase()?.fonte || null, solos: solosBase()?.fonte || null },
       aviso: 'O CAR não publica o nome do dono. Os nomes aqui são pistas de cadastros públicos ligados à área: confirme com o produtor ou a matrícula.',
       lat, lng
     }
@@ -865,8 +913,13 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       id: r.id, fonte: r.f, nome: r.nome || '', municipio: r.municipio, areaHa: r1(r.a || 0), lavouraHa: r1(r.lav || 0), potencialAnoBomT: arred(r.pot?.bom || 0),
       ...(r.f === 'CAR' ? { situacaoCar: r.st || '', tipo: r.tp || '' } : { dentroDeCar: r.dup ? r.lk : '' }), ...(r.mat ? { matricula: r.mat } : {}),
       porte: pc ? `${pc.rotulo} (${pc.modulos} MF)` : '', risco: r.risco ? { nivel: r.risco.nivel, motivo: r.risco.motivos?.[0]?.texto || '' } : { nivel: 'ok' },
-      produtoresVal: (vinc.get(r.id) || []).map(id => nomesVal.get(id) || id), ...creditoCurto(r), ...coberturaIA(r)
+      produtoresVal: (vinc.get(r.id) || []).map(id => nomesVal.get(id) || id), ...creditoCurto(r), ...coberturaIA(r), ...relevoSoloIA(r)
     }
+  }
+  // relevo e solo para a IA
+  function relevoSoloIA(r) {
+    const rv = relevoCurto(r), so = soloCurto(r)
+    return { ...(rv ? { relevo: { mecanizavelAte12Pct: rv.mecanizavelPct, declividadeMediaPct: rv.declividadeMedia, altitudeM: `${rv.altitudeMin}–${rv.altitudeMax}` } } : {}), ...(so ? { soloPrincipal: `${so.cod} ${so.nome} (${Math.round(so.pct)}%)`, ...(so.outros.length ? { outrosSolos: so.outros } : {}) } : {}) }
   }
   // cobertura do MapBiomas para a IA: hectares por grupo e as culturas que aparecem
   function coberturaIA(r) {
@@ -906,6 +959,9 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const bancoQ = f.banco ? slugNome(f.banco) : '', outs = typeof f.com_outorga === 'boolean' ? comOutorga() : null
     const usaMB = Boolean(f.mata_min_ha || f.mata_max_pct !== undefined || f.lavoura_mapeada_min_ha || f.cultura_mapeada || ['mata', 'lavoura_mapeada'].includes(f.ordenar))
     if (usaMB && !mapbiomasBase()) return { erro: 'A cobertura do MapBiomas ainda não foi gerada neste servidor (scripts/geo-mapbiomas.mjs).' }
+    const usaRelevo = Boolean(f.mecanizavel_min_pct || f.declividade_media_max), soloQ = f.solo ? slugNome(f.solo) : ''
+    if (usaRelevo && !relevoBase()) return { erro: 'O relevo ainda não foi gerado neste servidor (scripts/geo-relevo.mjs).' }
+    if (soloQ && !solosBase()) return { erro: 'Os solos ainda não foram gerados neste servidor (scripts/geo-solos.mjs).' }
     const temMB = Boolean(mapbiomasBase()); if (temMB) Object.assign(soma, { mataNativaMapBiomasHa: 0, lavouraMapBiomasHa: 0 })
     const credAtivo = r => {
       if (!cred) return false
@@ -928,6 +984,12 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         if (f.lavoura_mapeada_min_ha && !(lavouraMB(v) >= f.lavoura_mapeada_min_ha)) continue
         if (f.cultura_mapeada && !((v?.[IDX_MB[f.cultura_mapeada]] || 0) >= (f.cultura_min_ha || 1))) continue
       }
+      if (usaRelevo) {
+        const rv = relevoDe(r); if (!rv) continue
+        if (f.mecanizavel_min_pct && !(rv.mecanizavelPct >= f.mecanizavel_min_pct)) continue
+        if (f.declividade_media_max && !(rv.declividadeMedia <= f.declividade_media_max)) continue
+      }
+      if (soloQ) { const so = solosDe(r); if (!so?.some(x => x.pct >= 20 && slugNome(`${x.cod} ${x.nome} ${x.ordem}`).includes(soloQ))) continue }
       if (f.porte && porte(modulosDe(r))?.classe !== f.porte) continue
       if (sit && !slugNome(r.st || '').includes(sit)) continue
       if (f.risco) { const n = r.risco?.nivel || 'ok'; if (f.risco === 'sem_critico' ? n === 'critico' : n !== f.risco) continue }
@@ -939,7 +1001,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       if (temMB) { const v = haIm(r); soma.mataNativaMapBiomasHa += mataMB(v); soma.lavouraMapBiomasHa += lavouraMB(v) }
     }
     if (temMB) { soma.mataNativaMapBiomasHa = Math.round(soma.mataNativaMapBiomasHa); soma.lavouraMapBiomasHa = Math.round(soma.lavouraMapBiomasHa) }
-    const ord = { area: (x, y) => (y.a || 0) - (x.a || 0), potencial: (x, y) => (y.pot?.bom || 0) - (x.pot?.bom || 0), mata: (x, y) => mataMB(haIm(y)) - mataMB(haIm(x)), lavoura_mapeada: (x, y) => lavouraMB(haIm(y)) - lavouraMB(haIm(x)), risco:(x, y) => (NIVEIS[y.risco?.nivel || 'ok'] - NIVEIS[x.risco?.nivel || 'ok']) || (y.a || 0) - (x.a || 0) }[f.ordenar] || ((x, y) => (y.lav || 0) - (x.lav || 0))
+    const ord = { area: (x, y) => (y.a || 0) - (x.a || 0), potencial: (x, y) => (y.pot?.bom || 0) - (x.pot?.bom || 0), mata: (x, y) => mataMB(haIm(y)) - mataMB(haIm(x)), lavoura_mapeada: (x, y) => lavouraMB(haIm(y)) - lavouraMB(haIm(x)), mecanizavel: (x, y) => (relevoDe(y)?.mecanizavelHa || 0) - (relevoDe(x)?.mecanizavelHa || 0), risco:(x, y) => (NIVEIS[y.risco?.nivel || 'ok'] - NIVEIS[x.risco?.nivel || 'ok']) || (y.a || 0) - (x.a || 0) }[f.ordenar] || ((x, y) => (y.lav || 0) - (x.lav || 0))
     out.sort(ord)
     return { total: out.length, soma: { areaHa: Math.round(soma.areaHa), lavouraHa: Math.round(soma.lavouraHa), potencialAnoBomT: arred(soma.potencialAnoBomT), ...(temMB ? { mataNativaMapBiomasHa: soma.mataNativaMapBiomasHa, lavouraMapBiomasHa: soma.lavouraMapBiomasHa } : {}) }, ...(faltam.length ? { municipiosNaoEncontrados: faltam } : {}),
       itens: out.slice(0, Math.min(50, f.limite || 20)).map(r => compacto(r, vinc, nomes)) }
@@ -969,6 +1031,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       socioambiental: { imoveisCritico: sa.imoveisCritico, imoveisAtencao: sa.imoveisAtencao, embargosAtivos: sa.embargos.ativos, embargosDesembargados: sa.embargos.desembargados, terrasIndigenas: sa.terrasIndigenas.lista.slice(0, 5), unidadesConservacao: sa.unidadesConservacao.lista.slice(0, 5), supressaoDepoisDe2020Ha: sa.supressao.depoisDe2020Ha, supressao2009a2020Ha: sa.supressao.de2009a2020Ha },
       mercadoIbge: mercadoCompacto(nome), estrutura: estruturaDe(cod), empresasDoAgro: empresas.resumoMunicipio(cod),
       produtoresDaBase: { total: pros.length, comPin: pros.filter(p => p.ponto).length, pessoas: pros.filter(p => p.tipo === 'pessoa').length, empresas: pros.filter(p => p.tipo === 'empresa').length },
+      ...(f.relevo ? { relevo: { mecanizavelAte12Pct: f.relevo.mecanizavelPct, declividadeMediaPct: f.relevo.declividadeMedia, altitudeMediaM: f.relevo.altitudeMedia, faixas: f.relevo.classes } } : {}),
+      ...(f.solos ? { solos: f.solos.map(x => ({ solo: `${x.cod} ${x.nome}`, ordem: x.ordem, textura: x.textura, pct: x.pct })) } : {}),
       ...(f.cobertura ? { coberturaMapBiomas: { ano: f.cobertura.ano, totalHa: f.cobertura.totalHa, grupos: f.cobertura.grupos, classes: f.cobertura.classes.map(c => ({ classe: c.rotulo, areaHa: c.areaHa, pct: c.pct })) } } : {})
     }
     const g = partes.some(p => p === 'chuva' || p === 'relevo') ? await geometriaMunicipio(cod).catch(() => null) : null
@@ -995,7 +1059,10 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     mata_nativa_ha: x => mbMun(x, v => v[IDX_MB.mata]), mata_nativa_pct: x => mbMun(x, (v, t) => v[IDX_MB.mata] / t * 100),
     lavoura_mapeada_ha: x => mbMun(x, v => lavouraMB(v)), lavoura_mapeada_pct: x => mbMun(x, (v, t) => lavouraMB(v) / t * 100),
     soja_mapeada_ha: x => mbMun(x, v => v[IDX_MB.soja]), arroz_mapeado_ha: x => mbMun(x, v => v[IDX_MB.arroz]),
-    silvicultura_ha: x => mbMun(x, v => v[IDX_MB.silvicultura]), pastagem_plantada_ha: x => mbMun(x, v => v[IDX_MB.pastagem]), campo_nativo_ha: x => mbMun(x, v => v[IDX_MB.campo])
+    silvicultura_ha: x => mbMun(x, v => v[IDX_MB.silvicultura]), pastagem_plantada_ha: x => mbMun(x, v => v[IDX_MB.pastagem]), campo_nativo_ha: x => mbMun(x, v => v[IDX_MB.campo]),
+    // relevo e solos do município
+    mecanizavel_pct: x => relevoMun(x.pan.codigoIbge)?.mecanizavelPct ?? null, declividade_media_pct: x => relevoMun(x.pan.codigoIbge)?.declividadeMedia ?? null, altitude_media_m: x => relevoMun(x.pan.codigoIbge)?.altitudeMedia ?? null,
+    latossolo_pct: x => { const l = solosMun(x.pan.codigoIbge); return l ? Math.round(l.filter(s => /latossolo/i.test(s.ordem)).reduce((a, s) => a + s.pct, 0) * 10) / 10 : null }
   }
   function mbMun(x, f) {
     const v = mapbiomasBase()?.municipios?.[x.pan.codigoIbge]; if (!v) return null
@@ -1041,6 +1108,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     return { ...compacto(r, ctx.vinc, ctx.nomes), modulosFiscais: r.mf || null, codigoCar: r.car || '', parcelaSigef: r.parcela || '', codigoIncra: r.incra || '', potencialT: { soja: arred(r.pot?.soja || 0), milho: arred(r.pot?.milho || 0), trigo: arred(r.pot?.trigo || 0) },
       motivosSocioambientais: r.risco?.motivos || [], parcelasDentro: (r.parcelas || []).length, nomesLigados: d.nomes, empresasComOMesmoNome: d.empresas, produtorDaBase: d.produtorDaBase, valorTerraEstimado: d.valorTerra, armazemMaisPerto: d.armazemMaisPerto, cooperativaMaisPerto: d.cooperativaMaisPerto,
       creditoRural: d.credito ? { ...d.credito, lista: d.credito.lista?.slice(0, 10) } : 'base de crédito não carregada', outorgasDeAgua: d.outorgas,
+      relevo: d.relevo ? { mecanizavelAte12Ha: d.relevo.mecanizavelHa, mecanizavelAte12Pct: d.relevo.mecanizavelPct, declividadeMediaPct: d.relevo.declividadeMedia, altitudeM: `${d.relevo.altitudeMin}–${d.relevo.altitudeMax}`, faixas: d.relevo.classes } : 'relevo não gerado',
+      solos: d.solos ? d.solos.map(x => ({ solo: `${x.cod} ${x.nome}`, ordem: x.ordem, textura: x.textura, relevo: x.relevo, pedregosa: x.pedregosa, rochosa: x.rochosa, ha: x.ha, pct: x.pct })) : 'solos não gerados',
       coberturaMapBiomas: d.cobertura ? { ano: d.cobertura.ano, grupos: d.cobertura.grupos, classes: d.cobertura.classes.map(c => ({ classe: c.rotulo, areaHa: c.areaHa, pct: c.pct })) } : 'cobertura do MapBiomas não gerada' }
   }
   // referências citadas na resposta da IA → dados para os chips e pins da tela
@@ -1190,6 +1259,13 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       if (parte === 'culturas') return json(response, 200, await fontes.culturas(cod), { 'Cache-Control': 'private, max-age=3600' })
       if (parte === 'embargos') return json(response, 200, await fontes.embargos(cod), { 'Cache-Control': 'private, max-age=1800' })
       if (parte === 'credito') return json(response, 200, await fontes.credito(cod), { 'Cache-Control': 'private, max-age=3600' })
+      if (parte === 'relevo' && relevoMun(cod)) {
+        const rv = relevoMun(cod), pct = idx => Math.round(idx.reduce((s, i) => s + rv.classes[i].pct, 0) * 10) / 10
+        const classes = [['plano', 'Plano', 3, [0]], ['suave', 'Suave ondulado', 8, [1]], ['ondulado', 'Ondulado', 20, [2, 3]], ['forte', 'Forte ondulado', 45, [4]], ['montanhoso', 'Montanhoso ou escarpado', null, [5]]]
+          .map(([classe, rotulo, ate, idx]) => ({ classe, rotulo, ate, pct: pct(idx) }))
+        return json(response, 200, { completo: true, fonte: rv.fonte, altitude: { min: rv.altitudeMin, media: rv.altitudeMedia, max: rv.altitudeMax }, amplitudeM: rv.altitudeMax - rv.altitudeMin,
+          declividade: { media: rv.declividadeMedia, classes, mecanizavelPct: rv.mecanizavelPct } }, { 'Cache-Control': 'private, max-age=86400' })
+      }
       if (parte === 'chuva' || parte === 'relevo') {
         const g = await geometriaMunicipio(cod).catch(() => null)
         if (!g) throw domainError('Limite do município indisponível agora.', 503)
