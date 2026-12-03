@@ -489,4 +489,76 @@ async function carregarExtra(nome) {
   } catch (e) { if (seq === c.seq) V.toast(e.message, true) }
 }
 
-window.valPesquisa = { camadaExtra, extraAtiva: nome => Boolean(EXTRA[nome]?.on), camada, ativo: () => P.ativo, mostrarMunicipio, abrirProspecto, abrirEmpresa, abrirIA, fecharIA, iaAberta, perguntar }
+// ---------------------------------------------------------------------------------------------
+// Arquivos prontos do imóvel: Google Earth (KMZ/KML), Shapefile, GeoJSON, GPX, vértices e memorial descritivo
+// ---------------------------------------------------------------------------------------------
+const FORMATOS_EXP = [
+  ['kmz', 'Google Earth (KMZ)', 'Perímetro, uso do solo, vértices e memorial num arquivo só'],
+  ['kml', 'KML', 'O mesmo, sem compactar'],
+  ['shp', 'Shapefile (.zip)', 'Perímetro, uso do solo e vértices, SIRGAS 2000'],
+  ['geojson', 'GeoJSON', 'Para QGIS, sistemas web'],
+  ['gpx', 'GPX (GPS)', 'Trilha do perímetro e vértices para o GPS de campo'],
+  ['csv', 'Vértices (CSV)', 'Lat/long, UTM, azimutes, distâncias e confrontantes'],
+  ['txt', 'Memorial (texto)', 'Para colar no Word ou mandar por e-mail'],
+  ['html', 'Memorial para imprimir', 'Abre pronto para imprimir ou salvar em PDF']
+]
+const EXP = { item: null, saida: 'norte', inicio: null, marca: null, seq: 0 }
+function exportarImovel(item, { inicio } = {}) {
+  EXP.item = item
+  if (inicio !== undefined) { EXP.inicio = inicio; EXP.saida = inicio ? 'ponto' : EXP.saida === 'ponto' ? 'norte' : EXP.saida }
+  const el = document.createElement('div'); el.className = 'geo-ficha im-exp'
+  el.innerHTML = `
+    <div class="gf-topo"><span class="gf-fonte ${item.fonte === 'CAR' ? 'car' : 'sigef'}">${esc(item.fonte)}</span><span class="gf-mun">${esc(item.municipio)}</span></div>
+    <b class="gf-nome">${esc(window.valGeo.rotulo(item))}</b>
+    <span class="gf-sub">Arquivos prontos para o Google Earth, GIS e GPS, com o memorial descritivo</span>
+    <div class="im-exp-saida"><span class="gf-mais-tit">Saída do memorial (vértice V-001)</span>
+      <div class="im-exp-op">${[['norte', 'Mais ao norte'], ['sul', 'Mais ao sul'], ['leste', 'Mais a leste'], ['oeste', 'Mais a oeste'], ['ponto', 'Ponto escolhido']].map(([v, r]) => `<label><input type="radio" name="im-exp-saida" value="${v}" ${EXP.saida === v ? 'checked' : ''}><span>${r}</span></label>`).join('')}</div>
+      <div class="im-exp-ponto"><button type="button" class="btn small" data-exp-mapa>Clicar no mapa</button><input type="text" data-exp-coord placeholder="ou digite: -28.3051, -54.2632" value="${EXP.inicio ? `${EXP.inicio[0].toFixed(6)}, ${EXP.inicio[1].toFixed(6)}` : ''}" aria-label="Coordenada do ponto de saída (latitude, longitude)"></div>
+    </div>
+    <div class="im-exp-resumo" data-exp-resumo><p class="im-fm-carregando">Calculando perímetro e uso do solo…</p></div>
+    <div class="im-exp-formatos">${FORMATOS_EXP.map(([f, r, s], i) => `<a class="im-exp-f ${i === 0 ? 'principal' : ''}" data-exp-f="${f}" href="#"${f === 'html' ? ' target="_blank" rel="noopener"' : ' download'}><b>${r}</b><small>${s}</small></a>`).join('')}</div>
+    <p class="gf-mais-aviso">Perímetro do ${item.fonte === 'CAR' ? 'CAR (declarado pelo possuidor)' : 'SIGEF (certificado pelo INCRA)'}; uso do solo pelo PRODES do INPE. O memorial não substitui levantamento de profissional habilitado (ART/TRT).</p>`
+  dialogo(el)
+  const atualizar = () => {
+    const sp = new URLSearchParams({ saida: EXP.saida === 'ponto' ? 'norte' : EXP.saida })
+    if (EXP.saida === 'ponto' && EXP.inicio) sp.set('inicio', `${EXP.inicio[0]},${EXP.inicio[1]}`)
+    el.querySelectorAll('[data-exp-f]').forEach(a => { a.href = `/api/geo/exportar/${encodeURIComponent(item.id)}?formato=${a.dataset.expF}&${sp}` })
+    resumoExportacao(el, item, sp)
+  }
+  el.addEventListener('change', e => {
+    const r = e.target.closest('input[name="im-exp-saida"]')
+    if (r) { EXP.saida = r.value; if (r.value === 'ponto' && !EXP.inicio) return pedirPontoNoMapa(item); atualizar() }
+    const c = e.target.closest('[data-exp-coord]')
+    if (c) { const v = c.value.split(/[,;\s]+/).filter(Boolean).map(x => Number(x.replace(',', '.'))); if (v.length === 2 && v.every(Number.isFinite) && Math.abs(v[0]) <= 90) { EXP.inicio = v; EXP.saida = 'ponto'; el.querySelector('input[value="ponto"]').checked = true; atualizar() } else V.toast('Coordenada inválida. Use latitude, longitude (ex.: -28.3051, -54.2632).', true) }
+  })
+  el.addEventListener('click', e => { if (e.target.closest('[data-exp-mapa]')) pedirPontoNoMapa(item) })
+  atualizar()
+}
+// escolher o ponto de saída clicando no mapa: a janela fecha, o cursor vira mira e o clique reabre com o ponto
+function pedirPontoNoMapa(item) {
+  const map = V.state.map
+  fecharDialogo(); map.closePopup()
+  map.getContainer().classList.add('im-mirando')
+  V.toast('Clique no mapa no ponto de saída do memorial (Esc cancela).')
+  const fim = () => { map.getContainer().classList.remove('im-mirando'); map.off('click', clique); document.removeEventListener('keydown', esc_, true) }
+  const clique = e => { L.DomEvent.stopPropagation(e); fim(); exportarImovel(item, { inicio: [e.latlng.lat, e.latlng.lng] }) }
+  const esc_ = e => { if (e.key === 'Escape') { e.stopPropagation(); fim(); exportarImovel(item) } }
+  setTimeout(() => { map.once('click', clique); document.addEventListener('keydown', esc_, true) }, 50)
+}
+async function resumoExportacao(el, item, sp) {
+  const box = el.querySelector('[data-exp-resumo]'), seq = ++EXP.seq
+  box.innerHTML = '<p class="im-fm-carregando">Calculando perímetro e uso do solo…</p>'
+  try {
+    const r = await V.api(`/api/geo/exportar/${encodeURIComponent(item.id)}?formato=resumo&${sp}`)
+    if (seq !== EXP.seq) return
+    const usoHtml = r.uso ? `<div class="im-exp-uso">${r.uso.classes.map(c => `<div><i style="background:${c.cor}"></i><span>${esc(c.rotulo)}</span><b>${fmt(c.areaHa, 1)} ha</b><small>${fmt(c.pct, 1)}%</small></div>`).join('')}<small class="im-exp-fonte">${esc(r.uso.fonte)}${r.uso.parcial ? ' · parte das camadas não respondeu' : ''}</small></div>` : `<p class="gf-mais-vazio">Uso do solo indisponível agora${r.usoErro ? ` (${esc(r.usoErro)})` : ''}: os arquivos saem só com o perímetro.</p>`
+    box.innerHTML = `<div class="gf-kpis"><div><span>Área</span><b>${fmt(r.areaHa, 2)} ha</b></div><div><span>Perímetro</span><b>${fmt(r.perimetroM / 1000, 2)} km</b></div><div><span>Vértices</span><b>${fmt(r.vertices)}</b></div></div>
+      <p class="im-exp-v0">Saída no <b>${esc(r.saida.vertice)}</b> · UTM ${esc(r.fuso)} · ${r.glebas > 1 ? `${r.glebas} glebas · ` : ''}${r.confrontantes ? 'com confrontantes' : 'sem confrontantes (perímetro com muitos vértices)'}</p>${usoHtml}`
+    // marca o vértice de saída no mapa
+    EXP.marca?.remove()
+    EXP.marca = L.marker([r.saida.lat, r.saida.lng], { interactive: false, icon: L.divIcon({ className: 'im-exp-v0-wrap', html: '<span class="im-exp-v0-pin">V-001</span>', iconSize: [44, 20], iconAnchor: [22, 26] }) }).addTo(V.state.map)
+    setTimeout(() => { EXP.marca?.remove(); EXP.marca = null }, 20000)
+  } catch (e) { if (seq === EXP.seq) box.innerHTML = `<p class="im-fm-erro"><span>${esc(e.message)}</span></p>` }
+}
+
+window.valPesquisa = { exportarImovel, camadaExtra, extraAtiva: nome => Boolean(EXTRA[nome]?.on), camada, ativo: () => P.ativo, mostrarMunicipio, abrirProspecto, abrirEmpresa, abrirIA, fecharIA, iaAberta, perguntar }

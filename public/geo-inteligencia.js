@@ -203,6 +203,7 @@ function abrirFicha(p, latlng, outros = []) {
     const emp = e.target.closest('[data-gf-emp]'); if (emp) { window.valPesquisa?.abrirEmpresa(emp.dataset.gfEmp); return }
     if (e.target.closest('[data-gf-zoom]')) { map.closePopup(); map.flyToBounds([[p.bbox[1], p.bbox[0]], [p.bbox[3], p.bbox[2]]], { ...folga(70), maxZoom: 16, duration: .9 }); return }
     if (e.target.closest('[data-gf-rel]')) { window.open(`/relatorio.html?municipio=${encodeURIComponent(p.municipio)}`, '_blank', 'noopener'); return }
+    if (e.target.closest('[data-gf-exportar]')) { window.valPesquisa?.exportarImovel(p); return }
     if (e.target.closest('[data-gf-vinc]')) {
       const pid = el.querySelector('[data-gf-prod]')?.value
       if (!pid) { V.toast('Escolha o produtor.', true); return }
@@ -254,6 +255,7 @@ function htmlFicha(p, outros) {
       <button type="button" class="btn small" data-gf-novo>Novo produtor</button>
       <button type="button" class="btn small ghost" data-gf-zoom>Aproximar</button>
       <button type="button" class="btn small ghost" data-gf-rel>${ICO.relatorio}Município</button>
+      <button type="button" class="btn small gf-exportar" data-gf-exportar title="Google Earth (KMZ/KML), Shapefile, GeoJSON, GPX, vértices e memorial descritivo">Baixar arquivos</button>
     </div>`
 }
 // Mais sobre o imóvel: nomes ligados à área em cadastros públicos, valor da terra e armazéns perto
