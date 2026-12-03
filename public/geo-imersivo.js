@@ -655,8 +655,19 @@ function htmlHectares(r) {
     ${totHa ? `<h4>Porte dos imóveis do CAR${r.moduloFiscalHa ? ` · módulo fiscal de ${fmt(r.moduloFiscalHa)} ha` : ''}</h4>${barra}
       <div class="im-fm-tabela im-fm-portes">${portes.map(p => `<div><i style="background:${p.cor}"></i><span>${p.rotulo}<small>${p.sub}</small></span><b>${fmt(p.imoveis)}</b><b>${fmt(p.areaHa)} ha</b><b>${totHa ? fmt(p.areaHa / totHa * 100, 0) : 0}%</b></div>`).join('')}</div>` : ''}
     ${htmlCoberturaMun(r.cobertura)}
+    ${htmlHistoricoMun(r.historico)}
     ${htmlSolosMun(r.solos)}
-    ${fonteFm(`SICAR (CAR), INCRA (SIGEF) e IBGE. Porte pela Lei 8.629/93, em módulos fiscais (MF).${r.cobertura ? ` Cobertura: ${esc(r.cobertura.fonte)}, no limite do município.` : ''}${r.solos ? ' Solos: IBGE, mapa de solos 1:250.000 (regional: confirme com análise de solo).' : ''}`)}`
+    ${fonteFm(`SICAR (CAR), INCRA (SIGEF) e IBGE. Porte pela Lei 8.629/93, em módulos fiscais (MF).${r.cobertura ? ` Cobertura: ${esc(r.cobertura.fonte)}, no limite do município.` : ''}${r.historico ? ' Histórico: mapas do MapBiomas de 2008 e atual comparados pixel a pixel, com filtro de ruído (indício, não laudo).' : ''}${r.solos ? ' Solos: IBGE, mapa de solos 1:250.000 (regional: confirme com análise de solo).' : ''}`)}`
+}
+// Histórico do MapBiomas no município: o que já era uso agropecuário em 2008 e a vegetação nativa aberta depois
+function htmlHistoricoMun(h) {
+  if (!h) return ''
+  return `<h4>Antes e depois de 2008 · MapBiomas ${esc(h.anos.base)} × ${esc(h.anos.atual)}</h4>
+    ${linhaFm('Uso agropecuário em 2008', `${fmt(h.agro2008Ha)} ha`, `${fmt(h.agro2008Pct, 0)}% do município, visto na imagem (compare com a área consolidada declarada no CAR)`)}
+    ${linhaFm('Nativa aberta para lavoura ou silvicultura', `${fmt(h.abertura2008Ha)} ha`, `depois de 2008, de ${fmt(h.nativa2008Ha)} ha de vegetação nativa em 2008`)}
+    ${linhaFm('Mata nativa convertida', `${fmt(h.mataConvertida2008Ha)} ha`, 'depois de 2008, em qualquer uso agropecuário')}
+    ${h.nativaParaPastagem2008Ha ? linhaFm('Nativa que hoje aparece como pastagem ou mosaico', `${fmt(h.nativaParaPastagem2008Ha)} ha`, 'no Pampa costuma ser o mesmo campo pastejado: informativo') : ''}
+    ${h.anos.corte ? linhaFm(`Nativa aberta depois de ${esc(h.anos.corte)}`, `${fmt(h.abertura2020Ha)} ha`, `mata convertida ${fmt(h.mataConvertida2020Ha)} ha · data de corte do EUDR`) : ''}`
 }
 // Solos do município (IBGE 1:250.000): as unidades que mais ocupam o território
 function htmlSolosMun(lista) {

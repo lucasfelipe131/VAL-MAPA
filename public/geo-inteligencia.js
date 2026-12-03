@@ -240,7 +240,7 @@ function htmlFicha(p, outros) {
     </div>
     ${pot.anoBom ? `<div class="gf-culturas">${[['Soja', pot.soja], ['Milho', pot.milho], ['Trigo', pot.trigo]].filter(([, v]) => v > 0).map(([n, v]) => `<span><i class="c-${n.toLowerCase()}"></i>${n} ${potTxt(v)}</span>`).join('')}</div>` : ''}
     ${htmlCobertura(p.cobertura)}
-    ${htmlTerreno(p.relevo, p.solo)}
+    ${htmlTerreno(p.relevo, p.solo, p.historico)}
     <ul class="gf-linhas">
       ${p.matricula ? `<li>Matrícula <b>${esc(p.matricula)}</b>${p.cns ? ` · cartório ${esc(p.cns)}` : ''}</li>` : ''}
       ${p.porte ? `<li>${esc(p.porte.rotulo)} · ${fmt(p.porte.modulos, 1)} módulos fiscais</li>` : ''}
@@ -275,13 +275,22 @@ function htmlCobertura(c) {
     <div class="gf-cob-barra" role="img" aria-label="${esc(gs.map(([g, ha]) => `${ROT_COB[g]} ${pct(ha)}`).join(', '))}">${gs.map(([g, ha]) => `<i style="flex:${ha};background:${COR_COB[g]}" title="${esc(`${ROT_COB[g]}: ${ha1(ha)} ha (${pct(ha)})`)}"></i>`).join('')}</div>
     <ul>${gs.slice(0, 5).map(([g, ha]) => `<li><i style="background:${COR_COB[g]}"></i><span>${ROT_COB[g]}${g === 'lavoura' && culturas.length ? `<small>${culturas.map(([n, v]) => `${n} ${ha1(v)} ha`).join(' · ')}</small>` : ''}</span><b>${ha1(ha)} ha</b><em>${pct(ha)}</em></li>`).join('')}</ul></div>`
 }
-// Relevo (Copernicus DEM) e solo (IBGE) do imóvel, uma linha cada
-function htmlTerreno(rv, so) {
-  if (!rv && !so) return ''
+// Relevo (Copernicus DEM), solo (IBGE) e histórico do MapBiomas (2008 × hoje) do imóvel, uma linha cada
+function htmlTerreno(rv, so, h) {
+  if (!rv && !so && !h) return ''
   return `<ul class="gf-linhas gf-terreno">
     ${rv ? `<li><span>Relevo</span><b>${fmt(rv.mecanizavelPct, 0)}% mecanizável</b><small>até 12% de declividade · média ${fmt(rv.declividadeMedia, 1)}% · ${fmt(rv.altitudeMin)}–${fmt(rv.altitudeMax)} m</small></li>` : ''}
     ${so ? `<li><span>Solo</span><div><b>${esc(so.nome)}</b> <em>${fmt(so.pct, 0)}%</em>${so.outros?.length ? `<small>${esc(so.outros.join(' · '))}</small>` : ''}</div></li>` : ''}
+    ${h ? `<li class="${h.alerta ? 'gf-hist-alerta' : ''}" title="MapBiomas: mapa de 2008 comparado com o atual (indício de satélite, confira em campo)"><span>2008</span><div><b>${fmt(h.agro2008Pct, 0)}% já era uso agropecuário</b><small>${esc(historicoTxt(h))}</small></div></li>` : ''}
   </ul>`
+}
+// o que mudou depois de 2008 (e de 2020, quando houver o mapa) em uma frase curta
+function historicoTxt(h) {
+  const ha = v => `${fmt(v, v < 10 ? 1 : 0)} ha`, partes = []
+  if (h.abertura2008Ha >= 0.1) partes.push(`nativa aberta depois: ${ha(h.abertura2008Ha)} p/ lavoura ou silvicultura`)
+  if (h.mataConvertida2008Ha >= 0.1) partes.push(`mata convertida ${ha(h.mataConvertida2008Ha)}`)
+  if (h.abertura2020Ha >= 0.1 || h.mataConvertida2020Ha >= 0.1) partes.push(`depois de 2020: ${ha(Math.max(h.abertura2020Ha || 0, h.mataConvertida2020Ha || 0))}`)
+  return (partes.length ? partes.join(' · ') : 'sem abertura de vegetação nativa depois de 2008') + (h.alerta ? ' · confira a autorização de supressão' : '')
 }
 // Mais sobre o imóvel: nomes ligados à área em cadastros públicos, valor da terra e armazéns perto
 async function carregarMais(p, el) {

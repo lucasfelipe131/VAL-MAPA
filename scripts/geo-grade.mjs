@@ -69,6 +69,26 @@ export function pintar(R, { W, H, x0, y0, dx, dy }, aneis, v) {
     for (let k = 0; k + 1 < xs.length; k += 2) { const c0 = Math.max(0, Math.ceil(xs[k] - 0.5)), c1 = Math.min(W - 1, Math.floor(xs[k + 1] - 0.5)); if (c1 >= c0) R.fill(v, r * W + c0, r * W + c1 + 1) }
   }
 }
+// Filtro de vizinhança 3×3: o pixel marcado (marcado[valor] = 1) só fica se ao menos `min` dos 8 vizinhos também forem
+// marcados; senão vira R[i] & manter. Conta sobre os valores originais (guarda as linhas r-1 e r; a r+1 ainda está
+// intacta em R). O valor 0 não pode ser marcado (é a borda de fora). Devolve quantos pixels caíram.
+export function filtrarVizinhanca(R, { W, H }, marcado, min, manter) {
+  let ant = new Uint8Array(W), atual = new Uint8Array(W), caiu = 0
+  atual.set(R.subarray(0, W))
+  for (let r = 0; r < H; r++) {
+    const base = r * W, temProx = r + 1 < H, pb = base + W
+    for (let c = 0; c < W; c++) {
+      if (!marcado[atual[c]]) continue
+      let n = marcado[ant[c]] + (temProx ? marcado[R[pb + c]] : 0)
+      if (c > 0) n += marcado[ant[c - 1]] + marcado[atual[c - 1]] + (temProx ? marcado[R[pb + c - 1]] : 0)
+      if (c + 1 < W) n += marcado[ant[c + 1]] + marcado[atual[c + 1]] + (temProx ? marcado[R[pb + c + 1]] : 0)
+      if (n < min) { R[base + c] &= manter; caiu++ }
+    }
+    const t = ant; ant = atual; atual = t
+    if (temProx) atual.set(R.subarray(pb, pb + W))
+  }
+  return caiu
+}
 // hectares de um pixel em cada linha da grade
 export const haPorLinha = ({ H, y0, dx, dy }) => { const h = new Float64Array(H); for (let r = 0; r < H; r++) { const lat = y0 - (r + 0.5) * dy; h[r] = dx * 111320 * Math.cos(lat * Math.PI / 180) * dy * 110574 / 10000 } return h }
 
