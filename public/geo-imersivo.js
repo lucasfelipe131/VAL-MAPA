@@ -655,7 +655,14 @@ function htmlHectares(r) {
     ${totHa ? `<h4>Porte dos imóveis do CAR${r.moduloFiscalHa ? ` · módulo fiscal de ${fmt(r.moduloFiscalHa)} ha` : ''}</h4>${barra}
       <div class="im-fm-tabela im-fm-portes">${portes.map(p => `<div><i style="background:${p.cor}"></i><span>${p.rotulo}<small>${p.sub}</small></span><b>${fmt(p.imoveis)}</b><b>${fmt(p.areaHa)} ha</b><b>${totHa ? fmt(p.areaHa / totHa * 100, 0) : 0}%</b></div>`).join('')}</div>` : ''}
     ${htmlCoberturaMun(r.cobertura)}
-    ${fonteFm(`SICAR (CAR), INCRA (SIGEF) e IBGE. Porte pela Lei 8.629/93, em módulos fiscais (MF).${r.cobertura ? ` Cobertura: ${esc(r.cobertura.fonte)}, no limite do município.` : ''}`)}`
+    ${htmlSolosMun(r.solos)}
+    ${fonteFm(`SICAR (CAR), INCRA (SIGEF) e IBGE. Porte pela Lei 8.629/93, em módulos fiscais (MF).${r.cobertura ? ` Cobertura: ${esc(r.cobertura.fonte)}, no limite do município.` : ''}${r.solos ? ' Solos: IBGE, mapa de solos 1:250.000 (regional: confirme com análise de solo).' : ''}`)}`
+}
+// Solos do município (IBGE 1:250.000): as unidades que mais ocupam o território
+function htmlSolosMun(lista) {
+  if (!lista?.length) return ''
+  return `<h4>Solos</h4>
+    <div class="im-fm-tabela im-fm-solos">${lista.slice(0, 6).map(s => `<div><span>${esc(s.nome)}<small>${esc([s.cod, s.textura, s.relevo, s.pedregosa ? (s.pedregosidade || 'pedregosa') : '', s.rochosa ? (s.rochosidade || 'rochosa') : ''].filter(Boolean).join(' · '))}</small></span><b>${fmt(s.pct, s.pct < 1 ? 1 : 0)}%</b></div>`).join('')}</div>`
 }
 // Cobertura e uso da terra do MapBiomas no município: mata nativa × lavoura (com as culturas) × pastagem…
 const COR_COBERTURA = { mata: '#1f7a3a', campo: '#a7c957', lavoura: '#d4a017', pastagem: '#e3c84f', silvicultura: '#8d5a2b', mosaico: '#d9a77a', agua: '#2b83ba', outros: '#9e9e9e' }
@@ -798,13 +805,14 @@ function htmlRelevo(r) {
   return `
     <div class="im-fm-kpis tres">
       <div><span>Altitude média</span><b>${fmt(a.media)} m</b><small>de ${fmt(a.min)} a ${fmt(a.max)} m</small></div>
-      <div><span>Desnível</span><b>${fmt(r.amplitudeM)} m</b><small>80% entre ${fmt(a.p10)} e ${fmt(a.p90)} m</small></div>
+      <div><span>Desnível</span><b>${fmt(r.amplitudeM)} m</b><small>${a.p10 !== undefined ? `80% entre ${fmt(a.p10)} e ${fmt(a.p90)} m` : d?.media !== undefined ? `declividade média ${fmt(d.media, 1)}%` : ''}</small></div>
       ${d ? `<div class="${d.mecanizavelPct >= 70 ? 'bom' : d.mecanizavelPct < 40 ? 'atencao' : ''}"><span>Mecanizável</span><b>${fmt(d.mecanizavelPct, 0)}%</b><small>declividade até 12%</small></div>` : ''}
     </div>
     ${d ? `<h4>Declividade (classes da Embrapa)</h4>
       <div class="im-fm-pilha" role="img" aria-label="Distribuição da declividade">${d.classes.filter(c => c.pct > 0).map(c => `<i style="flex:${c.pct};background:${COR_DECL[c.classe]}" title="${esc(`${c.rotulo}: ${fmt(c.pct, 1)}%`)}"></i>`).join('')}</div>
       <div class="im-fm-tabela im-fm-decl">${d.classes.map((c, i) => `<div><i style="background:${COR_DECL[c.classe]}"></i><span>${c.rotulo}<small>${i === 0 ? 'até 3%' : c.ate ? `${CLASSES_LIM[i - 1]} a ${c.ate}%` : `acima de ${CLASSES_LIM[i - 1]}%`}</small></span><b>${fmt(c.pct, 0)}%</b></div>`).join('')}</div>` : ''}
-    ${fonteFm(`${esc(r.fonte || '')} ${fmt(r.pontos)} pontos amostrados dentro do município; declividade medida entre cada ponto e dois vizinhos a ${fmt(r.distanciaM || 0)} m. É um retrato do município, não de um imóvel.`)}`
+    ${r.completo ? fonteFm(`${esc(r.fonte || '')}. Todos os pixels de 30 m dentro do limite do município; mecanizável = até 12% de declividade. É um modelo de superfície (a copa das matas entra na conta).`) : ''}
+    ${r.completo ? '' : fonteFm(`${esc(r.fonte || '')} ${fmt(r.pontos)} pontos amostrados dentro do município; declividade medida entre cada ponto e dois vizinhos a ${fmt(r.distanciaM || 0)} m. É um retrato do município, não de um imóvel.`)}`
 }
 const CLASSES_LIM = [3, 8, 20, 45]
 const GARANTIAS = 'Garantias como penhor, hipoteca, alienação fiduciária e CPR não são públicas por imóvel: ficam nos cartórios de registro de imóveis e nas registradoras de CPR (B3, CERC, CRDC). O custeio registrado no SICOR é o melhor sinal público de lavoura já comprometida com banco ou cooperativa de crédito, porque no custeio agrícola a garantia mais comum é o penhor da própria safra financiada. Não entram CPR, barter nem financiamento de revendas e tradings.'

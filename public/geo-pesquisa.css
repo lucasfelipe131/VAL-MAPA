@@ -185,3 +185,19 @@
 .im-exp-fonteuso select{font:inherit;font-size:12.5px;padding:6px 8px;border:1px solid var(--val-line);border-radius:9px;background:#fff;max-width:100%}
 .im-exp-grupos{display:flex;flex-wrap:wrap;gap:4px 12px;margin:4px 0 0;font-size:12.5px}
 .im-exp-resumo .gf-cob-barra{margin-top:6px}
+/* relevo e solo no cartão do imóvel */
+.gf-terreno{margin-top:8px}
+.gf-terreno li{display:grid;grid-template-columns:52px 1fr;column-gap:8px;align-items:baseline}
+.gf-terreno li > span{font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--val-muted)}
+.gf-terreno li em{font-style:normal;color:var(--val-muted)}
+.gf-terreno li small{grid-column:2;display:block;font-size:11.5px;color:var(--val-muted)}
+/* relevo e solo no cartão do imóvel */
+.gf-terreno{margin-top:8px}
+.gf-terreno li{display:grid;grid-template-columns:48px 1fr;column-gap:8px;align-items:baseline}
+.gf-terreno li > span{font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--val-muted)}
+.gf-terreno li em{font-style:normal;color:var(--val-muted)}
+.gf-terreno li small{grid-column:2;display:block;font-size:11.5px;color:var(--val-muted)}
+.gf-terreno li div small{display:block}
+.gf-terreno li::before{content:none;display:none}
+.gf-terreno{padding-left:0;list-style:none}
+.gf-terreno li{padding-left:0}

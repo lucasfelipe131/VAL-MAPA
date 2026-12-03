@@ -127,6 +127,42 @@ node --max-old-space-size=4096 scripts/geo-mapbiomas.mjs <arquivo.tif> --ano 202
 
 O script (uns 4 minutos) gera `data/geo/mapbiomas-imoveis.tsv.gz` (hectares por classe de cada imóvel do CAR e do SIGEF e de cada município) e `data/geo/mapbiomas-rs.json` + `mapbiomas-rs-N.bin` (o raster reclassificado em blocos de 512 × 512 compactados, ~31 MB, para o recorte na exportação). Usa a biblioteca `geotiff` (só para desenvolvimento).
 
+### Relevo e solos por imóvel
+
+**Relevo** (`scripts/geo-relevo.mjs`, fonte Copernicus DEM GLO-30, ESA, dados abertos na AWS):
+- Usa 43 quadrados de 1° (~1,6 GB) com pixel de 30 m. A declividade é calculada pelo método de Horn.
+- Por imóvel e município: hectares em cada faixa de declividade (0–3, 3–8, 8–12, 12–20, 20–45 e acima de 45%), altitude média, mínima e máxima, e declividade média.
+- **Mecanizável** = área com até 12% de declividade.
+- É um modelo de superfície: a copa das matas entra na conta.
+
+**Solos** (`scripts/geo-solos.mjs`, fonte IBGE, mapa de solos 1:250.000, versão 2026, `pedo_area.zip`):
+- O mapa é pintado na grade de 30 m do MapBiomas.
+- Cada imóvel recebe as unidades de solo que ocupam a área: legenda do IBGE (ex.: LVdf Latossolo Vermelho Distroférrico), ordem, textura, relevo, pedregosidade e rochosidade, com hectares e percentual.
+- Atributos que variam entre as manchas da mesma unidade ficam com o valor mais comum.
+- É mapa regional: confirme com análise de solo na área.
+
+Onde aparece:
+- **Cartão do imóvel:** "Relevo: 92% mecanizável · média 6,9% · 156–258 m" e "Solo: Latossolo Vermelho Distroférrico 100%".
+- **Ficha do município:**
+  - a aba **Relevo** passa a usar o cálculo completo, sem consulta externa (o SRTM por amostras fica como reserva);
+  - a aba **Hectares** ganha os **Solos** do município.
+- **Pesquisa com IA:**
+  - novos filtros `mecanizavel_min_pct`, `declividade_media_max` e `solo` (o tipo de solo precisa ocupar ao menos 20% do imóvel) e a ordem `mecanizavel`;
+  - cada imóvel volta com o relevo e o solo principal;
+  - o ranking ganhou `mecanizavel_pct`, `declividade_media_pct`, `altitude_media_m` e `latossolo_pct`.
+
+Para atualizar:
+
+```bash
+node --max-old-space-size=4096 scripts/geo-relevo.mjs <pasta com os .tif do Copernicus>
+```
+
+```bash
+node --max-old-space-size=4096 scripts/geo-solos.mjs <pasta com pedo_area.shp/.shx/.dbf>
+```
+
+O relevo leva uns 4 minutos e os solos, 1 minuto. Os dois geram `data/geo/relevo-imoveis.tsv.gz` (26 MB) e `data/geo/solos-imoveis.tsv.gz` (17 MB), e o servidor carrega cada um numa tabela numérica de ~32 MB.
+
 ### Leitura de matrícula com IA (`server/geo-matricula.js`, `public/geo-matricula.js`)
 
 Envie a certidão da matrícula (PDF ou fotos das páginas, até 20 MB somados) e o Geomap devolve um laudo pronto:

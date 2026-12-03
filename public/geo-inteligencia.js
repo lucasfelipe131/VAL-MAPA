@@ -240,6 +240,7 @@ function htmlFicha(p, outros) {
     </div>
     ${pot.anoBom ? `<div class="gf-culturas">${[['Soja', pot.soja], ['Milho', pot.milho], ['Trigo', pot.trigo]].filter(([, v]) => v > 0).map(([n, v]) => `<span><i class="c-${n.toLowerCase()}"></i>${n} ${potTxt(v)}</span>`).join('')}</div>` : ''}
     ${htmlCobertura(p.cobertura)}
+    ${htmlTerreno(p.relevo, p.solo)}
     <ul class="gf-linhas">
       ${p.matricula ? `<li>Matrícula <b>${esc(p.matricula)}</b>${p.cns ? ` · cartório ${esc(p.cns)}` : ''}</li>` : ''}
       ${p.porte ? `<li>${esc(p.porte.rotulo)} · ${fmt(p.porte.modulos, 1)} módulos fiscais</li>` : ''}
@@ -273,6 +274,14 @@ function htmlCobertura(c) {
   return `<div class="gf-cob"><span class="gf-mais-tit">Uso do solo · MapBiomas ${esc(c.ano)}</span>
     <div class="gf-cob-barra" role="img" aria-label="${esc(gs.map(([g, ha]) => `${ROT_COB[g]} ${pct(ha)}`).join(', '))}">${gs.map(([g, ha]) => `<i style="flex:${ha};background:${COR_COB[g]}" title="${esc(`${ROT_COB[g]}: ${ha1(ha)} ha (${pct(ha)})`)}"></i>`).join('')}</div>
     <ul>${gs.slice(0, 5).map(([g, ha]) => `<li><i style="background:${COR_COB[g]}"></i><span>${ROT_COB[g]}${g === 'lavoura' && culturas.length ? `<small>${culturas.map(([n, v]) => `${n} ${ha1(v)} ha`).join(' · ')}</small>` : ''}</span><b>${ha1(ha)} ha</b><em>${pct(ha)}</em></li>`).join('')}</ul></div>`
+}
+// Relevo (Copernicus DEM) e solo (IBGE) do imóvel, uma linha cada
+function htmlTerreno(rv, so) {
+  if (!rv && !so) return ''
+  return `<ul class="gf-linhas gf-terreno">
+    ${rv ? `<li><span>Relevo</span><b>${fmt(rv.mecanizavelPct, 0)}% mecanizável</b><small>até 12% de declividade · média ${fmt(rv.declividadeMedia, 1)}% · ${fmt(rv.altitudeMin)}–${fmt(rv.altitudeMax)} m</small></li>` : ''}
+    ${so ? `<li><span>Solo</span><div><b>${esc(so.nome)}</b> <em>${fmt(so.pct, 0)}%</em>${so.outros?.length ? `<small>${esc(so.outros.join(' · '))}</small>` : ''}</div></li>` : ''}
+  </ul>`
 }
 // Mais sobre o imóvel: nomes ligados à área em cadastros públicos, valor da terra e armazéns perto
 async function carregarMais(p, el) {

@@ -328,3 +328,4 @@
 .im-cam-leg i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:-6px}
 @media (max-width:900px){.im-fm-barras > div{grid-template-columns:118px 1fr 84px}}
 @media (prefers-reduced-motion:reduce){.im-fm,.im-fm-esq i{animation:none}}
+.im-fm-solos > div{grid-template-columns:1fr 52px}
