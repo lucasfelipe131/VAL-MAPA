@@ -5,6 +5,10 @@
 //   node scripts/geo-nomes.mjs --empresas <pasta>   empresas do agro no RS, dos dados abertos do CNPJ (Receita Federal):
 //                                                   pasta com Estabelecimentos*.zip, Empresas*.zip, Socios*.zip, Cnaes.zip,
 //                                                   Municipios.zip, Naturezas.zip e Qualificacoes.zip de uma mesma edição
+//   node scripts/geo-nomes.mjs --conab              armazéns de pessoa física da CONAB no RS (ponto e capacidade, sem nome)
+//   node scripts/geo-nomes.mjs --outorgas           outorgas de uso de água no RS (ANA, dados abertos do SNIRH): estaduais e
+//                                                   federais, superficiais e subterrâneas, com ponto, finalidade, vazão,
+//                                                   validade, empreendimento e responsável (o CPF/CNPJ não é guardado)
 //
 // Fica fora: CPF (inteiro ou mascarado), telefone, e-mail, número do endereço e, de empresário individual, a rua.
 import fs from 'node:fs'
@@ -94,6 +98,41 @@ if (args.includes('--conab')) {
   const fonte = `CONAB, Cadastro Nacional de Unidades Armazenadoras (SICARM): unidades de pessoa física no RS, baixado em ${new Date().toISOString().slice(0, 10)}`
   gravar(destino('produtores-armazem.json'), JSON.stringify({ fonte, geradoEm: new Date().toISOString(), campos: ['lat', 'lng', 'capacidadeT', 'especie (g=granel, c=convencional)', 'codigoIbge'], pontos }))
   console.log(`CONAB: ${pontos.length} armazéns de produtores (pessoa física) no RS com ponto`)
+}
+
+// Outorgas de direito de uso de água (ANA, ArcGIS do SNIRH, pasta DADOSABERTOS): a camada "Outorgas" do GeoMart.
+if (args.includes('--outorgas')) {
+  const S = 'https://www.snirh.gov.br/arcgis/rest/services/DADOSABERTOS'
+  const camadas = [['estadual-superficial', `${S}/outorgas_estaduais_superficial/FeatureServer/0`], ['estadual-subterranea', `${S}/outorgas_estaduais_subterraneas/FeatureServer/5`], ['federal-superficial', `${S}/outorgas_federais_superficial/FeatureServer/4`]]
+  // os campos mudam de uma camada para outra: pede todos e guarda só os de cima (o CPF/CNPJ fica de fora)
+  const campos = ['emp_nm_empreendimento', 'emp_nm_responsavel', 'ing_nm_municipio', 'ing_sg_ufmunicipio', 'int_nu_latitude', 'int_nu_longitude', 'int_nm_corpohidrico', 'int_qt_vazaomaxima', 'int_qt_volumeanual', 'tfn_ds', 'tin_ds', 'tsu_ds', 'org_nm', 'outorga_valida', 'out_dt_outorgafinal', 'out_tp_ato']
+  const porSlug = new Map([...nomesRS].map(([cod, nome]) => [slugNome(nome), cod]))
+  const pontos = [], semMun = new Set()
+  const limpa = s => String(s ?? '').replace(/\s+/g, ' ').trim()
+  for (const [origem, url] of camadas) {
+    let offset = 0, n = 0
+    for (;;) {
+      const q = `${url}/query?where=${encodeURIComponent("ing_sg_ufmunicipio='RS'")}&outFields=*&returnGeometry=false&orderByFields=objectid&resultOffset=${offset}&resultRecordCount=2000&f=json`
+      let j = null
+      for (let t = 1; t <= 4 && !j; t++) { try { const r = await fetch(q, { signal: AbortSignal.timeout(120000) }); if (r.ok) j = await r.json() } catch { /* tenta de novo */ } if (!j) await new Promise(ok => setTimeout(ok, 5000 * t)) }
+      if (!j?.features) { console.log(`  ${origem}: sem resposta em ${offset}`); break }
+      for (const { attributes: a } of j.features) {
+        const lat = Number(a.int_nu_latitude), lng = Number(a.int_nu_longitude)
+        if (!(lat < -27 && lat > -34 && lng > -58 && lng < -49)) continue
+        const cod = porSlug.get(slugNome(a.ing_nm_municipio)) || null; if (!cod) semMun.add(a.ing_nm_municipio)
+        const dt = a.out_dt_outorgafinal ? new Date(a.out_dt_outorgafinal) : null   // data em ms, ou texto em algumas camadas
+        const fim = dt && !Number.isNaN(dt.getTime()) ? dt.toISOString().slice(0, 10) : ''
+        pontos.push([Math.round(lat * 1e5) / 1e5, Math.round(lng * 1e5) / 1e5, origem, limpa(a.tfn_ds), limpa(a.tin_ds || a.tsu_ds || (a.asb_nu_profundidadefinal ? 'Poço' : '')), Math.round((Number(a.int_qt_vazaomaxima ?? a.int_qt_vazaomedia) || 0) * 100) / 100, Math.round(Number(a.int_qt_volumeanual) || 0), a.outorga_valida === 1 ? 1 : 0, fim, limpa(a.emp_nm_empreendimento).slice(0, 120), limpa(a.emp_nm_responsavel).slice(0, 120), limpa(a.int_nm_corpohidrico).slice(0, 80), limpa(a.org_nm).slice(0, 60), cod])
+        n++
+      }
+      if (j.features.length < 2000 && !j.exceededTransferLimit) break
+      offset += j.features.length
+    }
+    console.log(`  ${origem}: ${n} outorgas no RS`)
+  }
+  const fonte = `ANA, dados abertos do SNIRH: outorgas de uso de água (estaduais e federais) no RS, baixadas em ${new Date().toISOString().slice(0, 10)}; CPF/CNPJ não é guardado`
+  gravar(destino('outorgas-rs.json'), JSON.stringify({ fonte, geradoEm: new Date().toISOString(), campos: ['lat', 'lng', 'origem', 'finalidade', 'interferencia', 'vazaoMaxima', 'volumeAnualM3', 'valida', 'validaAte', 'empreendimento', 'responsavel', 'corpoHidrico', 'orgao', 'codigoIbge'], pontos }))
+  console.log(`outorgas: ${pontos.length} no RS${semMun.size ? `; municípios sem par: ${[...semMun].slice(0, 10).join(', ')}` : ''}`)
 }
 
 if (args.includes('--empresas')) {

@@ -265,6 +265,7 @@ function montarCamadas() {
       if (c.dataset.camada === 'panorama') return panorama(on)
       if (c.dataset.camada === 'armazens') return armazens(on)
       if (c.dataset.camada === 'prospectos') return window.valPesquisa?.camada(on)
+      if (c.dataset.camada === 'glebas' || c.dataset.camada === 'outorgas') return window.valPesquisa?.camadaExtra(c.dataset.camada, on)
       if (c.dataset.camada === 'imoveis') { window.valGeo.ligarCamada(on); if (on && map.getZoom() < 11) V.toast('Imóveis rurais aparecem a partir do zoom 11: aproxime o mapa.'); return }
       const camada = c.dataset.camada === 'produtores' ? V.state.layer : V.state.muniLayer
       if (on) { camada.addTo(map); if (camada === V.state.muniLayer) V.renderMunicipalities() } else map.removeLayer(camada)
@@ -296,9 +297,12 @@ function desenharCamadas() {
       ${chk('produtores', 'Produtores do VAL', map.hasLayer(V.state.layer), 'Cor pela prioridade, tamanho pelo volume')}
       ${chk('prospectos', 'Produtores da base', !!window.valPesquisa?.ativo(), 'Pessoas e empresas dos cadastros públicos, com filtros (R)')}
       ${chk('armazens', 'Armazéns (CONAB)', !!I.armOn, 'Empresas e cooperativas, pela capacidade (A)')}
+      ${chk('glebas', 'Crédito rural (glebas)', !!window.valPesquisa?.extraAtiva('glebas'), 'Áreas financiadas, Banco Central, zoom 11+ (C)')}
+      ${chk('outorgas', 'Outorgas de água (ANA)', !!window.valPesquisa?.extraAtiva('outorgas'), 'Irrigação, criação e barragens, zoom 9+ (O)')}
       ${chk('limites', 'Municípios com produtores', map.hasLayer(V.state.muniLayer), 'Limites do IBGE')}
       <b class="im-cam-tit">Unidade do potencial</b>
       <div class="im-cam-unidade" role="group" aria-label="Unidade do potencial">${[['t', 'Toneladas'], ['sc', 'Sacas de 60 kg']].map(([u, r]) => `<button type="button" data-unidade="${u}" aria-pressed="${(window.valUnidade?.get() || 't') === u}" class="${(window.valUnidade?.get() || 't') === u ? 'on' : ''}">${r}</button>`).join('')}</div>
+      ${window.valPesquisa?.extraAtiva('glebas') ? '<p class="im-cam-leg"><i style="background:#7c3aed"></i>custeio <i style="background:#0891b2"></i>investimento <i style="background:#ca8a04"></i>comercialização</p>' : ''}
       ${I.armOn ? '<p class="im-cam-leg"><i style="background:#1555b0"></i>cooperativa <i style="background:#c2410c"></i>empresa <i style="background:#5f6b66"></i>oficial</p>' : ''}
     </div>`
   d.classList.toggle('aberto', aberto)
@@ -896,6 +900,8 @@ function atalhos(e) {
   if (k === 'e') return panorama(!I.panAtivo)
   if (k === 'a') return armazens(!I.armOn)
   if (k === 'r') return window.valPesquisa?.camada(!window.valPesquisa.ativo())
+  if (k === 'c') return window.valPesquisa?.camadaExtra('glebas', !window.valPesquisa.extraAtiva('glebas'))
+  if (k === 'o') return window.valPesquisa?.camadaExtra('outorgas', !window.valPesquisa.extraAtiva('outorgas'))
   if (k === 'q') { e.preventDefault(); return window.valPesquisa?.abrirIA() }
   if (k === 'i') { const on = !window.valGeo.G.ativo; window.valGeo.ligarCamada(on); if (on && V.state.map.getZoom() < 11) V.toast('Imóveis rurais aparecem a partir do zoom 11: aproxime o mapa.'); return }
   if (k === 's') return trocarBase(baseAtual().nome === 'Mapa' ? 'Satélite com nomes' : 'Mapa')
@@ -917,6 +923,8 @@ function ajuda() {
         ${linha(['I'], 'Liga ou desliga os imóveis rurais (zoom 11+)')}
         ${linha(['A'], 'Liga ou desliga os armazéns da CONAB')}
         ${linha(['R'], 'Liga ou desliga os produtores da base (pins com filtros)')}
+        ${linha(['C'], 'Liga ou desliga as glebas do crédito rural (Banco Central)')}
+        ${linha(['O'], 'Liga ou desliga as outorgas de água (ANA)')}
         ${linha(['Q'], 'VAL: pergunte em português sobre a base')}
         ${linha(['S'], 'Troca mapa e satélite')}
         ${linha(['Esc'], 'Fecha menus e fichas')}

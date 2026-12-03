@@ -71,6 +71,22 @@ Arquivos gerados por `scripts/geo-nomes.mjs`:
 - `--empresas <pasta>` → `data/geo/empresas-rs.json.gz`, a partir dos dados abertos do CNPJ da Receita (baixe a edição do mês em arquivos.receitafederal.gov.br → Dados → Cadastros → CNPJ: `Estabelecimentos*`, `Empresas*`, `Socios*`, `Cnaes`, `Municipios`, `Naturezas`, `Qualificacoes`). Rodar de novo a cada 1 ou 2 meses.
 - `--conab` → `data/geo/produtores-armazem.json` (armazéns de pessoa física da CONAB, com ponto e capacidade; a CONAB não publica o nome).
 - `--embargos [csv]` → `data/geo/embargos-responsaveis.json` (nome do responsável por cada termo de embargo do IBAMA no RS; CNPJ só de empresa).
+- `--outorgas` → `data/geo/outorgas-rs.json` (outorgas de uso de água da ANA no RS, estaduais e federais, superficiais e subterrâneas: ponto, finalidade, vazão, validade, empreendimento e responsável; sem CPF/CNPJ).
+
+### Camadas do GeoMart a partir das fontes oficiais
+
+O GeoMart mostra SIGEF, SNCI, CAR, Crédito rural, Indígenas, Outorgas e Ambiental. O Geomap busca cada uma na fonte original:
+
+| Camada | Fonte | No Geomap |
+|---|---|---|
+| SIGEF | INCRA, Geoportal (`geonode:sigef_geo`) | base de imóveis |
+| CAR | SICAR, GeoServer público e base de downloads | base de imóveis |
+| Crédito rural | Banco Central, microdados do SICOR: operações, propriedades (código do CAR) e glebas em WKT | ficha do imóvel (operações do CAR: banco, finalidade, produto, programa, valor, área financiada, emissão e vencimento; o que está em aberto), camada **Crédito rural (glebas)** (tecla **C**, zoom 11+, rota `/api/geo/glebas?bbox=`), filtros da IA `com_credito_ativo` e `banco` |
+| Outorgas | ANA, ArcGIS do SNIRH (`DADOSABERTOS/outorgas_*`) | ficha do imóvel (outorgas dentro dele e o responsável como nome ligado), camada **Outorgas de água** (tecla **O**, zoom 9+, rota `/api/geo/outorgas?bbox=`), produtores da base (o responsável por outorga de irrigação, criação ou barragem vira produtor com pin na captação), filtro da IA `com_outorga` |
+| Indígenas e Ambiental | INPE TerraBrasilis, IBAMA, ICMBio | triagem socioambiental |
+| SNCI | INCRA, Acervo Fundiário | **fora do ar**: os endereços `acervofundiario.incra.gov.br` e `certificacao.incra.gov.br` não existem mais no DNS; o Geoportal do INCRA só publica o SIGEF |
+
+`scripts/geo-sicor.mjs [anos]` gera `data/geo/credito-imoveis.json.gz` (operações do RS por código do CAR) e `data/geo/credito-glebas-N.ndjson.gz` (polígonos das glebas em aberto ou vencidas há menos de um ano, em arquivos de até ~85 MB). Baixa os arquivos nacionais do BCB numa pasta temporária, com retomada, e lê do disco. O CPF/CNPJ do tomador, que vem no arquivo de propriedades, não é gravado. A área financiada fica ligada ao contrato até o vencimento; o tipo de garantia (penhor, hipoteca, alienação) não é publicado pelo BCB. Rodar de novo todo mês.
 
 Ficam fora de todos: CPF (inteiro ou mascarado), telefone, e-mail, número do endereço e, de empresário individual, a rua. Os dados de pessoas são de cadastros públicos e ficam atrás do login; o uso comercial segue a LGPD (finalidade de prospecção B2B, sem dado sensível).
 

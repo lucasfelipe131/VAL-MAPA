@@ -15,7 +15,8 @@ const real = v => (v >= 1e6 ? `R$ ${fmt(v / 1e6, 1)} mi` : v >= 1e3 ? `R$ ${fmt(
 const tCurto = t => (t >= 1e6 ? `${fmt(t / 1e6, 1)} mi t` : t >= 1e3 ? `${fmt(t / 1e3, t >= 1e4 ? 0 : 1)} mil t` : `${fmt(t)} t`)
 const potC = t => (window.valUnidade ? window.valUnidade.curto(t) : tCurto(t))
 const COR = { pessoa: '#0f766e', empresa: '#b45309', cliente: '#4d7c0f', risco: '#d92d20', ia: '#c8f25e' }
-const ROT_FONTE = { sigef: 'área no SIGEF', conab: 'armazém próprio (CONAB)', cnpj: 'CNPJ do agro' }
+const ROT_FONTE = { sigef: 'área no SIGEF', conab: 'armazém próprio (CONAB)', cnpj: 'CNPJ do agro', outorga: 'outorga de água (ANA)' }
+const dataBr = s => (s ? String(s).slice(0, 10).split('-').reverse().join('/') : '')
 const ico = n => window.valImersivo?.ICO?.[n] || ''
 
 if (V) iniciar()
@@ -29,6 +30,8 @@ function iniciar() {
     V.state.map.on('moveend', () => { if (P.ativo && !P.filtros.municipio) { clearTimeout(P.timer); P.timer = setTimeout(carregar, 300) } })
     montarBotaoIA()
     if (ler('val-geomap-pb') === '1') camada(true, { salvar: false })
+    for (const nome of Object.keys(EXTRA)) if (ler(`val-geomap-${nome}`) === '1') camadaExtra(nome, true, { salvar: false })
+    V.state.map.on('moveend', () => { for (const nome of Object.keys(EXTRA)) if (EXTRA[nome].on) { clearTimeout(EXTRA[nome].timer); EXTRA[nome].timer = setTimeout(() => carregarExtra(nome), 300) } })
     addEventListener('geo:unidade', () => { if (P.ativo) { desenharPins(); estado() } })
   }, 300)
 }
@@ -131,7 +134,7 @@ function cartaoFiltros() {
         <label class="im-pb-campo largo"><span>Município</span><select data-pb="municipio">${op('', 'Área visível do mapa', f.municipio)}${muns.map(m => op(m.code, m.name, f.municipio)).join('')}</select></label>
         <label class="im-pb-campo"><span>Área</span><select data-pb="areaMin">${[[0, 'Qualquer área'], [20, '20 ha ou mais'], [50, '50 ha ou mais'], [100, '100 ha ou mais'], [300, '300 ha ou mais'], [1000, '1.000 ha ou mais']].map(([v, r]) => op(v, r, f.areaMin)).join('')}</select></label>
         <label class="im-pb-campo"><span>Quem</span><select data-pb="tipo">${op('', 'Pessoas e empresas', f.tipo)}${op('pessoa', 'Só pessoas', f.tipo)}${op('empresa', 'Só empresas', f.tipo)}</select></label>
-        <label class="im-pb-campo largo"><span>Fonte do nome</span><select data-pb="fonte">${op('', 'Qualquer fonte', f.fonte)}${op('sigef', 'Com área no SIGEF', f.fonte)}${op('conab', 'Com armazém próprio (CONAB)', f.fonte)}${op('cnpj', 'Com CNPJ do agro', f.fonte)}</select></label>
+        <label class="im-pb-campo largo"><span>Fonte do nome</span><select data-pb="fonte">${op('', 'Qualquer fonte', f.fonte)}${op('sigef', 'Com área no SIGEF', f.fonte)}${op('conab', 'Com armazém próprio (CONAB)', f.fonte)}${op('cnpj', 'Com CNPJ do agro', f.fonte)}${op('outorga', 'Com outorga de água (ANA)', f.fonte)}</select></label>
         <label class="im-pb-chk"><input type="checkbox" data-pb="naoClientes" ${f.naoClientes ? 'checked' : ''}><span>Só quem ainda não é cliente</span></label>
         <label class="im-pb-chk"><input type="checkbox" data-pb="semCritico" ${f.semCritico ? 'checked' : ''}><span>Sem risco socioambiental crítico</span></label>
       </div>
@@ -202,6 +205,8 @@ function htmlProspecto(p, carregando) {
     <ul class="gf-linhas">
       ${p.cliente ? `<li class="gf-vinc">Já é cliente do VAL: <a href="#" data-detail="${esc(p.cliente.id)}">${esc(p.cliente.nome)}</a> <small>(${esc(p.cliente.por)})</small></li>` : ''}
       ${p.armazemT ? `<li>Armazém próprio na CONAB: <b>${tCurto(p.armazemT)}</b> de capacidade</li>` : ''}
+      ${p.credito ? `<li>Crédito rural (Banco Central): ${p.credito.ativas ? `<b>${fmt(p.credito.ativas)} em aberto</b>, ${real(p.credito.valorAtivo)}${p.credito.vencimentoFinal ? ` até ${dataBr(p.credito.vencimentoFinal)}` : ''}` : 'nada em aberto'} <small>${esc(p.credito.bancos.slice(0, 3).join(', '))}</small></li>` : ''}
+      ${p.outorgas?.length ? `<li>Outorga de água (ANA): ${p.outorgas.slice(0, 2).map(o => esc(String(o[2] || 'uso').split('/')[0])).join(', ')}${p.outorgas.length > 2 ? ` e mais ${p.outorgas.length - 2}` : ''}</li>` : ''}
       ${emp.slice(0, 3).map(e => `<li><a href="#" data-pb-emp="${esc(e.id)}"><b>${esc(e.razaoSocial)}</b></a> <small>CNPJ ${esc(e.cnpj)}${e.atividade ? ` · ${esc(e.atividade.replace(/^\d+\s*/, ''))}` : e.grupo ? ` · ${esc(e.grupo)}` : ''}${e.capitalSocial ? ` · capital ${real(e.capitalSocial)}` : ''}${e.socio ? ` · sócio ${esc(e.socio)}` : ''}</small></li>`).join('')}
       ${p.imoveis?.length ? `<li>${p.imoveis.slice(0, 3).map(i => `<a href="#" data-pb-imovel="${esc(i.id)}">${esc(i.nome || i.fonte)}</a> (${fmt(i.areaHa)} ha)`).join(', ')}${p.imoveis.length > 3 ? ` e mais ${p.imoveis.length - 3}` : ''}</li>` : ''}
     </ul>
@@ -443,4 +448,45 @@ function marcarNoMapa(it, { voar = false } = {}) {
   }
 }
 
-window.valPesquisa = { camada, ativo: () => P.ativo, mostrarMunicipio, abrirProspecto, abrirEmpresa, abrirIA, fecharIA, iaAberta, perguntar }
+// ---------------------------------------------------------------------------------------------
+// Camadas do GeoMart a partir das fontes oficiais: crédito rural por gleba (Banco Central, SICOR) e outorgas de água (ANA)
+// ---------------------------------------------------------------------------------------------
+const COR_FIN = { Custeio: '#7c3aed', Investimento: '#0891b2', 'Comercialização': '#ca8a04', 'Industrialização': '#be185d' }
+const EXTRA = {
+  glebas: { on: false, camada: null, seq: 0, zoom: 11, pane: 'imGlebas', z: 392, aviso: 'Glebas do crédito rural aparecem a partir do zoom 11: aproxime o mapa.' },
+  outorgas: { on: false, camada: null, seq: 0, zoom: 9, pane: 'imOutorgas', z: 396, aviso: 'Outorgas de água aparecem a partir do zoom 9: aproxime o mapa.' }
+}
+function camadaExtra(nome, on, { salvar = true } = {}) {
+  const map = V.state.map, c = EXTRA[nome]
+  c.on = on
+  if (salvar) guardar(`val-geomap-${nome}`, on ? '1' : '0')
+  if (!map.getPane(c.pane)) { map.createPane(c.pane); map.getPane(c.pane).style.zIndex = c.z }
+  c.rend ||= L.svg({ pane: c.pane, padding: 0.3 })
+  c.camada ||= L.layerGroup()
+  if (on) { c.camada.addTo(map); if (map.getZoom() < c.zoom) V.toast(c.aviso); carregarExtra(nome) } else { map.removeLayer(c.camada); c.camada.clearLayers() }
+  window.valImersivo.desenharCamadas()
+}
+async function carregarExtra(nome) {
+  const map = V.state.map, c = EXTRA[nome], seq = ++c.seq
+  if (!c.on) return
+  if (map.getZoom() < c.zoom) { c.camada.clearLayers(); return }
+  const b = map.getBounds(), bbox = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map(v => v.toFixed(4)).join(',')
+  try {
+    const r = await V.api(`/api/geo/${nome}?bbox=${bbox}`)
+    if (seq !== c.seq || !c.on) return
+    c.camada.clearLayers()
+    if (nome === 'glebas') {
+      L.geoJSON(r, { pane: c.pane, renderer: c.rend, style: f => { const p = f.properties, cor = COR_FIN[p.finalidade] || '#6b7280'; return { color: cor, weight: 1.4, fillColor: cor, fillOpacity: p.ativa ? 0.32 : 0.1, dashArray: p.ativa ? null : '4 3' } },
+        onEachFeature: (f, l) => { const p = f.properties; l.bindTooltip(`<b>${esc(p.produto || p.finalidade || 'Operação de crédito')}</b><span>${esc(p.finalidade || '')}${p.banco ? ` · ${esc(p.banco)}` : ''}</span><span class="im-tip-v">${p.valor ? real(p.valor) : ''}${p.areaHa ? ` · ${fmt(p.areaHa, 1)} ha` : ''}${p.emissao ? ` · ${dataBr(p.emissao)} a ${dataBr(p.vencimento)}` : ''}${p.ativa ? ' · em aberto' : ''}</span>`, { className: 'im-tip', sticky: true }) } }).addTo(c.camada)
+    } else {
+      for (const o of r.itens) {
+        const irr = /irriga/i.test(o.finalidade)
+        L.circleMarker([o.ponto[1], o.ponto[0]], { pane: c.pane, renderer: c.rend, radius: irr ? 6 : 4.5, color: '#fff', weight: 1.2, fillColor: irr ? '#0369a1' : '#38bdf8', fillOpacity: o.valida ? 0.95 : 0.45 })
+          .bindTooltip(`<b>${esc(o.finalidade || o.interferencia || 'Outorga de água')}</b><span>${esc(o.responsavel || o.empreendimento || '')}</span><span class="im-tip-v">${o.volumeAnualM3 ? `${fmt(o.volumeAnualM3 / 1000, 0)} mil m³/ano · ` : ''}${o.valida ? `válida${o.validaAte ? ` até ${dataBr(o.validaAte)}` : ''}` : 'vencida'}${o.corpoHidrico ? ` · ${esc(o.corpoHidrico)}` : ''}</span>`, { className: 'im-tip', direction: 'top', offset: [0, -6] })
+          .addTo(c.camada)
+      }
+    }
+  } catch (e) { if (seq === c.seq) V.toast(e.message, true) }
+}
+
+window.valPesquisa = { camadaExtra, extraAtiva: nome => Boolean(EXTRA[nome]?.on), camada, ativo: () => P.ativo, mostrarMunicipio, abrirProspecto, abrirEmpresa, abrirIA, fecharIA, iaAberta, perguntar }

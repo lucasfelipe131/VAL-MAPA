@@ -14,14 +14,16 @@ const SISTEMA = `Você se chama VAL e é a pesquisa do VAL Geomap, a plataforma 
 
 Dados que as ferramentas consultam (todas só leem):
 - Imóveis rurais do RS: cerca de 676 mil cadastros do CAR (SICAR) e 120 mil parcelas certificadas do SIGEF (INCRA). Cada um tem área, lavoura estimada (área consolidada do CAR calibrada pela lavoura de verão do IBGE), potencial de grãos em ano bom (t), porte pela Lei 8.629 (módulos fiscais), situação do CAR e triagem socioambiental. Crítico = embargo ativo, terra indígena, unidade de conservação de proteção integral ou supressão de vegetação a partir de 2021; atenção = supressão de 2009 a 2020, uso sustentável, embargo levantado ou CAR suspenso.
-- Produtores da base: pessoas e empresas que aparecem nos cadastros públicos de cada município (nome da parcela no SIGEF e empresas do agro no CNPJ; o armazém próprio da CONAB entra pelo lugar, porque a CONAB não publica o nome de pessoa física), com as áreas ligadas, o potencial somado e se já são clientes do VAL.
+- Produtores da base: pessoas e empresas que aparecem nos cadastros públicos de cada município (nome da parcela no SIGEF, responsável por outorga de água da ANA e empresas do agro no CNPJ; o armazém próprio da CONAB entra pelo lugar, porque a CONAB não publica o nome de pessoa física), com as áreas ligadas, o potencial somado e se já são clientes do VAL.
 - Empresas do agro no RS (CNPJ da Receita Federal): razão social, atividade, capital social, porte e quadro de sócios.
 - Municípios: produção e rendimento (IBGE/PAM), crédito rural de custeio (Banco Central/SICOR), armazenagem (CONAB), valor da terra nua (VTN da Receita), Censo Agro 2017, pecuária (IBGE/PPM), distância a porto e ferrovia, chuva recente (NASA POWER) e relevo (SRTM).
+- Crédito rural por imóvel (Banco Central, microdados do SICOR): cada operação ligada ao código do CAR, com banco, finalidade, produto, programa, valor, área financiada, emissão e vencimento, e os polígonos das glebas financiadas. A área financiada fica ligada ao contrato até o vencimento; o tipo de garantia não é publicado.
+- Outorgas de uso de água (ANA): ponto da captação, finalidade (irrigação, criação animal, barragem), vazão, validade, empreendimento e responsável.
 - Carteira do VAL: produtores cadastrados e as áreas vinculadas a eles.
 
 Regras:
 1. Responda só com o que as ferramentas devolverem. Não invente número, nome, área, empresa ou ID. Se faltar dado, diga o que falta e onde poderia estar.
-2. Dono de imóvel: o CAR não publica o nome do proprietário. Os nomes vêm do nome da parcela no SIGEF, do CNPJ ou do IBAMA e são pistas, não prova de propriedade. Diga a fonte de cada nome e sugira confirmar pela matrícula ou com o próprio produtor.
+2. Dono de imóvel: o CAR não publica o nome do proprietário. Os nomes vêm do nome da parcela no SIGEF, do responsável por outorga de água (ANA), do CNPJ ou do IBAMA e são pistas, não prova de propriedade. Diga a fonte de cada nome e sugira confirmar pela matrícula ou com o próprio produtor.
 3. Não procure nem comente CPF, telefone, e-mail, endereço de casa, renda ou vida pessoal de ninguém. As ferramentas não têm esses dados.
 4. Use filtros específicos e poucas chamadas bem feitas; rode em paralelo as consultas independentes. Município pode ir pelo nome (com ou sem acento) ou pelo código do IBGE.
 5. Lavoura e potencial são estimativas (potencial = toneladas em ano bom); deixe isso claro quando usar esses números.
@@ -43,10 +45,13 @@ export function ferramentas({ metricas = [], grupos = {} } = {}) {
         risco: { type: 'string', enum: ['ok', 'atencao', 'critico', 'sem_critico'] }, vinculado_val: { type: 'boolean', description: 'true = só áreas já vinculadas a produtor do VAL; false = só as livres' },
         nome_contem: { type: 'string', description: 'Palavras do nome do registro (SIGEF), ex. sobrenome' },
         perto_de: { type: 'object', properties: { lat: { type: 'number' }, lng: { type: 'number' }, raio_km: { type: 'number' } }, required: ['lat', 'lng'] },
+        com_credito_ativo: { type: 'boolean', description: 'true = só imóveis com crédito rural em aberto (vencimento à frente) no CAR; false = só os sem' },
+        banco: { type: 'string', description: 'Parte do nome do banco ou cooperativa de crédito (com crédito em aberto)' },
+        com_outorga: { type: 'boolean', description: 'true = só imóveis com outorga de água dentro' },
         incluir_parcelas_dentro_de_car: { type: 'boolean' }, ordenar: { type: 'string', enum: ['lavoura', 'area', 'potencial', 'risco'] }, limite: { type: 'integer', minimum: 1, maximum: 50 } } } },
     { name: 'buscar_nome', description: 'Procura um nome de pessoa ou empresa em todos os cadastros: nome das áreas (SIGEF), produtores da base, empresas do agro (razão social e sócios), carteira do VAL e responsáveis por embargos do IBAMA.',
       input_schema: { type: 'object', properties: { nome: { type: 'string' }, municipio: { type: 'string', description: 'Opcional: limita ou prioriza o município' } }, required: ['nome'] } },
-    { name: 'detalhe_imovel', description: 'Tudo sobre um imóvel pelo ID: dados do registro, potencial por cultura, motivos socioambientais, nomes ligados à área em cadastros públicos, empresas com o mesmo nome, valor estimado da terra (VTN) e armazém/cooperativa mais perto.',
+    { name: 'detalhe_imovel', description: 'Tudo sobre um imóvel pelo ID: dados do registro, potencial por cultura, motivos socioambientais, nomes ligados à área em cadastros públicos, empresas com o mesmo nome, crédito rural do CAR (banco, finalidade, produto, valor, área financiada, emissão e vencimento de cada operação), outorgas de água dentro dele, valor estimado da terra (VTN) e armazém/cooperativa mais perto.',
       input_schema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } },
     { name: 'ficha_municipio', description: 'Ficha de um município: território (CAR, SIGEF, lavoura), portes, situação do CAR, quadro socioambiental, produção e rendimento do IBGE, armazenagem, valor da terra, Censo Agro, pecuária, logística, empresas do agro e produtores da base. Partes extras (mais lentas): culturas (PAM por cultura), credito (custeio por safra), embargos (IBAMA ao vivo), chuva (últimos 12 meses) e relevo.',
       input_schema: { type: 'object', properties: { municipio: { type: 'string' }, partes: lista('Partes extras', { type: 'string', enum: ['culturas', 'credito', 'embargos', 'chuva', 'relevo'] }) }, required: ['municipio'] } },
@@ -58,7 +63,7 @@ export function ferramentas({ metricas = [], grupos = {} } = {}) {
         ordenar: { type: 'string', enum: ['capital', 'antiga', 'nova'] }, limite: { type: 'integer', minimum: 1, maximum: 40 } } } },
     { name: 'produtores_da_base', description: 'Produtores da base (pessoas e empresas dos cadastros públicos, com pin no mapa) filtrados por município, tipo, área, potencial, fonte do nome e se já são clientes do VAL.',
       input_schema: { type: 'object', properties: { municipios: lista('Nomes ou códigos IBGE'), tipo: { type: 'string', enum: ['pessoa', 'empresa'] }, area_min_ha: { type: 'number' }, potencial_min_t: { type: 'number' },
-        fonte: { type: 'string', enum: ['sigef', 'conab', 'cnpj'], description: 'sigef = tem parcela com o nome; conab = tem armazém próprio; cnpj = tem empresa do agro' },
+        fonte: { type: 'string', enum: ['sigef', 'conab', 'cnpj', 'outorga'], description: 'sigef = tem parcela com o nome; conab = tem armazém próprio; cnpj = tem empresa do agro; outorga = tem outorga de água (irrigação, criação, barragem)' },
         so_nao_clientes: { type: 'boolean' }, so_clientes: { type: 'boolean' }, sem_risco_critico: { type: 'boolean' }, nome: { type: 'string' },
         ordenar: { type: 'string', enum: ['potencial', 'area', 'armazem', 'nome'] }, limite: { type: 'integer', minimum: 1, maximum: 50 } } } },
     { name: 'produtores_val', description: 'Produtores da carteira do VAL: município, relacionamento, consultor, área e volume declarados e quantas áreas já estão vinculadas.',
