@@ -1,0 +1,258 @@
+// VAL Geomap — leitura de matrícula com IA. Envia o PDF (ou as fotos) da certidão, acompanha a leitura e mostra o
+// laudo: dono da área, ônus ativos com valores, enroscos e o cruzamento com a base (SIGEF, CAR, crédito, embargos).
+// Entradas: botão "Matrícula" na busca, "Ler matrícula" no cartão do imóvel e "Ler" nos documentos do produtor.
+const V = window.valMapa
+const M = { status: null, timer: null, seq: 0, tecla: null }
+const esc = s => (V ? V.esc(s) : String(s ?? ''))
+const fmt = (v, d = 0) => (v === null || v === undefined || v === '' ? '—' : Number(v).toLocaleString('pt-BR', { maximumFractionDigits: d }))
+const real = v => (v >= 1e6 ? `R$ ${fmt(v / 1e6, 2)} mi` : `R$ ${fmt(v, 2)}`)
+const dataBr = s => (s ? String(s).slice(0, 10).split('-').reverse().join('/') : '')
+const tamanho = b => (b < 1048576 ? `${fmt(b / 1024)} KB` : `${fmt(b / 1048576, 1)} MB`)
+const ico = n => window.valImersivo?.ICO?.[n] || ''
+const SIT = { critico: ['Enrosco crítico', 'critico'], atencao: ['Pontos de atenção', 'atencao'], ok: ['Sem enrosco aparente', 'ok'] }
+const NIVEL = { critico: 'Crítico', atencao: 'Atenção', info: 'Info' }
+const ORIGEM = { regra: '', leitura: 'apontado na leitura', base: 'base do Geomap' }
+const ACEITOS = ['pdf', 'jpg', 'jpeg', 'png', 'webp'], MAX_MB = 20
+
+if (V) iniciar()
+function iniciar() {
+  const t = setInterval(() => {
+    if (!document.querySelector('.im-busca')) return
+    clearInterval(t); montarBotao()
+  }, 400)
+}
+function montarBotao() {
+  const caixa = document.querySelector('.im-busca')
+  if (!caixa || caixa.querySelector('.mt-btn')) return
+  const b = document.createElement('button')
+  b.type = 'button'; b.className = 'im-ia-btn mt-btn'; b.title = 'Ler matrícula: dono, ônus e enroscos'; b.setAttribute('aria-label', 'Ler matrícula')
+  b.innerHTML = '<svg class="geo-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg><span>Matrícula</span>'
+  b.onclick = () => abrir()
+  const ia = caixa.querySelector('.im-ia-btn:not(.mt-btn)')
+  if (ia) ia.after(b); else caixa.querySelector('kbd')?.before(b)
+}
+
+// --- janela -----------------------------------------------------------------------------------
+function janela() {
+  fechar()
+  const d = document.createElement('div'); d.className = 'im-ajuda mt-dialogo'
+  const card = document.createElement('div'); card.className = 'mt-card'; card.setAttribute('role', 'dialog'); card.setAttribute('aria-modal', 'true'); card.setAttribute('aria-label', 'Leitura de matrícula')
+  card.innerHTML = `<button type="button" class="im-ajuda-x" data-mt-fechar aria-label="Fechar">${ico('fechar') || '×'}</button><div class="mt-corpo"></div>`
+  d.append(card)
+  d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-mt-fechar]')) fechar() })
+  M.tecla = e => { if (e.key === 'Escape') { e.stopPropagation(); fechar() } }
+  document.addEventListener('keydown', M.tecla, true)
+  document.body.append(d)
+  return card.querySelector('.mt-corpo')
+}
+function fechar() {
+  clearTimeout(M.timer); M.seq++
+  document.querySelector('.mt-dialogo')?.remove()
+  if (M.tecla) document.removeEventListener('keydown', M.tecla, true); M.tecla = null
+}
+const corpo = () => document.querySelector('.mt-dialogo .mt-corpo')
+
+// abrir({ imovel, producerId, documentoId, nome, leituraId })
+async function abrir(ctx = {}) {
+  const el = janela()
+  if (ctx.leituraId) return mostrarLeitura(ctx.leituraId, ctx)
+  const produtor = ctx.producerId ? (V.state.data?.producers || []).find(p => p.id === ctx.producerId) : null
+  el.innerHTML = `
+    <span class="mt-eyebrow">Leitura de matrícula com IA</span>
+    <h3 class="mt-titulo">Dono, ônus e enroscos da área</h3>
+    ${ctx.imovel ? `<p class="mt-ctx">Imóvel: <b>${esc(window.valGeo?.rotulo?.(ctx.imovel) || ctx.imovel.nome || ctx.imovel.id)}</b> · ${esc(ctx.imovel.fonte)} · ${esc(ctx.imovel.municipio)}${ctx.imovel.matricula ? ` · matrícula ${esc(ctx.imovel.matricula.length > 40 ? `${ctx.imovel.matricula.slice(0, 40)}…` : ctx.imovel.matricula)}` : ''}</p>` : ''}
+    ${produtor ? `<p class="mt-ctx">Produtor: <b>${esc(produtor.name)}</b> · ${esc(produtor.municipality || '')}</p>` : ''}
+    <div class="mt-aviso-status" data-mt-status hidden></div>
+    ${ctx.documentoId ? `<div class="mt-arq-doc"><b>${esc(ctx.nome || 'Documento')}</b><span>dos documentos do produtor</span></div>`
+      : `<label class="mt-soltar" data-mt-soltar>
+          <input type="file" data-mt-arquivos multiple accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/*">
+          <b>Escolha o PDF da certidão ou as fotos das páginas</b>
+          <span>ou arraste aqui · PDF, JPG, PNG ou WEBP · até ${MAX_MB} MB somados</span>
+        </label>
+        <ul class="mt-lista-arq" data-mt-lista></ul>
+        ${ctx.producerId ? '<label class="mt-check"><input type="checkbox" data-mt-salvar checked> Guardar o arquivo nos documentos do produtor</label>' : ''}`}
+    <div class="mt-acoes"><button type="button" class="btn primary" data-mt-ler ${ctx.documentoId ? '' : 'disabled'}>Ler matrícula</button></div>
+    <p class="mt-nota">A IA lê todos os atos da certidão (registros e averbações), quem é o dono hoje e os ônus com valores. Regras fixas marcam o que está ativo ou cancelado e apontam os enroscos, e o Geomap cruza com o SIGEF, o CAR, o crédito rural do Banco Central e os embargos do IBAMA. Leva de 1 a 3 minutos. CPF e documentos pessoais não são guardados.</p>
+    <div class="mt-anteriores" data-mt-anteriores></div>`
+  let arquivos = [], bloqueado = false
+  const lista = el.querySelector('[data-mt-lista]'), btn = el.querySelector('[data-mt-ler]')
+  const mostrarArquivos = () => {
+    if (!lista) return
+    const total = arquivos.reduce((s, f) => s + f.size, 0)
+    lista.innerHTML = arquivos.map((f, i) => `<li><span>${esc(f.name)}</span><small>${tamanho(f.size)}</small><button type="button" class="btn ghost small" data-mt-tirar="${i}" aria-label="Tirar ${esc(f.name)}">×</button></li>`).join('')
+      + (arquivos.length > 1 ? `<li class="mt-total"><span>${arquivos.length} arquivos, lidos nesta ordem</span><small>${tamanho(total)}</small></li>` : '')
+    btn.disabled = !arquivos.length || bloqueado
+  }
+  const juntar = fs => {
+    for (const f of fs) {
+      const ext = (f.name.match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase()
+      if (!ACEITOS.includes(ext)) { V.toast(`${f.name}: use PDF, JPG, PNG ou WEBP.`, true); continue }
+      arquivos.push(f)
+    }
+    arquivos = arquivos.slice(0, 12); mostrarArquivos()
+  }
+  el.querySelector('[data-mt-arquivos]')?.addEventListener('change', e => { juntar([...e.target.files]); e.target.value = '' })
+  const zona = el.querySelector('[data-mt-soltar]')
+  if (zona) {
+    zona.addEventListener('dragover', e => { e.preventDefault(); zona.classList.add('sobre') })
+    zona.addEventListener('dragleave', () => zona.classList.remove('sobre'))
+    zona.addEventListener('drop', e => { e.preventDefault(); zona.classList.remove('sobre'); juntar([...e.dataTransfer.files]) })
+  }
+  el.addEventListener('click', e => {
+    const t = e.target.closest('[data-mt-tirar]'); if (t) { arquivos.splice(Number(t.dataset.mtTirar), 1); mostrarArquivos(); return }
+    const a = e.target.closest('[data-mt-abrir]'); if (a) { mostrarLeitura(a.dataset.mtAbrir, ctx); return }
+  })
+  btn.addEventListener('click', () => enviar(ctx, arquivos, el.querySelector('[data-mt-salvar]')?.checked !== false))
+  // situação do serviço e leituras anteriores deste imóvel/produtor
+  try {
+    const q = new URLSearchParams(ctx.imovel ? { imovelId: ctx.imovel.id } : ctx.producerId ? { producerId: ctx.producerId } : {})
+    const r = await V.api(`/api/geo/matriculas?${q}`)
+    M.status = r.status
+    if (!r.status?.disponivel || r.status.usadasHoje >= r.status.limiteDia) {
+      const s = el.querySelector('[data-mt-status]'); s.hidden = false
+      s.textContent = !r.status?.disponivel ? `Leitura indisponível: ${r.status?.motivo || 'serviço fora do ar'}` : `Limite de ${r.status.limiteDia} leituras por dia atingido. Amanhã libera de novo.`
+      bloqueado = true; btn.disabled = true
+    }
+    const box = el.querySelector('[data-mt-anteriores]')
+    if (r.itens.length && box) box.innerHTML = `<h4>Leituras ${ctx.imovel ? 'deste imóvel' : ctx.producerId ? 'deste produtor' : 'recentes'}</h4><ul>${r.itens.slice(0, 8).map(itemAnterior).join('')}</ul>`
+  } catch (e) { const s = el.querySelector('[data-mt-status]'); if (s) { s.hidden = false; s.textContent = e.message } }
+}
+const itemAnterior = m => `<li><button type="button" data-mt-abrir="${esc(m.id)}">
+  <span class="mt-sit ${m.status === 'pronto' ? SIT[m.situacao]?.[1] || '' : m.status}">${m.status === 'pronto' ? esc(SIT[m.situacao]?.[0] || '') : m.status === 'erro' ? 'Erro' : 'Lendo…'}</span>
+  <b>${m.matricula ? `Matrícula ${esc(m.matricula)}` : esc(m.arquivos?.[0]?.nome || 'Leitura')}</b>
+  <small>${esc([m.cartorio || m.municipio, new Date(m.createdAt).toLocaleDateString('pt-BR')].filter(Boolean).join(' · '))}</small></button></li>`
+
+// lê os arquivos em base64 e manda; depois acompanha a leitura
+const base64 = f => new Promise((ok, falha) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => falha(new Error(`Não deu para ler ${f.name}.`)); r.readAsDataURL(f) })
+async function enviar(ctx, arquivos, salvar) {
+  const el = corpo(); if (!el) return
+  if (!ctx.documentoId) {
+    if (!arquivos.length) return V.toast('Escolha o arquivo da matrícula.', true)
+    if (arquivos.reduce((s, f) => s + f.size, 0) > MAX_MB * 1048576) return V.toast(`Os arquivos passam de ${MAX_MB} MB somados. Mande um PDF mais leve ou menos fotos.`, true)
+  }
+  const btn = el.querySelector('[data-mt-ler]'); btn.disabled = true; btn.textContent = 'Enviando…'
+  try {
+    const body = { imovelId: ctx.imovel?.id || '', producerId: ctx.producerId || '', salvar }
+    if (ctx.documentoId) body.documentoId = ctx.documentoId
+    else body.arquivos = await Promise.all(arquivos.map(async f => ({ nome: f.name, dados: await base64(f) })))
+    const r = await V.api('/api/geo/matriculas', { method: 'POST', body })
+    acompanhar(r.id, ctx)
+  } catch (e) { V.toast(e.message, true); btn.disabled = false; btn.textContent = 'Ler matrícula' }
+}
+function acompanhar(id, ctx) {
+  const el = corpo(); if (!el) return
+  const t0 = Date.now(), seq = ++M.seq
+  el.innerHTML = `<span class="mt-eyebrow">Leitura de matrícula com IA</span><h3 class="mt-titulo">Lendo a certidão…</h3>
+    <div class="mt-lendo"><span class="mt-giro" aria-hidden="true"></span><div><b data-mt-tempo>0 s</b><small>Lendo os atos, achando o dono e os ônus, depois cruzando com a base. Leva de 1 a 3 minutos; pode fechar a janela, a leitura continua e fica na lista.</small></div></div>`
+  const passo = async () => {
+    if (seq !== M.seq || !corpo()) return
+    const tempo = corpo().querySelector('[data-mt-tempo]'); if (tempo) { const s = Math.round((Date.now() - t0) / 1000); tempo.textContent = s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s` }
+    try {
+      const m = await V.api(`/api/geo/matriculas/${encodeURIComponent(id)}`)
+      if (seq !== M.seq) return
+      if (m.status === 'pronto' || m.status === 'erro') return renderizar(m, ctx)
+    } catch (e) { if (seq === M.seq) return erro(e.message) }
+    M.timer = setTimeout(passo, 3000)
+  }
+  M.timer = setTimeout(passo, 2000)
+}
+async function mostrarLeitura(id, ctx = {}) {
+  const el = corpo() || janela()
+  el.innerHTML = '<p class="im-fm-carregando">Abrindo a leitura…</p>'
+  try {
+    const m = await V.api(`/api/geo/matriculas/${encodeURIComponent(id)}`)
+    if (m.status === 'lendo') return acompanhar(m.id, ctx)
+    renderizar(m, ctx)
+  } catch (e) { erro(e.message) }
+}
+const erro = msg => { const el = corpo(); if (el) el.innerHTML = `<span class="mt-eyebrow">Leitura de matrícula</span><p class="im-fm-erro"><span>${esc(msg)}</span></p><div class="mt-acoes"><button type="button" class="btn" data-mt-nova>Nova leitura</button></div>`; ligarAcoes(null, {}) }
+
+// --- laudo ---------------------------------------------------------------------------------------
+function renderizar(m, ctx) {
+  const el = corpo(); if (!el) return
+  if (m.status === 'erro') return erro(`A leitura falhou: ${m.erro || 'erro desconhecido'}`)
+  el.innerHTML = htmlLaudo(m)
+  ligarAcoes(m, ctx)
+}
+export function htmlLaudo(m) {
+  const l = m.laudo, im = l.imovel, [sitTxt, sitCls] = SIT[l.situacao] || SIT.ok
+  const ativos = l.onus.ativos, canc = l.onus.cancelados
+  const donos = l.proprietarios.length ? `<div class="mt-rolar"><table class="mt-tab"><thead><tr><th scope="col">Proprietário</th><th scope="col">Parte</th><th scope="col">Desde</th><th scope="col">Como adquiriu</th></tr></thead><tbody>
+      ${l.proprietarios.map(p => `<tr><th scope="row">${esc(p.nome)}${p.tipo === 'espolio' ? ' <span class="mt-tag critico">espólio</span>' : p.tipo === 'empresa' ? ' <span class="mt-tag">empresa</span>' : ''}${p.conjuge ? `<small>cônjuge: ${esc(p.conjuge)}${p.regimeBens ? ` · ${esc(p.regimeBens)}` : ''}</small>` : ''}</th>
+        <td>${esc(p.fracao || (p.percentual != null ? `${fmt(p.percentual, 2)}%` : '—'))}</td><td>${dataBr(p.dataAquisicao) || '—'}</td><td>${esc(p.formaAquisicao || '—')}${p.atoAquisicao ? ` <small>${esc(p.atoAquisicao)}${p.valorAquisicao ? ` · ${real(p.valorAquisicao)}` : ''}</small>` : ''}</td></tr>`).join('')}</tbody></table></div>`
+    : '<p class="mt-vazio">O proprietário atual não foi identificado na leitura.</p>'
+  const linhaOnus = o => `<tr class="${o.cancelado ? 'cancelado' : ''}"><th scope="row">${esc(o.rotulo)}${o.grau ? ` <small>${esc(o.grau)} grau</small>` : ''}${o.titulo ? `<small>${esc(o.titulo)}</small>` : ''}${o.processo ? `<small>processo ${esc(o.processo)}</small>` : ''}</th>
+    <td>${esc(o.credor || '—')}${o.devedor ? `<small>devedor: ${esc(o.devedor)}</small>` : ''}</td><td class="num">${o.valor ? (o.emReais ? real(o.valor) : `${esc(o.moeda)} ${fmt(o.valor, 2)}`) : '—'}</td>
+    <td>${esc(o.ato || '—')}${o.dataRegistro ? `<small>${dataBr(o.dataRegistro)}</small>` : ''}</td><td>${o.cancelado ? `cancelado${o.canceladoPor ? ` (${esc(o.canceladoPor)})` : ''}` : o.vencimento ? `${dataBr(o.vencimento)}${o.vencimento < new Date().toISOString().slice(0, 10) ? ' <span class="mt-tag atencao">vencido</span>' : ''}` : '—'}</td></tr>`
+  const cabOnus = '<thead><tr><th scope="col">Ônus</th><th scope="col">Credor / a favor de</th><th scope="col" class="num">Valor</th><th scope="col">Registro</th><th scope="col">Vencimento</th></tr></thead>'
+  const onusAtivos = ativos.length ? `<div class="mt-rolar"><table class="mt-tab">${cabOnus}<tbody>${ativos.map(linhaOnus).join('')}</tbody>
+      ${l.onus.somaAtivaReais ? `<tfoot><tr><th scope="row" colspan="2">Dívidas e garantias ativas em reais</th><td class="num"><b>${real(l.onus.somaAtivaReais)}</b></td><td colspan="2"></td></tr></tfoot>` : ''}</table></div>`
+    : '<p class="mt-vazio">Nenhum ônus ativo na matrícula.</p>'
+  const enroscos = l.enroscos.length ? `<ul class="mt-enroscos">${l.enroscos.map(e => `<li class="${e.nivel}"><span class="mt-nivel">${NIVEL[e.nivel]}</span><p>${esc(e.texto)}${ORIGEM[e.origem] ? ` <small>${ORIGEM[e.origem]}</small>` : ''}</p></li>`).join('')}</ul>` : '<p class="mt-vazio">Nenhum enrosco apontado.</p>'
+  const base = (m.imoveis || []).length ? `<div class="mt-imoveis">${m.imoveis.map(x => `<div class="mt-imovel">
+      <div><span class="gf-fonte ${x.fonte === 'CAR' ? 'car' : 'sigef'}">${esc(x.fonte)}</span><b>${esc(x.nome || (x.fonte === 'CAR' ? `CAR …${String(x.car).slice(-8)}` : `Parcela ${x.parcela || x.id}`))}</b>
+        <small>${esc(x.municipio)} · ${fmt(x.areaHa, 1)} ha${x.matricula ? ` · matrícula ${esc(x.matricula)}` : ''} · ${x.por === 'escolhido' ? 'imóvel escolhido' : 'mesmo número de matrícula'}</small></div>
+      <ul>${x.risco?.nivel !== 'ok' ? `<li class="${x.risco.nivel}">Socioambiental: ${esc(x.risco.motivo || x.risco.nivel)}</li>` : '<li>Socioambiental: sem alerta</li>'}
+        ${x.cobertura ? `<li>Uso do solo (MapBiomas ${esc(x.cobertura.ano)}): lavoura ${fmt(x.cobertura.lavoura || 0)} ha · mata nativa ${fmt(x.cobertura.mata || 0)} ha${x.cobertura.campo ? ` · campo ${fmt(x.cobertura.campo)} ha` : ''}</li>` : ''}
+        ${x.creditoAtivo ? `<li>Crédito rural em aberto: ${x.creditoAtivo.operacoes} operaç${x.creditoAtivo.operacoes === 1 ? 'ão' : 'ões'}, ${real(x.creditoAtivo.valor)} (${esc(x.creditoAtivo.bancos.join(', '))})</li>` : ''}</ul>
+      <button type="button" class="btn small ghost" data-mt-mapa="${esc(x.id)}">Ver no mapa</button></div>`).join('')}</div>`
+    : '<p class="mt-vazio">A matrícula não foi achada na base do Geomap (só as parcelas do SIGEF trazem matrícula).</p>'
+  const dados = [['Cartório', im.cartorio], ['CNS', im.cns], ['Comarca', im.comarca], ['Município', [im.municipio, im.uf].filter(Boolean).join('/')], ['Denominação', im.denominacao], ['Área', im.areaTexto || (im.areaHa ? `${fmt(im.areaHa, 4)} ha` : '')],
+    ['Código INCRA (CCIR)', im.codigoIncra], ['NIRF / CIB', im.nirf], ['CAR', im.car], ['Certificação INCRA (SIGEF)', im.certificacaoIncra || (im.georreferenciado ? 'georreferenciado' : 'não averbada')], ['Origem', im.matriculaOrigem], ['Certidão emitida em', dataBr(im.dataCertidao)],
+    ['Leitura', `${l.legibilidade}${l.observacaoLeitura ? ` · ${l.observacaoLeitura}` : ''}`]].filter(([, v]) => v)
+  return `
+    <span class="mt-eyebrow">Laudo da matrícula · leitura de ${dataBr(m.updatedAt || m.createdAt)}</span>
+    <div class="mt-topo"><h3 class="mt-titulo">${im.matricula ? `Matrícula ${esc(im.matricula)}` : 'Matrícula'}</h3><span class="mt-sit ${sitCls}">${sitTxt}</span></div>
+    <p class="mt-ctx">${esc([im.cartorio, [im.municipio, im.uf].filter(Boolean).join('/'), im.denominacao].filter(Boolean).join(' · '))}</p>
+    <p class="mt-resumo">${esc(l.resumo)}</p>
+    <div class="mt-kpis">
+      <div><span>Área na matrícula</span><b>${im.areaHa ? `${fmt(im.areaHa, 2)} ha` : '—'}</b></div>
+      <div><span>Dono${l.proprietarios.length === 1 ? '' : 's'}</span><b>${fmt(l.proprietarios.length)}</b></div>
+      <div><span>Ônus ativos</span><b>${fmt(ativos.length)}</b><small>${l.onus.somaAtivaReais ? real(l.onus.somaAtivaReais) : ''}</small></div>
+      <div class="${sitCls}"><span>Enroscos</span><b>${fmt(l.contagem.critico)} · ${fmt(l.contagem.atencao)}</b><small>críticos · atenção</small></div>
+    </div>
+    <h4>Dono da área</h4>${donos}
+    <h4>Ônus ativos</h4>${onusAtivos}
+    <h4>Enroscos</h4>${enroscos}
+    <h4>Na base do Geomap</h4>${base}
+    ${canc.length ? `<details class="mt-mais"><summary>Ônus cancelados (${canc.length})</summary><div class="mt-rolar"><table class="mt-tab">${cabOnus}<tbody>${canc.map(linhaOnus).join('')}</tbody></table></div></details>` : ''}
+    <details class="mt-mais"><summary>Dados do imóvel</summary><dl class="mt-dados">${dados.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl></details>
+    <details class="mt-mais"><summary>Todos os atos (${l.atos.length})</summary><ol class="mt-atos">${l.atos.map(a => `<li><b>${esc(a.ato)}</b><span>${dataBr(a.data) || 's/ data'}</span><p>${esc(a.resumo)}${a.valor ? ` <small>${a.moeda && !/^r\$$/i.test(a.moeda) ? esc(a.moeda) : 'R$'} ${fmt(a.valor, 2)}</small>` : ''}</p></li>`).join('')}</ol></details>
+    <p class="mt-nota">Leitura automática da certidão por IA (${esc(m.modelo || 'Claude')}), com regras fixas e o cruzamento com a base pública. Confira na certidão de inteiro teor atualizada e com o jurídico antes de fechar negócio.</p>
+    <div class="mt-acoes"><button type="button" class="btn" data-mt-imprimir>Imprimir / PDF</button><button type="button" class="btn ghost" data-mt-nova>Nova leitura</button><button type="button" class="btn ghost danger" data-mt-apagar>Apagar leitura</button></div>`
+}
+function ligarAcoes(m, ctx) {
+  const el = corpo(); if (!el) return
+  el.onclick = async e => {
+    if (e.target.closest('[data-mt-nova]')) return abrir({ imovel: ctx.imovel, producerId: ctx.producerId || m?.producerId || '' })
+    if (m && e.target.closest('[data-mt-imprimir]')) return imprimir(m)
+    if (m && e.target.closest('[data-mt-apagar]')) {
+      if (!confirm('Apagar esta leitura? O laudo some da lista (o arquivo nos documentos do produtor fica).')) return
+      try { await V.api(`/api/geo/matriculas/${encodeURIComponent(m.id)}`, { method: 'DELETE' }); V.toast('Leitura apagada.'); abrir({ imovel: ctx.imovel, producerId: ctx.producerId }) } catch (er) { V.toast(er.message, true) }
+      return
+    }
+    const mapa = e.target.closest('[data-mt-mapa]')
+    if (mapa) {
+      try {
+        const fc = await V.api(`/api/geo/imoveis/${encodeURIComponent(mapa.dataset.mtMapa)}`)
+        const p = fc.features?.[0]?.properties; if (!p) throw new Error('Imóvel não encontrado.')
+        fechar(); window.valGeo?.mostrarImovel(p)
+      } catch (er) { V.toast(er.message, true) }
+    }
+  }
+}
+// página limpa para imprimir ou salvar em PDF
+function imprimir(m) {
+  const w = window.open('', '_blank'); if (!w) return V.toast('Libere as janelas do navegador para imprimir.', true)
+  const css = `body{font:13px/1.45 Manrope,system-ui,sans-serif;color:#10231f;margin:28px}h3{margin:4px 0;font-size:20px}h4{margin:18px 0 6px;font-size:14px;border-bottom:1px solid #dce8e4;padding-bottom:4px}
+    table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:5px 6px;border-bottom:1px solid #edf2f0;vertical-align:top}small{display:block;color:#6c7f78;font-size:11px}.num{text-align:right}
+    .mt-eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#6c7f78}.mt-sit,.mt-tag,.mt-nivel{font-size:11px;font-weight:700;text-transform:uppercase}.critico{color:#b42318}.atencao{color:#9a6a08}
+    .mt-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.mt-kpis div{border:1px solid #dce8e4;border-radius:8px;padding:6px 8px}.mt-kpis span{display:block;font-size:10px;text-transform:uppercase;color:#6c7f78}
+    ul{padding-left:18px}.mt-enroscos{list-style:none;padding:0}.mt-enroscos li{display:flex;gap:8px;padding:4px 0;border-bottom:1px solid #edf2f0}.mt-enroscos p{margin:0}details{margin-top:10px}details>summary{font-weight:700}
+    .mt-acoes,button{display:none}.mt-imovel{border:1px solid #dce8e4;border-radius:8px;padding:8px;margin-bottom:6px}dl{display:grid;grid-template-columns:180px 1fr;gap:4px 10px}dd{margin:0}.mt-atos li{margin-bottom:4px}.mt-atos span{color:#6c7f78;margin:0 6px}.mt-atos p{display:inline}`
+  w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Matrícula ${esc(m.laudo.imovel.matricula || '')} · VAL Geomap</title><style>${css}</style></head><body>${htmlLaudo(m)}</body></html>`)
+  w.document.close(); w.document.querySelectorAll('details').forEach(d => { d.open = true })
+  setTimeout(() => w.print(), 300)
+}
+
+window.valMatricula = { abrir, fechar }

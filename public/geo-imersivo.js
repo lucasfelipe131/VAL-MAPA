@@ -654,7 +654,21 @@ function htmlHectares(r) {
     ${t.assentamentos ? linhaFm('Assentamentos no CAR', fmt(t.assentamentos), 'cadastros do tipo AST') : ''}
     ${totHa ? `<h4>Porte dos imóveis do CAR${r.moduloFiscalHa ? ` · módulo fiscal de ${fmt(r.moduloFiscalHa)} ha` : ''}</h4>${barra}
       <div class="im-fm-tabela im-fm-portes">${portes.map(p => `<div><i style="background:${p.cor}"></i><span>${p.rotulo}<small>${p.sub}</small></span><b>${fmt(p.imoveis)}</b><b>${fmt(p.areaHa)} ha</b><b>${totHa ? fmt(p.areaHa / totHa * 100, 0) : 0}%</b></div>`).join('')}</div>` : ''}
-    ${fonteFm('SICAR (CAR), INCRA (SIGEF) e IBGE. Porte pela Lei 8.629/93, em módulos fiscais (MF).')}`
+    ${htmlCoberturaMun(r.cobertura)}
+    ${fonteFm(`SICAR (CAR), INCRA (SIGEF) e IBGE. Porte pela Lei 8.629/93, em módulos fiscais (MF).${r.cobertura ? ` Cobertura: ${esc(r.cobertura.fonte)}, no limite do município.` : ''}`)}`
+}
+// Cobertura e uso da terra do MapBiomas no município: mata nativa × lavoura (com as culturas) × pastagem…
+const COR_COBERTURA = { mata: '#1f7a3a', campo: '#a7c957', lavoura: '#d4a017', pastagem: '#e3c84f', silvicultura: '#8d5a2b', mosaico: '#d9a77a', agua: '#2b83ba', outros: '#9e9e9e' }
+const ROT_COBERTURA = { mata: 'Mata nativa', campo: 'Campo nativo', lavoura: 'Lavoura', pastagem: 'Pastagem plantada', silvicultura: 'Silvicultura', mosaico: 'Mosaico de usos', agua: 'Água', outros: 'Outros' }
+const CULTURAS_MB = ['soja', 'arroz', 'temporaria', 'perene']
+function htmlCoberturaMun(c) {
+  if (!c?.totalHa) return ''
+  const gs = Object.entries(c.grupos).filter(([, ha]) => ha > 0).sort((a, b) => b[1] - a[1])
+  const lav = c.classes.filter(x => CULTURAS_MB.includes(x.id))
+  const pctTxt = ha => { const p = ha / c.totalHa * 100; return `${fmt(p, p < 1 ? 1 : 0)}%` }
+  return `<h4>Cobertura do solo · MapBiomas ${esc(c.ano)}</h4>
+    <div class="im-fm-pilha" role="img" aria-label="${esc(`Cobertura do solo: ${gs.map(([g, ha]) => `${ROT_COBERTURA[g] || g} ${pctTxt(ha)}`).join(', ')}`)}">${gs.map(([g, ha]) => `<i style="flex:${ha};background:${COR_COBERTURA[g] || '#9e9e9e'}" title="${esc(`${ROT_COBERTURA[g] || g}: ${fmt(ha)} ha (${pctTxt(ha)})`)}"></i>`).join('')}</div>
+    <div class="im-fm-tabela im-fm-cob">${gs.map(([g, ha]) => `<div><i style="background:${COR_COBERTURA[g] || '#9e9e9e'}"></i><span>${ROT_COBERTURA[g] || esc(g)}${g === 'lavoura' && lav.length ? `<small>${lav.map(x => `${esc(x.rotulo.split(' (')[0])} ${fmt(x.areaHa)} ha`).join(' · ')}</small>` : ''}</span><b>${fmt(ha)} ha</b><b>${pctTxt(ha)}</b></div>`).join('')}</div>`
 }
 const GRAOS_60 = /^(soja|milho|trigo|feij[aã]o|sorgo|cevada|aveia|triticale|canola|girassol)/i
 function rendimento(c) {

@@ -15,5 +15,8 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.10.0",
     "pg": "^8.22.0"
+  },
+  "devDependencies": {
+    "geotiff": "^2.1.3"
   }
 }

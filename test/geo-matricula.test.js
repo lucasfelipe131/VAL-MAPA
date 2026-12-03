@@ -1,0 +1,157 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import zlib from 'node:zlib'
+import { Readable } from 'node:stream'
+import { createStore } from '../server/store.js'
+import { createGeoIntel } from '../server/geo-inteligencia.js'
+import { domainError } from '../server/rules.js'
+import { analisarMatricula, juntarEnroscos, limparDocumentos, normAto, createLeitorMatricula, ESQUEMA_MATRICULA } from '../server/geo-matricula.js'
+
+// leitura fictícia de uma matrícula (nomes inventados)
+const ato = (ato, data, tipo, resumo, valor = null, cancelaAtos = []) => ({ ato, data, tipo, resumo, valor, moeda: valor ? 'R$' : '', partes: [], cancelaAtos })
+const onus = o => ({ ato: '', tipo: 'outro', descricao: '', credor: '', devedor: '', valor: null, moeda: 'R$', titulo: '', grau: '', dataRegistro: '', vencimento: '', processo: '', cancelado: false, canceladoPor: '', ...o })
+const EXTRAIDO = {
+  ehMatricula: true, legibilidade: 'boa', observacaoLeitura: '',
+  imovel: { matricula: '16.213', cartorio: 'Registro de Imóveis de Santo Ângelo', cns: '09.961-4', comarca: 'Santo Ângelo', municipio: 'Santo Ângelo', uf: 'RS', denominacao: 'Fazenda Teste', rural: true, areaHa: 120, areaTexto: '120,0000 ha',
+    codigoIncra: '', nirf: '', car: '', certificacaoIncra: '', georreferenciado: false, matriculaOrigem: 'T-1.234', encerrada: false, motivoEncerramento: '', dataCertidao: '2026-11-20' },
+  atos: [
+    ato('R-1', '2010-05-04', 'compra_venda', 'Compra por Joaquim Teste Ferraz, CPF 123.456.789-09', 500000),
+    ato('R-2', '2015-03-10', 'hipoteca', 'Hipoteca de 1º grau ao Banco Alfa', 800000),
+    ato('AV-3', '2018-01-15', 'cancelamento', 'Cancelamento da hipoteca do R-2', null, ['R-2']),
+    ato('R-4', '2020-06-01', 'cedula_credito', 'Cédula rural hipotecária ao Banco Beta', 1500000),
+    ato('R-5', '2026-02-10', 'penhora', 'Penhora em execução da Cooperativa Gama', 250000)
+  ],
+  proprietarios: [
+    { nome: 'Joaquim Teste Ferraz', tipo: 'pessoa', fracao: '1/2', percentual: 50, conjuge: '', regimeBens: '', atoAquisicao: 'R-1', formaAquisicao: 'compra e venda', dataAquisicao: '2010-05-04', valorAquisicao: 250000 },
+    { nome: 'Espólio de Rosa Teste Ferraz', tipo: 'espolio', fracao: '1/2', percentual: 50, conjuge: '', regimeBens: '', atoAquisicao: 'R-1', formaAquisicao: 'compra e venda', dataAquisicao: '2010-05-04', valorAquisicao: 250000 }
+  ],
+  onus: [
+    onus({ ato: 'R-2', tipo: 'hipoteca', credor: 'Banco Alfa S.A.', valor: 800000, grau: '1º', dataRegistro: '2015-03-10', vencimento: '2017-12-31' }),
+    onus({ ato: 'R-4/16.213', tipo: 'cedula_credito', credor: 'Banco Beta S.A.', valor: 1500000, titulo: 'CRH 40/00123', dataRegistro: '2020-06-01', vencimento: '2025-06-30' }),
+    onus({ ato: 'R.5', tipo: 'penhora', credor: 'Cooperativa Gama', valor: 250000, processo: '5001234-56.2026.8.21.0029', dataRegistro: '2026-02-10' }),
+    onus({ ato: 'R-6', tipo: 'hipoteca', credor: 'Banco Antigo', valor: 1000000, moeda: 'Cr$', dataRegistro: '1990-01-01' })
+  ],
+  alertas: [{ nivel: 'atencao', texto: 'A abertura fala em 118 ha e o R-1 em 120 ha.', ato: 'R-1' }]
+}
+
+test('matrícula: ativos e cancelados, soma em reais e enroscos', () => {
+  assert.equal(normAto('R-4/16.213'), 'R4'); assert.equal(normAto('AV.3'), 'AV3'); assert.equal(normAto('r 5'), 'R5')
+  const l = analisarMatricula(EXTRAIDO, { hoje: '2026-12-03' })
+  assert.deepEqual(l.onus.ativos.map(o => o.ato), ['R-4/16.213', 'R.5', 'R-6'])
+  assert.deepEqual(l.onus.cancelados.map(o => [o.ato, o.canceladoPor]), [['R-2', 'AV-3']], 'o AV-3 cancela o R-2')
+  assert.equal(l.onus.somaAtivaReais, 1750000, 'a hipoteca em cruzeiros fica fora da soma')
+  assert.equal(l.situacao, 'critico'); assert.equal(l.contagem.critico, 2)
+  const txt = l.enroscos.map(e => `${e.nivel}|${e.tema}|${e.texto}`).join('\n')
+  assert.match(txt, /^critico\|constricao\|Penhora ativa a favor de Cooperativa Gama, R\$ 250\.000, processo 5001234-56\.2026\.8\.21\.0029/m)
+  assert.match(txt, /^critico\|dono\|Espólio de Rosa Teste Ferraz faleceu/m)
+  assert.match(txt, /^atencao\|garantia\|Cédula com garantia no imóvel a favor de Banco Beta S\.A\., R\$ 1,5 mi.*já venceu e não foi baixada/m)
+  assert.match(txt, /^atencao\|dono\|Condomínio: 2 proprietários/m)
+  assert.match(txt, /^atencao\|georreferenciamento\|/m)
+  assert.match(txt, /^info\|valores\|1 ônus em moeda antiga/m)
+  assert.match(txt, /^atencao\|leitura\|A abertura fala em 118 ha/m, 'alerta da leitura entra')
+  assert.doesNotMatch(txt, /certidao/, 'certidão de 13 dias não gera aviso')
+  assert.match(l.resumo, /^Donos: Joaquim Teste Ferraz \(1\/2\), Espólio de Rosa Teste Ferraz \(1\/2\)\. 3 ônus ativos somando R\$ 1,75 mi\. 2 enroscos críticos: Penhora ativa/)
+  // matrícula limpa: sem ônus, um dono, georreferenciada, certidão nova
+  const limpa = analisarMatricula({ ...EXTRAIDO, imovel: { ...EXTRAIDO.imovel, georreferenciado: true }, onus: [], alertas: [], proprietarios: [{ ...EXTRAIDO.proprietarios[0], fracao: '', percentual: 100 }] }, { hoje: '2026-12-03' })
+  assert.equal(limpa.situacao, 'ok'); assert.match(limpa.resumo, /Nenhum ônus ativo\. Sem enrosco aparente/)
+  // enrosco de fora (cruzamento) recalcula a situação
+  assert.equal(juntarEnroscos(limpa, [{ nivel: 'atencao', tema: 'area', texto: 'x', ato: '', origem: 'base' }]).situacao, 'atencao')
+  // certidão velha e documento que não é matrícula
+  assert.match(analisarMatricula({ ...EXTRAIDO, imovel: { ...EXTRAIDO.imovel, dataCertidao: '2026-01-10' } }, { hoje: '2026-12-03' }).enroscos.map(e => e.texto).join(' '), /há 327 dias/)
+  assert.equal(analisarMatricula({ ...EXTRAIDO, ehMatricula: false, onus: [], proprietarios: [] }).enroscos[0].tema, 'documento')
+})
+
+test('matrícula: CPF e RG saem; CNPJ e processo ficam', () => {
+  const x = limparDocumentos({ a: 'Fulano, CPF 123.456.789-09, RG nº 1234567890 SSP/RS', b: ['cpf 12345678909'], c: 'Empresa CNPJ 12.345.678/0001-90, processo 5001234-56.2026.8.21.0029', n: 5 })
+  assert.equal(x.a, 'Fulano, CPF [CPF omitido], [documento omitido]'); assert.equal(x.b[0], 'cpf [CPF omitido]')
+  assert.equal(x.c, 'Empresa CNPJ 12.345.678/0001-90, processo 5001234-56.2026.8.21.0029'); assert.equal(x.n, 5)
+})
+
+// cliente falso da API: guarda o pedido e devolve a leitura
+const clienteFalso = (resposta, pedidos = []) => ({ beta: { messages: { stream: params => { pedidos.push(params); return { finalMessage: async () => (typeof resposta === 'function' ? resposta(params) : resposta) } } } } })
+const ok = x => ({ stop_reason: 'end_turn', model: 'claude-opus-5-5', usage: { input_tokens: 9000, output_tokens: 3000 }, content: [{ type: 'text', text: JSON.stringify(x) }] })
+
+test('matrícula: pedido à API com PDF e fotos, saída estruturada e recusa', async () => {
+  const pedidos = []
+  const leitor = createLeitorMatricula({ cliente: clienteFalso(ok(EXTRAIDO), pedidos), limiteDia: 2 })
+  const r = await leitor.ler([{ ext: 'pdf', dados: Buffer.from('%PDF-1.4') }, { ext: 'jpg', dados: Buffer.from([0xff, 0xd8]) }])
+  const p = pedidos[0]
+  assert.equal(p.model, 'claude-opus-5-5'); assert.deepEqual(p.output_config.format, { type: 'json_schema', schema: ESQUEMA_MATRICULA }); assert.equal(p.output_config.effort, 'high')
+  assert.equal(p.fallbacks, 'default'); assert.deepEqual(p.betas, ['server-side-fallback-2026-07-01'])
+  assert.deepEqual(p.messages[0].content.map(c => c.type), ['document', 'image', 'text'])
+  assert.equal(p.messages[0].content[0].source.media_type, 'application/pdf'); assert.equal(p.messages[0].content[1].source.media_type, 'image/jpeg')
+  assert.match(r.extraido.atos[0].resumo, /\[CPF omitido\]/, 'CPF que escapou na leitura é tirado')
+  assert.equal(r.uso.saida, 3000)
+  // todo objeto do esquema é fechado e com todos os campos obrigatórios
+  const fechado = s => (s.type === 'object' ? s.additionalProperties === false && Object.keys(s.properties).every(k => s.required.includes(k)) && Object.values(s.properties).every(fechado) : s.type === 'array' ? fechado(s.items) : true)
+  assert.ok(fechado(ESQUEMA_MATRICULA))
+  // recusa e limite por dia
+  await assert.rejects(createLeitorMatricula({ cliente: clienteFalso({ stop_reason: 'refusal', content: [] }) }).ler([{ ext: 'pdf', dados: Buffer.from('x') }]), /recusa/)
+  await leitor.ler([{ ext: 'png', dados: Buffer.from('x') }])
+  await assert.rejects(leitor.ler([{ ext: 'png', dados: Buffer.from('x') }]), /Limite de 2 leituras/)
+  assert.equal(createLeitorMatricula({ apiKey: '' }).status().disponivel, false)
+})
+
+test('matrícula: rota envia, lê em segundo plano, cruza com a base e guarda o laudo', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'geo-mat-'))
+  const q = (x, y, d) => JSON.stringify({ type: 'Polygon', coordinates: [[[x, y], [x, y + d], [x + d, y + d], [x + d, y], [x, y]]] })
+  fs.writeFileSync(path.join(dir, 'imoveis-teste.ndjson.gz'), zlib.gzipSync([
+    JSON.stringify({ v: 1, geradoEm: '2026-12-03', regiao: 'Teste', fontes: ['t'], municipios: { 4317509: 'Santo Ângelo' }, mercado: {}, contagem: { car: 1, sigef: 2 } }),
+    `${JSON.stringify({ id: 'CAR:A', f: 'CAR', car: 'RS-4317509-A', a: 130, mun: '4317509', c: [-54.265, -28.305], b: [-54.27, -28.31, -54.26, -28.30] })}\t${q(-54.27, -28.31, 0.01)}`,
+    `${JSON.stringify({ id: 'SIGEF:1', f: 'SIGEF', parcela: 'p1', a: 110, mat: '16213', cns: '09.961-4', nome: 'Fazenda Teste', lk: 'CAR:A', mun: '4317509', c: [-54.265, -28.305], b: [-54.27, -28.31, -54.26, -28.30] })}\t${q(-54.27, -28.31, 0.01)}`,
+    `${JSON.stringify({ id: 'SIGEF:2', f: 'SIGEF', parcela: 'p2', a: 50, mat: '16213', cns: '11.111-1', nome: 'Outro cartório', mun: '4317509', c: [-54.2, -28.2], b: [-54.21, -28.21, -54.19, -28.19] })}\t${q(-54.21, -28.21, 0.02)}`
+  ].join('\n')))
+  const store = createStore({ dataDir: path.join(dir, 'dados') }); await store.migrate()
+  const prod = await store.insert('producers', { name: 'Pedro Outro Nome', municipality: 'Santo Ângelo' })
+  const geo = createGeoIntel({ dataDir: dir, store, domainError, clienteIA: clienteFalso(ok(EXTRAIDO)) })
+  const chamar = async (metodo, caminho, corpo) => {
+    const url = new URL(caminho, 'http://localhost'), request = Readable.from(corpo ? [Buffer.from(JSON.stringify(corpo))] : []); request.method = metodo
+    const res = { status: 0, headers: {}, body: null, raw: null, writeHead(s, h) { this.status = s; this.headers = h }, end(b) { this.raw = b } }
+    await geo.handle({ request, response: res, url, segments: url.pathname.split('/').filter(Boolean), json: (r, s, b) => { r.status = s; r.body = b }, readBody: async () => corpo || {} })
+    return res
+  }
+  assert.equal((await chamar('GET', '/api/geo/matriculas/status')).body.disponivel, true)
+  await assert.rejects(chamar('POST', '/api/geo/matriculas', { arquivos: [{ nome: 'mat.docx', dados: 'eA==' }] }), /Tipo não aceito/)
+  await assert.rejects(chamar('POST', '/api/geo/matriculas', { arquivos: [] }), /Envie o PDF/)
+  const env = await chamar('POST', '/api/geo/matriculas', { imovelId: 'SIGEF:1', producerId: prod.id, arquivos: [{ nome: 'matricula 16213.pdf', dados: Buffer.from('%PDF-1.4 teste').toString('base64') }] })
+  assert.equal(env.status, 202); assert.equal(env.body.status, 'lendo')
+  await geo.aguardarMatricula(env.body.id)
+  const m = (await chamar('GET', `/api/geo/matriculas/${env.body.id}`)).body
+  assert.equal(m.status, 'pronto', m.erro); assert.equal(m.laudo.situacao, 'critico'); assert.equal(m.modelo, 'claude-opus-5-5')
+  assert.deepEqual(m.imoveis.map(x => [x.id, x.por]), [['SIGEF:1', 'escolhido']], 'a parcela de outro cartório (CNS diferente) não entra')
+  const base = m.laudo.enroscos.filter(e => e.origem === 'base').map(e => e.texto).join('\n')
+  assert.match(base, /Área da matrícula \(120 ha\) diferente da parcela SIGEF p1 \(110 ha\), 8% de diferença/)
+  assert.match(base, /Nenhum proprietário tem o nome de Pedro Outro Nome/)
+  // o PDF ficou nos documentos do produtor, como matrícula
+  const docs = await store.files.list(prod.id)
+  assert.deepEqual(docs.map(d => [d.nome, d.categoria]), [['matricula 16213.pdf', 'matricula']]); assert.deepEqual(m.documentoIds, [docs[0].id])
+  // listas por imóvel e por produtor; ler de novo a partir do documento guardado
+  assert.equal((await chamar('GET', '/api/geo/matriculas?imovelId=SIGEF%3A1')).body.itens[0].situacao, 'critico')
+  assert.equal((await chamar('GET', `/api/geo/matriculas?producerId=${prod.id}`)).body.itens[0].matricula, '16.213')
+  const de = await chamar('POST', '/api/geo/matriculas', { documentoId: docs[0].id })
+  await geo.aguardarMatricula(de.body.id)
+  const m2 = (await chamar('GET', `/api/geo/matriculas/${de.body.id}`)).body
+  assert.equal(m2.producerId, prod.id); assert.deepEqual(m2.imoveis.map(x => x.id), ['SIGEF:1'], 'acha a parcela pelo número da matrícula e o cartório')
+  assert.equal((await store.files.list(prod.id)).length, 1, 'não duplica o documento')
+  assert.equal((await chamar('DELETE', `/api/geo/matriculas/${de.body.id}`)).body.removed, true)
+  // falha da API vira erro na leitura, sem derrubar nada
+  const geo2 = createGeoIntel({ dataDir: dir, store, domainError, clienteIA: clienteFalso(() => { throw new Error('caiu') }) })
+  const url = new URL('http://localhost/api/geo/matriculas'), request = Readable.from([Buffer.from(JSON.stringify({ arquivos: [{ nome: 'a.png', dados: 'eA==' }] }))]); request.method = 'POST'
+  const res = { writeHead() {}, end() {} }; let corpo
+  await geo2.handle({ request, response: res, url, segments: url.pathname.split('/').filter(Boolean), json: (r, s, b) => { corpo = b }, readBody: async () => ({}) })
+  await geo2.aguardarMatricula(corpo.id)
+  const falha = await store.get('matriculas', corpo.id)
+  assert.equal(falha.status, 'erro'); assert.match(falha.erro, /caiu/)
+  // sem chave da API: 503
+  const geo3 = createGeoIntel({ dataDir: dir, store, domainError })
+  const semChave = process.env.ANTHROPIC_API_KEY; delete process.env.ANTHROPIC_API_KEY
+  try {
+    const g = createGeoIntel({ dataDir: dir, store, domainError })
+    const u = new URL('http://localhost/api/geo/matriculas'), rq = Readable.from([Buffer.from(JSON.stringify({ arquivos: [{ nome: 'a.png', dados: 'eA==' }] }))]); rq.method = 'POST'
+    await assert.rejects(g.handle({ request: rq, response: res, url: u, segments: u.pathname.split('/').filter(Boolean), json: () => {}, readBody: async () => ({}) }), e => e.statusCode === 503)
+  } finally { if (semChave !== undefined) process.env.ANTHROPIC_API_KEY = semChave }
+  assert.ok(geo3)
+})

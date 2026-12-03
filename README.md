@@ -75,11 +75,11 @@ Arquivos gerados por `scripts/geo-nomes.mjs`:
 
 ### Arquivos prontos do imóvel e memorial descritivo (`server/geo-exportar.js`)
 
-No cartão de qualquer imóvel (CAR ou SIGEF), **Baixar arquivos** abre a janela de exportação. A rota é `GET /api/geo/exportar/:id?formato=kmz|kml|shp|geojson|gpx|csv|txt|html|resumo&saida=norte|sul|leste|oeste&inicio=lat,lng[&uso=0][&confrontantes=0]`.
+No cartão de qualquer imóvel (CAR ou SIGEF), **Baixar arquivos** abre a janela de exportação. A rota é `GET /api/geo/exportar/:id?formato=kmz|kml|shp|geojson|gpx|csv|txt|html|resumo&saida=norte|sul|leste|oeste&inicio=lat,lng[&uso=0|inpe][&confrontantes=0]`.
 
 | Formato | Conteúdo |
 |---|---|
-| KMZ / KML (Google Earth) | perímetro com estilo, pasta "Uso do solo" (área aberta/agricultável, vegetação nativa, água, cada uma com a área em ha), vértice de saída marcado, pasta de vértices, e o memorial na descrição (no KMZ também em `memorial-descritivo.txt`) |
+| KMZ / KML (Google Earth) | perímetro com estilo, pasta "Uso do solo (MapBiomas)" com uma pasta por grupo (Lavoura com soja, arroz, outras temporárias e perenes; Mata nativa; Campo nativo; Pastagem plantada; Silvicultura; Mosaico; Água; Outros), cada polígono com a área em ha, vértice de saída marcado, pasta de vértices, e o memorial na descrição (no KMZ também em `memorial-descritivo.txt`) |
 | Shapefile (.zip) | `imovel_perimetro`, `imovel_uso_do_solo` e `imovel_vertices`, em SIRGAS 2000 (.prj), com atributos |
 | GeoJSON | perímetro, classes de uso e vértices numa FeatureCollection |
 | GPX | trilha do perímetro e um waypoint por vértice, para o GPS de campo |
@@ -91,12 +91,92 @@ Detalhes:
 - **Cálculo:** azimutes e distâncias no plano UTM (SIRGAS 2000, fuso 21 ou 22).
 - **Vértices:** o SIGEF mantém todos, porque cada um é um marco. No CAR saem os alinhados com menos de 0,5 m de desvio.
 - **Confrontantes:** o imóvel (parcela SIGEF com nome, ou CAR) do lado de fora do meio de cada lado. Valem para perímetros de até 400 vértices.
-- **Uso do solo:** vem do PRODES do INPE (Mata Atlântica e Pampa), consultado por janela no TerraBrasilis e guardado em memória.
+- **Uso do solo:** por padrão vem do **MapBiomas** (veja abaixo), recortado do raster embarcado na hora, sem consulta externa: mata nativa, campo nativo, soja, arroz, outras lavouras temporárias, perenes, pastagem plantada, silvicultura, mosaico, água e outros, cada classe com os seus polígonos (pixels de 30 m emendados em retângulos) e a área ajustada à do imóvel. O memorial traz o resumo por grupo e a lista por classe.
+- Com `uso=inpe` (ou na janela, "PRODES do INPE"), o uso vem do PRODES (Mata Atlântica e Pampa), consultado por janela no TerraBrasilis e guardado em memória.
   - Área convertida até 2000, mais o desmatamento anual e o resíduo, é a **área aberta / agricultável** (lavoura, pastagem plantada, silvicultura).
   - A hidrografia é **água**.
   - O resto do perímetro é **vegetação nativa remanescente** (mata ou campo nativo).
   - O cálculo é feito numa grade de 10 m ou mais, e as áreas fecham com a área do perímetro.
-  - Se o INPE não responder, os arquivos saem só com o perímetro.
+  - Se o INPE não responder, os arquivos saem só com o perímetro. Sem o raster do MapBiomas no servidor, o PRODES é o padrão.
+
+### Cobertura e uso da terra: MapBiomas (mata × lavoura)
+
+Mapa anual de satélite do MapBiomas (Coleção 11, ano 2025, pixel de 30 m), reclassificado em 12 classes do Geomap. No RS dá 6,8 milhões de ha de soja, 1,0 milhão de arroz, 4,9 milhões de mata nativa e 7,0 milhões de campo nativo.
+
+| Grupo | Classes do MapBiomas (código da legenda) |
+|---|---|
+| Mata nativa | formação florestal, savânica, mangue, floresta alagável, restinga arbórea (1, 3, 4, 5, 6, 7, 49) |
+| Campo nativo | formação campestre, campo alagado, herbácea e arbustiva, afloramento, apicum, restinga herbácea, marisma (10, 11, 12, 13, 29, 32, 50, 77, 84) |
+| Lavoura | soja (39), arroz (40), outras temporárias: milho, trigo, fumo, cana, algodão (18, 19, 20, 41, 62), perenes: café, citros, outras (35, 36, 46, 47, 48) |
+| Pastagem plantada · Silvicultura · Mosaico de usos | 15 · 9 · 14 e 21 |
+| Água · Outros | 26, 31, 33 · urbano, mineração, fotovoltaica, eólica, praia, outras não vegetadas (22, 23, 24, 25, 30, 75, 91) |
+
+Onde aparece:
+- **Cartão do imóvel:** "Uso do solo · MapBiomas 2025", com barra e hectares por grupo (lavoura com soja e arroz à parte).
+- **Ficha do município** (aba Hectares): cobertura do município inteiro, no limite do IBGE.
+- **Arquivos do Google Earth e memorial:** veja acima.
+- **Pesquisa com IA:** `buscar_imoveis` ganhou `mata_min_ha`, `mata_max_pct`, `lavoura_mapeada_min_ha`, `cultura_mapeada` + `cultura_min_ha` e a ordem `mata` ou `lavoura_mapeada`; cada imóvel volta com `coberturaMapBiomas`. O ranking de municípios ganhou `mata_nativa_ha|pct`, `lavoura_mapeada_ha|pct`, `soja_mapeada_ha`, `arroz_mapeado_ha`, `silvicultura_ha`, `pastagem_plantada_ha` e `campo_nativo_ha`.
+- A "lavoura mapeada" (vista no satélite) fica ao lado da "lavoura estimada" (área consolidada do CAR calibrada pelo IBGE), que continua sendo a base do potencial.
+
+Para atualizar (novo ano ou coleção): na plataforma do MapBiomas, Downloads → Gerar mapa personalizado (GeoTIFF) → Cobertura 30 m → ano → Estado Rio Grande do Sul; o arquivo fica pronto em alguns minutos. Depois:
+
+```bash
+npm install
+node --max-old-space-size=4096 scripts/geo-mapbiomas.mjs <arquivo.tif> --ano 2025 --colecao 11
+```
+
+O script (uns 4 minutos) gera `data/geo/mapbiomas-imoveis.tsv.gz` (hectares por classe de cada imóvel do CAR e do SIGEF e de cada município) e `data/geo/mapbiomas-rs.json` + `mapbiomas-rs-N.bin` (o raster reclassificado em blocos de 512 × 512 compactados, ~31 MB, para o recorte na exportação). Usa a biblioteca `geotiff` (só para desenvolvimento).
+
+### Leitura de matrícula com IA (`server/geo-matricula.js`, `public/geo-matricula.js`)
+
+Envie a certidão da matrícula (PDF ou fotos das páginas, até 20 MB somados) e o Geomap devolve um laudo pronto:
+
+- **Dono da área:** quem é o proprietário hoje, depois de todas as transmissões, partilhas, casamentos e óbitos, com fração, cônjuge e regime de bens, e o ato, a forma, a data e o valor da aquisição.
+- **Ônus com valores:** hipoteca (com grau), cédula com garantia no imóvel, alienação fiduciária, penhora, arresto, sequestro, indisponibilidade, ação averbada, usufruto, servidão, arrendamento, comodato, cláusulas restritivas e promessa de venda. Para cada um: credor, devedor, valor, título ou processo, registro e vencimento. Os ativos são separados dos cancelados, e a soma em reais aparece no fim.
+- **Enroscos**, em três níveis:
+  - **Crítico:** penhora, arresto ou sequestro ativo; indisponibilidade; ação averbada; alienação fiduciária; dono falecido sem partilha (espólio); matrícula encerrada; arquivo que não é matrícula.
+  - **Atenção:**
+    - hipoteca ou cédula ativa, ou vencida sem baixa;
+    - usufruto, cláusula restritiva, arrendamento ou promessa de venda;
+    - condomínio, ou frações que não somam 100%;
+    - falta de georreferenciamento certificado no INCRA;
+    - trechos ilegíveis.
+  - **Info:**
+    - transmissão há menos de 1 ano;
+    - certidão com mais de 30 dias;
+    - valores em moeda antiga;
+    - crédito rural do Banco Central no CAR.
+- **Cruzamento com a base:**
+  - procura a parcela SIGEF com o mesmo número de matrícula, no município ou no mesmo cartório (CNS), ou usa o imóvel escolhido;
+  - compara a área (diferença acima de 5% vira alerta);
+  - mostra o alerta socioambiental, o uso do solo do MapBiomas e o crédito rural em aberto no CAR;
+  - verifica o nome dos donos contra os responsáveis por embargos do IBAMA (avisa possível homônimo) e contra o produtor do VAL.
+
+Como funciona:
+
+1. O arquivo vai para o Claude (`claude-opus-5-5`, esforço alto, saída estruturada com esquema fixo). O modelo transcreve os atos, os donos, os ônus e os alertas.
+2. Regras fixas decidem o que está ativo ou cancelado, pelos atos de cancelamento, somam os valores e classificam os enroscos.
+3. A leitura roda em segundo plano (de 1 a 3 minutos), e a tela acompanha.
+4. O laudo fica salvo na tabela `mapa_matriculas`. Quando a leitura é de um produtor, o arquivo também fica nos documentos dele, na categoria matrícula.
+
+A IA é instruída a não transcrever CPF, RG, endereço, telefone e e-mail, e um filtro tira CPF e RG que escaparem.
+
+Onde abrir:
+- o botão **Matrícula** na busca;
+- **Ler matrícula** no cartão de qualquer imóvel;
+- **Ler** ao lado de um documento do tipo matrícula, na ficha do produtor, onde também ficam as leituras feitas.
+
+O laudo imprime e salva em PDF. É uma leitura automática: confira na certidão de inteiro teor atualizada e com o jurídico antes de fechar negócio.
+
+Rotas (com sessão):
+
+| Rota | O que faz |
+|---|---|
+| `GET /api/geo/matriculas/status` | situação do serviço |
+| `POST /api/geo/matriculas` | inicia a leitura e responde `202` com o `id`. Corpo em JSON: `{ arquivos: [{ nome, dados (base64) }] }` ou `{ documentoId }`, com `imovelId` e `producerId` opcionais |
+| `GET /api/geo/matriculas?producerId=&imovelId=` | lista as leituras |
+| `GET /api/geo/matriculas/:id` | laudo completo |
+| `DELETE /api/geo/matriculas/:id` | apaga a leitura |
 
 ### Camadas do GeoMart a partir das fontes oficiais
 
@@ -144,9 +224,11 @@ Abra `http://localhost:8080`. Sem `DATABASE_URL`, os dados ficam em `.data/mapa.
 | `MAPA_ACCESS_PASSWORD` | Senha única de acesso. Vazia = ambiente aberto. |
 | `MAPA_SESSION_SECRET` | Segredo (≥ 32 caracteres) para assinar a sessão. |
 | `PORT` | Porta HTTP (padrão 8080). |
-| `ANTHROPIC_API_KEY` | Liga a pesquisa com IA (chave criada no console da Anthropic). Sem ela, a IA fica desligada e o resto funciona. |
+| `ANTHROPIC_API_KEY` | Liga a pesquisa com IA e a leitura de matrícula (chave criada no console da Anthropic). Sem ela, as duas ficam desligadas e o resto funciona. |
 | `GEO_IA_MODELO` | Modelo da pesquisa com IA (padrão `claude-opus-5-5`). |
 | `GEO_IA_LIMITE_DIA` | Máximo de perguntas por dia no servidor (padrão 150). |
+| `MATRICULA_MODELO` | Modelo da leitura de matrícula (padrão: o da pesquisa com IA, `claude-opus-5-5`). |
+| `MATRICULA_LIMITE_DIA` | Máximo de leituras de matrícula por dia no servidor (padrão 40). |
 
 ## Deploy na Railway
 

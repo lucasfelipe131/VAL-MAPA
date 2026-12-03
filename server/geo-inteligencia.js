@@ -15,6 +15,8 @@ import { createEmpresas, formatarCnpj, GRUPOS } from './geo-empresas.js'
 import { montarProspectos, filtrarProspectos, primeirosNomes, nomeProdutor } from './geo-prospeccao.js'
 import { createGeoIA } from './geo-ia.js'
 import { perimetro, memorial, usoDoSolo, kml, geojson, gpx, csvVertices, memorialHtml, zip, shapefileZip } from './geo-exportar.js'
+import { createRasterMB, usoMapBiomas, resumoCobertura, CLASSES_MB, GRUPOS_MB } from './geo-mapbiomas.js'
+import { createLeitorMatricula, analisarMatricula, juntarEnroscos, TIPOS_ARQ_MATRICULA, MAX_MATRICULA, MAX_ARQUIVOS } from './geo-matricula.js'
 
 // ---------------------------------------------------------------------------------------------
 // Funções puras (testadas em test/geo-inteligencia.test.js)
@@ -298,6 +300,57 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     } catch { glebas = false }
     return glebas
   }
+  // Cobertura e uso da terra do MapBiomas (scripts/geo-mapbiomas.mjs): hectares de cada classe (mata nativa, campo,
+  // soja, arroz, outras lavouras, perenes, pastagem, silvicultura, mosaico, água…) dentro de cada imóvel e município,
+  // e o raster de 30 m para recortar o imóvel na exportação (mata e lavoura separadas no Google Earth).
+  let mapbiomas = null
+  const rasterMB = dataDir ? createRasterMB(dataDir) : null
+  // Arquivo: 1ª linha = cabeçalho em JSON (com os municípios); depois "id TAB ha,ha,…" por imóvel. Vai para uma tabela
+  // numérica (Float32Array, ~38 MB para o RS) e cada imóvel guarda só a linha dele (r.mb).
+  function mapbiomasBase() {
+    if (mapbiomas !== null) return mapbiomas
+    try {
+      const buf = zlib.gunzipSync(fs.readFileSync(path.join(dataDir, 'mapbiomas-imoveis.tsv.gz')))
+      const b = carregar(), n = CLASSES_MB.length
+      let fim = buf.indexOf(10); if (fim < 0) fim = buf.length
+      const meta = JSON.parse(buf.toString('utf8', 0, fim))
+      let total = 1; for (let i = fim + 1; i < buf.length; i++) if (buf[i] === 10) total++
+      const tab = new Float32Array(total * n)
+      let ini = fim + 1, linha = 0
+      while (ini < buf.length) {
+        let f = buf.indexOf(10, ini); if (f < 0) f = buf.length
+        const t = buf.indexOf(9, ini)
+        if (t > ini && t < f) {
+          const r = b.porId.get(buf.toString('utf8', ini, t))
+          if (r) { const v = buf.toString('latin1', t + 1, f).split(','); for (let k = 0; k < n; k++) tab[linha * n + k] = Number(v[k]) || 0; r.mb = linha++ }
+        }
+        ini = f + 1
+      }
+      mapbiomas = { ...meta, tab, n, imoveis: linha }
+    } catch { mapbiomas = false }
+    return mapbiomas
+  }
+  const IDX_MB = Object.fromEntries(CLASSES_MB.map((c, i) => [c.id, i]))
+  const LAVOURA_MB = ['soja', 'arroz', 'temporaria', 'perene'].map(k => IDX_MB[k])
+  // hectares por classe do imóvel ajustados à área oficial dele (como no recorte da exportação: pixels de 30 m não
+  // fecham a borda), ou null
+  const haIm = r => {
+    const m = mapbiomasBase(); if (!m || r.mb === undefined) return null
+    const v = m.tab.subarray(r.mb * m.n, r.mb * m.n + m.n), s = v.reduce((a, x) => a + x, 0), f = s > 0 && r.a > 0 ? r.a / s : 1
+    return Array.from(v, x => Math.round(x * f * 100) / 100)
+  }
+  const mataMB = v => (v ? v[IDX_MB.mata] || 0 : 0), lavouraMB = v => (v ? LAVOURA_MB.reduce((s, i) => s + (v[i] || 0), 0) : 0)
+  function coberturaDe(ha) {
+    const m = mapbiomasBase(), x = m && resumoCobertura(ha)
+    return x ? { ...x, ano: m.ano, fonte: m.fonte } : null
+  }
+  const coberturaMun = cod => { const m = mapbiomasBase(); return m ? coberturaDe(m.municipios?.[cod]) : null }
+  // resumo por grupo para o cartão e as listas (só o que tem área)
+  function coberturaCurta(r) {
+    const v = haIm(r); if (!v) return null
+    const g = {}; CLASSES_MB.forEach((c, i) => { if (v[i]) g[c.grupo] = Math.round(((g[c.grupo] || 0) + v[i]) * 10) / 10 })
+    return { ano: mapbiomas.ano, ...g, ...(v[IDX_MB.soja] ? { soja: v[IDX_MB.soja] } : {}), ...(v[IDX_MB.arroz] ? { arroz: v[IDX_MB.arroz] } : {}) }
+  }
   // limite do município (malha do IBGE embarcada em data/malhas): área, centro e amostras de relevo
   async function geometriaMunicipio(cod) {
     if (!malhasDir || !fs.existsSync(path.join(malhasDir, 'RS.json'))) return null   // sem a malha embarcada (testes): a ficha sai sem a área do município
@@ -383,7 +436,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       car: r.car || (car ? car.car : ''), parcela: r.parcela || '', codigoIncra: r.incra || '', situacao: r.st || '', modulosFiscais: r.mf || null, tipo: r.tp || '',
       dentroDoCar: r.dup ? r.lk : '', parcelas: r.parcelas || [], ponto: r.c, bbox: r.b,
       produtores: vinc ? (vinc.get(r.id) || []) : [],
-      socioambiental: r.risco || null, moduloFiscalHa: b.moduloHa[r.mun] || null, porte: porte(modulosDe(r))
+      socioambiental: r.risco || null, moduloFiscalHa: b.moduloHa[r.mun] || null, porte: porte(modulosDe(r)),
+      cobertura: coberturaCurta(r)
     }
   }
   // módulos fiscais do imóvel: o do CAR; para parcela SIGEF, a área ÷ módulo do município
@@ -589,6 +643,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         unidadesConservacao: { imoveis: comAlgo.uc, lista: [...uc.values()].map(x => ({ ...x, ha: r1(x.ha) })).sort((x, y) => y.ha - x.ha) },
         supressao: { imoveis: comAlgo.supressao, depoisDe2020Ha: somaHa(supressao.filter(x => x.ano >= 2021)), de2009a2020Ha: somaHa(supressao.filter(x => x.ano >= 2009 && x.ano <= 2020)), porAno: supressao }
       },
+      cobertura: coberturaMun(cod),
       camadas: b.cab.camadas || null
     }
     b.fichas.set(cod, f)
@@ -691,8 +746,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     return {
       id: r.id, nomes, empresas: comEmpresa.slice(0, 6), produtorDaBase: lead ? resumoProspecto(lead, clienteDe(lead)) : null,
       valorTerra, armazemMaisPerto: arm(armEmp), cooperativaMaisPerto: arm(armCoop),
-      credito: cred, outorgas: outs.slice(0, 12).map(outorgaObj), carDoCredito: carRec.car || r.car || '',
-      fontes: { embargos: responsaveis?.fonte || null, empresas: empresas.info()?.fonte || null, terra: pre.estrutura?.fontes?.vtn || null, credito: cred?.fonte || null, outorgas: outorgasArq?.fonte || null },
+      credito: cred, outorgas: outs.slice(0, 12).map(outorgaObj), carDoCredito: carRec.car || r.car || '', cobertura: coberturaDe(haIm(r)),
+      fontes: { embargos: responsaveis?.fonte || null, empresas: empresas.info()?.fonte || null, terra: pre.estrutura?.fontes?.vtn || null, credito: cred?.fonte || null, outorgas: outorgasArq?.fonte || null, cobertura: mapbiomasBase()?.fonte || null },
       aviso: 'O CAR não publica o nome do dono. Os nomes aqui são pistas de cadastros públicos ligados à área: confirme com o produtor ou a matrícula.',
       lat, lng
     }
@@ -705,7 +760,21 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   // aberta; hidrografia = água; o resto do imóvel = vegetação nativa remanescente. Consulta por janela, guardada.
   const usoCache = new Map()
   const INPE_WFS = 'https://terrabrasilis.dpi.inpe.br/geoserver/ows'
-  async function usoSoloDoImovel(r) {
+  // MapBiomas (raster embarcado, 30 m): mata nativa, campo, soja, arroz, outras lavouras, perenes, pastagem,
+  // silvicultura, mosaico e água separados. Sem o raster (ou com fonte=inpe), cai no PRODES do INPE.
+  async function usoSoloDoImovel(r, fonte = '') {
+    if (fonte !== 'inpe' && rasterMB?.disponivel()) {
+      const k = `mb|${r.id}`
+      if (usoCache.has(k)) return usoCache.get(k)
+      const u = usoMapBiomas(JSON.parse(base.geom.get(r.id)), rasterMB, { areaHa: r.a || null }), info = rasterMB.info()
+      const tot = u ? u.classes.reduce((s, c) => s + c.areaHa, 0) : 0
+      const grupos = u ? Object.entries(resumoCobertura(CLASSES_MB.map(c => u.classes.find(x => x.id === c.id)?.areaHa || 0))?.grupos || {}).filter(([, ha]) => ha > 0)
+        .map(([id, ha]) => ({ id, rotulo: GRUPOS_MB[id] || id, areaHa: ha, pct: tot ? Math.round(ha / tot * 1000) / 10 : 0 })).sort((a, b) => b.areaHa - a.areaHa) : null
+      const out = u ? { ...u, titulo: `MapBiomas ${info.ano}`, fonte: `${info.fonte}; pixels de ${u.celulaM} m recortados pelo perímetro, área ajustada à do imóvel`, grupos, parcial: false } : null
+      if (usoCache.size > 300) usoCache.delete(usoCache.keys().next().value)
+      usoCache.set(k, out)
+      return out
+    }
     if (usoCache.has(r.id)) return usoCache.get(r.id)
     const [w, s, e, n] = r.b, m = 0.002, bbox = [w - m, s - m, e + m, n + m].map(v => v.toFixed(5)).join(',')
     const pedir = async camada => {
@@ -755,7 +824,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     // SIGEF: cada vértice é um marco do levantamento, fica todo; CAR (desenhado pelo possuidor): tira os alinhados (< 0,5 m)
     const per = perimetro(geom, { saida, inicio, tolerancia: r.f === 'SIGEF' ? 0 : 0.5 }); if (!per?.glebas.length) throw domainError('Perímetro inválido para exportar.', 422)
     let uso = null, usoErro = ''
-    if (sp.get('uso') !== '0') { try { uso = await usoSoloDoImovel(r) } catch (e) { usoErro = e.message } }
+    if (sp.get('uso') !== '0') { try { uso = await usoSoloDoImovel(r, sp.get('uso') === 'inpe' ? 'inpe' : '') } catch (e) { usoErro = e.message } }
     const conf = sp.get('confrontantes') === '0' ? null : confrontantesDe(r, per)
     const carDe = r.f === 'CAR' ? r.car : (r.lk ? b.porId.get(r.lk)?.car : '')
     const im = { titulo: r.nome || (r.f === 'CAR' ? `CAR ${r.car}` : `Parcela SIGEF ${r.parcela || r.id}`), nome: r.nome || '', fonte: r.f, municipio: r.municipio, matricula: r.mat || '', cns: r.cns || '', car: carDe || '', parcela: r.parcela || '', codigoIncra: r.incra || '', usoSolo: uso }
@@ -768,7 +837,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     if (formato === 'resumo') {
       const v0 = x.per.glebas[0].vertices[0]
       return { titulo: x.im.titulo, fonte: x.im.fonte, municipio: x.im.municipio, areaHa: Math.round(x.per.areaHa * 10000) / 10000, perimetroM: Math.round(x.per.perimetroM * 100) / 100, vertices: x.per.vertices, glebas: x.per.glebas.length, fuso: `${x.per.fuso}S`,
-        saida: { vertice: v0.nome, lat: v0.lat, lng: v0.lng }, uso: x.uso ? { classes: x.uso.classes.map(({ geom, ...c }) => c), fonte: x.uso.fonte, parcial: x.uso.parcial } : null, usoErro: x.usoErro, confrontantes: Boolean(x.conf), memorial: x.texto.split('\n').slice(0, 14).join('\n') }
+        saida: { vertice: v0.nome, lat: v0.lat, lng: v0.lng }, uso: x.uso ? { classes: x.uso.classes.map(({ geom, ...c }) => c), grupos: x.uso.grupos || null, titulo: x.uso.titulo || 'INPE, PRODES', fonte: x.uso.fonte, parcial: x.uso.parcial } : null, usoErro: x.usoErro, confrontantes: Boolean(x.conf), memorial: x.texto.split('\n').slice(0, 14).join('\n') }
     }
     const [tipo, ext] = FORMATOS[formato]
     let corpo
@@ -796,8 +865,15 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       id: r.id, fonte: r.f, nome: r.nome || '', municipio: r.municipio, areaHa: r1(r.a || 0), lavouraHa: r1(r.lav || 0), potencialAnoBomT: arred(r.pot?.bom || 0),
       ...(r.f === 'CAR' ? { situacaoCar: r.st || '', tipo: r.tp || '' } : { dentroDeCar: r.dup ? r.lk : '' }), ...(r.mat ? { matricula: r.mat } : {}),
       porte: pc ? `${pc.rotulo} (${pc.modulos} MF)` : '', risco: r.risco ? { nivel: r.risco.nivel, motivo: r.risco.motivos?.[0]?.texto || '' } : { nivel: 'ok' },
-      produtoresVal: (vinc.get(r.id) || []).map(id => nomesVal.get(id) || id), ...creditoCurto(r)
+      produtoresVal: (vinc.get(r.id) || []).map(id => nomesVal.get(id) || id), ...creditoCurto(r), ...coberturaIA(r)
     }
+  }
+  // cobertura do MapBiomas para a IA: hectares por grupo e as culturas que aparecem
+  function coberturaIA(r) {
+    const v = haIm(r); if (!v) return {}
+    const o = { anoMapBiomas: mapbiomas.ano, mataNativaHa: r1(mataMB(v)), lavouraMapeadaHa: r1(lavouraMB(v)) }
+    for (const [k, rot] of [['soja', 'sojaHa'], ['arroz', 'arrozHa'], ['temporaria', 'outrasTemporariasHa'], ['perene', 'perenesHa'], ['campo', 'campoNativoHa'], ['pastagem', 'pastagemHa'], ['silvicultura', 'silviculturaHa'], ['mosaico', 'mosaicoHa'], ['agua', 'aguaHa']]) if (v[IDX_MB[k]] >= 0.1) o[rot] = r1(v[IDX_MB[k]])
+    return { coberturaMapBiomas: o }
   }
   // crédito rural em aberto do CAR (vencimento à frente), para listas
   function creditoCurto(r) {
@@ -828,6 +904,9 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const soma = { areaHa: 0, lavouraHa: 0, potencialAnoBomT: 0 }
     const cred = typeof f.com_credito_ativo === 'boolean' || f.banco ? creditoBase() : null
     const bancoQ = f.banco ? slugNome(f.banco) : '', outs = typeof f.com_outorga === 'boolean' ? comOutorga() : null
+    const usaMB = Boolean(f.mata_min_ha || f.mata_max_pct !== undefined || f.lavoura_mapeada_min_ha || f.cultura_mapeada || ['mata', 'lavoura_mapeada'].includes(f.ordenar))
+    if (usaMB && !mapbiomasBase()) return { erro: 'A cobertura do MapBiomas ainda não foi gerada neste servidor (scripts/geo-mapbiomas.mjs).' }
+    const temMB = Boolean(mapbiomasBase()); if (temMB) Object.assign(soma, { mataNativaMapBiomasHa: 0, lavouraMapBiomasHa: 0 })
     const credAtivo = r => {
       if (!cred) return false
       const ops = (cred.porCar[normCar(r.f === 'CAR' ? r.car : base.porId.get(r.lk)?.car)] || []).filter(o => o[1] >= hojeIso())
@@ -842,6 +921,13 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       if (f.area_min_ha && !((r.a || 0) >= f.area_min_ha)) continue
       if (f.area_max_ha && !((r.a || 0) <= f.area_max_ha)) continue
       if (f.lavoura_min_ha && !((r.lav || 0) >= f.lavoura_min_ha)) continue
+      if (usaMB) {
+        const v = haIm(r), area = v ? v.reduce((s, x) => s + x, 0) : 0
+        if (f.mata_min_ha && !(mataMB(v) >= f.mata_min_ha)) continue
+        if (f.mata_max_pct !== undefined && !(area > 0 && mataMB(v) / area * 100 <= f.mata_max_pct)) continue
+        if (f.lavoura_mapeada_min_ha && !(lavouraMB(v) >= f.lavoura_mapeada_min_ha)) continue
+        if (f.cultura_mapeada && !((v?.[IDX_MB[f.cultura_mapeada]] || 0) >= (f.cultura_min_ha || 1))) continue
+      }
       if (f.porte && porte(modulosDe(r))?.classe !== f.porte) continue
       if (sit && !slugNome(r.st || '').includes(sit)) continue
       if (f.risco) { const n = r.risco?.nivel || 'ok'; if (f.risco === 'sem_critico' ? n === 'critico' : n !== f.risco) continue }
@@ -850,10 +936,12 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       if (nomeQ.length && !compararNome(nomeQ, r.tok).casou.every(v => v > 0)) continue
       if (perto && kmEntre(r.c, perto.lat, perto.lng) > perto.raio) continue
       out.push(r); soma.areaHa += r.a || 0; soma.lavouraHa += r.lav || 0; soma.potencialAnoBomT += r.pot?.bom || 0
+      if (temMB) { const v = haIm(r); soma.mataNativaMapBiomasHa += mataMB(v); soma.lavouraMapBiomasHa += lavouraMB(v) }
     }
-    const ord = { area: (x, y) => (y.a || 0) - (x.a || 0), potencial: (x, y) => (y.pot?.bom || 0) - (x.pot?.bom || 0), risco: (x, y) => (NIVEIS[y.risco?.nivel || 'ok'] - NIVEIS[x.risco?.nivel || 'ok']) || (y.a || 0) - (x.a || 0) }[f.ordenar] || ((x, y) => (y.lav || 0) - (x.lav || 0))
+    if (temMB) { soma.mataNativaMapBiomasHa = Math.round(soma.mataNativaMapBiomasHa); soma.lavouraMapBiomasHa = Math.round(soma.lavouraMapBiomasHa) }
+    const ord = { area: (x, y) => (y.a || 0) - (x.a || 0), potencial: (x, y) => (y.pot?.bom || 0) - (x.pot?.bom || 0), mata: (x, y) => mataMB(haIm(y)) - mataMB(haIm(x)), lavoura_mapeada: (x, y) => lavouraMB(haIm(y)) - lavouraMB(haIm(x)), risco:(x, y) => (NIVEIS[y.risco?.nivel || 'ok'] - NIVEIS[x.risco?.nivel || 'ok']) || (y.a || 0) - (x.a || 0) }[f.ordenar] || ((x, y) => (y.lav || 0) - (x.lav || 0))
     out.sort(ord)
-    return { total: out.length, soma: { areaHa: Math.round(soma.areaHa), lavouraHa: Math.round(soma.lavouraHa), potencialAnoBomT: arred(soma.potencialAnoBomT) }, ...(faltam.length ? { municipiosNaoEncontrados: faltam } : {}),
+    return { total: out.length, soma: { areaHa: Math.round(soma.areaHa), lavouraHa: Math.round(soma.lavouraHa), potencialAnoBomT: arred(soma.potencialAnoBomT), ...(temMB ? { mataNativaMapBiomasHa: soma.mataNativaMapBiomasHa, lavouraMapBiomasHa: soma.lavouraMapBiomasHa } : {}) }, ...(faltam.length ? { municipiosNaoEncontrados: faltam } : {}),
       itens: out.slice(0, Math.min(50, f.limite || 20)).map(r => compacto(r, vinc, nomes)) }
   }
   async function buscarNomeGeral({ nome, municipio = '' }) {
@@ -880,7 +968,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       codigoIbge: cod, municipio: nome, moduloFiscalHa: f.moduloFiscalHa, territorio: f.territorio, portes: f.portes, situacaoCar: f.situacaoCar.slice(0, 6),
       socioambiental: { imoveisCritico: sa.imoveisCritico, imoveisAtencao: sa.imoveisAtencao, embargosAtivos: sa.embargos.ativos, embargosDesembargados: sa.embargos.desembargados, terrasIndigenas: sa.terrasIndigenas.lista.slice(0, 5), unidadesConservacao: sa.unidadesConservacao.lista.slice(0, 5), supressaoDepoisDe2020Ha: sa.supressao.depoisDe2020Ha, supressao2009a2020Ha: sa.supressao.de2009a2020Ha },
       mercadoIbge: mercadoCompacto(nome), estrutura: estruturaDe(cod), empresasDoAgro: empresas.resumoMunicipio(cod),
-      produtoresDaBase: { total: pros.length, comPin: pros.filter(p => p.ponto).length, pessoas: pros.filter(p => p.tipo === 'pessoa').length, empresas: pros.filter(p => p.tipo === 'empresa').length }
+      produtoresDaBase: { total: pros.length, comPin: pros.filter(p => p.ponto).length, pessoas: pros.filter(p => p.tipo === 'pessoa').length, empresas: pros.filter(p => p.tipo === 'empresa').length },
+      ...(f.cobertura ? { coberturaMapBiomas: { ano: f.cobertura.ano, totalHa: f.cobertura.totalHa, grupos: f.cobertura.grupos, classes: f.cobertura.classes.map(c => ({ classe: c.rotulo, areaHa: c.areaHa, pct: c.pct })) } } : {})
     }
     const g = partes.some(p => p === 'chuva' || p === 'relevo') ? await geometriaMunicipio(cod).catch(() => null) : null
     for (const p of new Set(partes)) {
@@ -901,7 +990,16 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     vtn_lavoura_boa_rs_ha: x => x.e?.vtn?.lavouraBoa ?? null, bovinos: x => x.e?.pecuaria?.bovinos ?? null, leite_mil_litros: x => x.e?.pecuaria?.leiteMilLitros ?? null,
     estabelecimentos_censo_agro: x => x.e?.censo?.estab ?? null, tratores: x => x.e?.censo?.tratores ?? null, area_irrigada_ha: x => x.e?.censo?.areaIrrigadaHa ?? null,
     km_porto_rio_grande: x => x.e?.logistica?.kmPortoRioGrande ?? null, km_ferrovia: x => x.e?.logistica?.kmTrilho ?? null,
-    empresas_agro: x => x.emp?.total ?? null, produtores_da_base: x => x.pros, custeio_ultima_safra_reais: x => x.custeio
+    empresas_agro: x => x.emp?.total ?? null, produtores_da_base: x => x.pros, custeio_ultima_safra_reais: x => x.custeio,
+    // cobertura do MapBiomas no território do município
+    mata_nativa_ha: x => mbMun(x, v => v[IDX_MB.mata]), mata_nativa_pct: x => mbMun(x, (v, t) => v[IDX_MB.mata] / t * 100),
+    lavoura_mapeada_ha: x => mbMun(x, v => lavouraMB(v)), lavoura_mapeada_pct: x => mbMun(x, (v, t) => lavouraMB(v) / t * 100),
+    soja_mapeada_ha: x => mbMun(x, v => v[IDX_MB.soja]), arroz_mapeado_ha: x => mbMun(x, v => v[IDX_MB.arroz]),
+    silvicultura_ha: x => mbMun(x, v => v[IDX_MB.silvicultura]), pastagem_plantada_ha: x => mbMun(x, v => v[IDX_MB.pastagem]), campo_nativo_ha: x => mbMun(x, v => v[IDX_MB.campo])
+  }
+  function mbMun(x, f) {
+    const v = mapbiomasBase()?.municipios?.[x.pan.codigoIbge]; if (!v) return null
+    const t = v.reduce((s, y) => s + y, 0); return t > 0 ? Math.round(f(v, t) * 10) / 10 : null
   }
   async function rankingMunicipios({ metrica, ordem = 'desc', limite = 15, municipios = [] }) {
     const b = carregar(), f = METRICAS_MUN[metrica]
@@ -942,7 +1040,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const ctx = await clientes(), d = await detalheImovel(r.id, ctx)
     return { ...compacto(r, ctx.vinc, ctx.nomes), modulosFiscais: r.mf || null, codigoCar: r.car || '', parcelaSigef: r.parcela || '', codigoIncra: r.incra || '', potencialT: { soja: arred(r.pot?.soja || 0), milho: arred(r.pot?.milho || 0), trigo: arred(r.pot?.trigo || 0) },
       motivosSocioambientais: r.risco?.motivos || [], parcelasDentro: (r.parcelas || []).length, nomesLigados: d.nomes, empresasComOMesmoNome: d.empresas, produtorDaBase: d.produtorDaBase, valorTerraEstimado: d.valorTerra, armazemMaisPerto: d.armazemMaisPerto, cooperativaMaisPerto: d.cooperativaMaisPerto,
-      creditoRural: d.credito ? { ...d.credito, lista: d.credito.lista?.slice(0, 10) } : 'base de crédito não carregada', outorgasDeAgua: d.outorgas }
+      creditoRural: d.credito ? { ...d.credito, lista: d.credito.lista?.slice(0, 10) } : 'base de crédito não carregada', outorgasDeAgua: d.outorgas,
+      coberturaMapBiomas: d.cobertura ? { ano: d.cobertura.ano, grupos: d.cobertura.grupos, classes: d.cobertura.classes.map(c => ({ classe: c.rotulo, areaHa: c.areaHa, pct: c.pct })) } : 'cobertura do MapBiomas não gerada' }
   }
   // referências citadas na resposta da IA → dados para os chips e pins da tela
   async function referencias({ i = [], m = [], e = [], p = [], v = [] }) {
@@ -956,6 +1055,72 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     }
   }
   const ia = createGeoIA({ cliente: clienteIA, consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, referencias, metricas: Object.keys(METRICAS_MUN), grupos: GRUPOS } })
+
+  // ---------------------------------------------------------------------------------------------
+  // Leitura de matrícula (server/geo-matricula.js) e cruzamento com a base
+  // ---------------------------------------------------------------------------------------------
+  const leitor = createLeitorMatricula({ cliente: clienteIA })
+  const leituras = new Map()   // id → leitura em andamento (promessa)
+  const digitos = s => String(s || '').replace(/\D/g, '')
+  // imóveis da base ligados à matrícula (o escolhido e os do mesmo número no município/cartório) e o que eles mostram
+  async function cruzarMatricula(laudo, { imovelId = '', producerId = '' } = {}) {
+    const b = carregar(), im = laudo.imovel || {}, enroscos = [], cand = new Map()
+    const add = (nivel, tema, texto) => enroscos.push({ nivel, tema, texto, ato: '', origem: 'base' })
+    if (imovelId && b.porId.has(imovelId)) cand.set(imovelId, { r: b.porId.get(imovelId), por: 'escolhido' })
+    if (im.matricula) {
+      // mesmo número no município; sem o município na base, só com o mesmo cartório (CNS), porque o número se repete
+      let achados = im.municipio ? buscarMatricula(im.matricula, im.municipio).itens : []
+      if (!achados.length && digitos(im.cns)) achados = buscarMatricula(im.matricula, '').itens.filter(r => digitos(r.cns) === digitos(im.cns))
+      for (const r of achados) if (!(digitos(im.cns) && digitos(r.cns) && digitos(r.cns) !== digitos(im.cns)) && !cand.has(r.id)) cand.set(r.id, { r, por: 'mesma matrícula' })
+    }
+    const ativos = laudo.onus?.ativos || [], temGarantia = ativos.some(o => ['hipoteca', 'cedula_credito', 'alienacao_fiduciaria'].includes(o.tipo))
+    const imoveis = [...cand.values()].slice(0, 6).map(({ r, por }) => {
+      const car = r.f === 'CAR' ? r.car : (r.lk ? b.porId.get(r.lk)?.car : '') || ''
+      const cr = creditoCurto(r).creditoAtivo || null
+      if (im.areaHa > 0 && r.f === 'SIGEF' && r.a > 0) {
+        const dif = Math.abs(r.a - im.areaHa) / im.areaHa
+        if (dif > 0.05) add('atencao', 'area', `Área da matrícula (${im.areaHa.toLocaleString('pt-BR')} ha) diferente da parcela SIGEF ${r.parcela || r.id} (${(Math.round(r.a * 100) / 100).toLocaleString('pt-BR')} ha), ${Math.round(dif * 100)}% de diferença: pode faltar averbar retificação, desmembramento ou o georreferenciamento.`)
+      }
+      if (r.risco?.nivel === 'critico' || r.risco?.nivel === 'atencao') add(r.risco.nivel, 'socioambiental', `O imóvel ${r.f} ligado a esta matrícula (${r.nome || car || r.id}) tem alerta socioambiental: ${r.risco.motivos?.[0]?.texto || r.risco.nivel}.`)
+      if (cr) add('info', 'credito', `O CAR ${car} tem ${cr.operacoes} operaç${cr.operacoes === 1 ? 'ão' : 'ões'} de crédito rural em aberto (R$ ${Math.round(cr.valor).toLocaleString('pt-BR')}, ${cr.bancos.join(', ')}, até ${cr.venceAte.split('-').reverse().join('/')}) no Banco Central.${temGarantia ? '' : ' A matrícula não mostra hipoteca: a garantia pode ser penhor de safra ou aval, que não vão para a matrícula.'}`)
+      return { id: r.id, fonte: r.f, nome: r.nome || '', municipio: r.municipio, codigoIbge: r.mun, areaHa: r.a, car, parcela: r.parcela || '', matricula: r.mat || '', cns: r.cns || '', por,
+        risco: r.risco ? { nivel: r.risco.nivel, motivo: r.risco.motivos?.[0]?.texto || '' } : { nivel: 'ok', motivo: '' }, cobertura: coberturaCurta(r), creditoAtivo: cr, ponto: r.c, bbox: r.b }
+    })
+    if (!imoveis.length) add('info', 'base', `A matrícula ${im.matricula || ''} não foi achada nas parcelas do SIGEF da base${im.municipio ? ` em ${im.municipio}` : ''} (o CAR público não traz a matrícula). Abra a leitura a partir do imóvel no mapa para ligar os dois.`)
+    // proprietário com o nome igual ao de um responsável por embargo do IBAMA (pode ser homônimo)
+    for (const p of laudo.proprietarios || []) {
+      const q = tokensNome(p.nome); if (q.length < 2) continue
+      for (const [k, e] of Object.entries(responsaveis?.itens || {})) {
+        const t = tokensNome(e.nome)
+        if (t.length === q.length && compararNome(q, t).casou.every(v => v === 1)) { add('atencao', 'embargo', `${p.nome}: nome igual ao do responsável pelo embargo do IBAMA nº ${k.split('|')[1]}${e.data ? ` de ${e.data.split('-').reverse().join('/')}` : ''} (${b.cab.municipios[e.municipio] || e.municipio}). Pode ser homônimo: confira.`); break }
+      }
+    }
+    // o produtor do VAL é um dos donos?
+    if (producerId && laudo.proprietarios?.length) {
+      const prod = await store.get('producers', producerId)
+      if (prod?.name && !laudo.proprietarios.some(p => compararNome(tokensNome(prod.name), tokensNome(p.nome)).s >= 0.66))
+        add('atencao', 'dono', `Nenhum proprietário tem o nome de ${prod.name} (produtor do VAL): a área pode ser de familiar, arrendada ou de outro dono.`)
+    }
+    return { imoveis, enroscos }
+  }
+  const semMeta = ({ id, createdAt, updatedAt, ...resto }) => resto
+  function lerMatriculaEmSegundoPlano(reg, arquivos) {
+    const t0 = Date.now()
+    const p = (async () => {
+      try {
+        const { extraido, modelo, uso } = await leitor.ler(arquivos)
+        const base1 = analisarMatricula(extraido)
+        const cruz = await cruzarMatricula(base1, { imovelId: reg.imovelId, producerId: reg.producerId })
+        await store.update('matriculas', reg.id, { ...semMeta(reg), status: 'pronto', laudo: juntarEnroscos(base1, cruz.enroscos), imoveis: cruz.imoveis, modelo, uso, segundos: Math.round((Date.now() - t0) / 1000) })
+      } catch (e) {
+        await store.update('matriculas', reg.id, { ...semMeta(reg), status: 'erro', erro: e.message || 'Falha na leitura.', segundos: Math.round((Date.now() - t0) / 1000) }).catch(() => {})
+      } finally { leituras.delete(reg.id) }
+    })()
+    leituras.set(reg.id, p)
+    return p
+  }
+  const resumoLeitura = m => ({ id: m.id, status: m.status, createdAt: m.createdAt, producerId: m.producerId || '', imovelId: m.imovelId || '', arquivos: m.arquivos || [], erro: m.erro || '',
+    matricula: m.laudo?.imovel?.matricula || '', cartorio: m.laudo?.imovel?.cartorio || '', municipio: m.laudo?.imovel?.municipio || '', situacao: m.laudo?.situacao || '', contagem: m.laudo?.contagem || null, resumo: m.laudo?.resumo || '' })
 
   // --- rotas /api/geo/... (todas exigem sessão, como o resto da API) -------------------------
   async function handle({ request, response, url, segments, json, readBody }) {
@@ -1216,6 +1381,55 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         return json(response, 200, { removed: true })
       }
     }
+    // --- leitura de matrícula com IA: envia, acompanha e abre o laudo ----------------------------
+    if (rota === 'matriculas') {
+      if (method === 'GET' && id === 'status') return json(response, 200, leitor.status())
+      if (method === 'POST' && !id) {
+        const b = carregar()
+        let corpo
+        try { corpo = JSON.parse((await lerBinario(request, Math.ceil(MAX_MATRICULA * 1.4) + 65536)).toString('utf8') || '{}') } catch (e) { if (e.statusCode) throw domainError(`Arquivos grandes demais: até ${MAX_MATRICULA / 1048576} MB somados.`, 413); throw domainError('Pedido inválido.') }
+        let producerId = String(corpo.producerId || ''), imovelId = String(corpo.imovelId || '')
+        if (imovelId && !b.porId.has(imovelId)) throw domainError('Imóvel não encontrado.', 404)
+        let arquivos = []
+        if (corpo.documentoId) {
+          if (!store.files) throw domainError('Armazenamento de documentos indisponível.', 501)
+          const d = await store.files.get(String(corpo.documentoId)); if (!d) throw domainError('Documento não encontrado.', 404)
+          arquivos = [{ nome: d.nome, ext: d.ext, dados: d.content }]; producerId ||= d.producerId || ''
+        } else {
+          arquivos = (Array.isArray(corpo.arquivos) ? corpo.arquivos : []).slice(0, MAX_ARQUIVOS + 1).map(a => { const nome = nomeArquivo(a?.nome); return { nome, ext: (nome.match(/\.([a-z0-9]{1,5})$/i) || [])[1]?.toLowerCase() || '', dados: Buffer.from(String(a?.dados || ''), 'base64') } })
+        }
+        if (!arquivos.length) throw domainError('Envie o PDF ou as fotos da matrícula.')
+        if (arquivos.length > MAX_ARQUIVOS) throw domainError(`Até ${MAX_ARQUIVOS} arquivos por leitura.`)
+        const ruim = arquivos.find(a => !TIPOS_ARQ_MATRICULA[a.ext]); if (ruim) throw domainError(`Tipo não aceito (${ruim.nome}). Use PDF, JPG, PNG ou WEBP.`, 415)
+        if (arquivos.some(a => !a.dados.length)) throw domainError('Arquivo vazio.')
+        if (arquivos.reduce((s, a) => s + a.dados.length, 0) > MAX_MATRICULA) throw domainError(`Arquivos grandes demais: até ${MAX_MATRICULA / 1048576} MB somados.`, 413)
+        if (producerId && !await store.get('producers', producerId)) throw domainError('Produtor não encontrado.', 404)
+        const st = leitor.status()
+        if (!st.disponivel) throw domainError(st.motivo, 503)
+        if (st.usadasHoje >= st.limiteDia) throw domainError(`Limite de ${st.limiteDia} leituras por dia atingido. Amanhã libera de novo.`, 429)
+        // o arquivo enviado fica nos documentos do produtor (categoria matrícula), quando a leitura é de um produtor
+        const documentoIds = corpo.documentoId ? [String(corpo.documentoId)] : []
+        if (producerId && !corpo.documentoId && corpo.salvar !== false && store.files) for (const a of arquivos) if (a.dados.length <= MAX_DOC) documentoIds.push((await store.files.put({ producerId, nome: a.nome, ext: a.ext, mime: TIPOS_DOC[a.ext], categoria: 'matricula', descricao: 'Matrícula lida pelo Geomap' }, a.dados)).id)
+        const reg = await store.insert('matriculas', { status: 'lendo', producerId, imovelId, arquivos: arquivos.map(a => ({ nome: a.nome, ext: a.ext, tamanho: a.dados.length })), documentoIds })
+        lerMatriculaEmSegundoPlano(reg, arquivos)
+        return json(response, 202, { id: reg.id, status: 'lendo' })
+      }
+      if (method === 'GET' && !id) {
+        const producerId = String(url.searchParams.get('producerId') || ''), imovelId = String(url.searchParams.get('imovelId') || '')
+        const todas = (await store.all('matriculas')).filter(m => (!producerId || m.producerId === producerId) && (!imovelId || m.imovelId === imovelId || m.imoveis?.some(x => x.id === imovelId)))
+        return json(response, 200, { itens: todas.sort((a, c) => String(c.createdAt).localeCompare(String(a.createdAt))).slice(0, 100).map(resumoLeitura), status: leitor.status() })
+      }
+      if (method === 'GET' && id) {
+        let m = await store.get('matriculas', id); if (!m) throw domainError('Leitura não encontrada.', 404)
+        // leitura que ficou presa (o servidor reiniciou no meio)
+        if (m.status === 'lendo' && !leituras.has(m.id) && Date.now() - Date.parse(m.createdAt) > 20 * 60000) m = await store.update('matriculas', m.id, { ...semMeta(m), status: 'erro', erro: 'A leitura foi interrompida. Envie de novo.' })
+        return json(response, 200, m)
+      }
+      if (method === 'DELETE' && id) {
+        if (!await store.remove('matriculas', id)) throw domainError('Leitura não encontrada.', 404)
+        return json(response, 200, { removed: true })
+      }
+    }
     if (rota === 'vinculos') {
       if (method === 'GET' && !id) {
         const producerId = String(url.searchParams.get('producerId') || '')
@@ -1248,6 +1462,6 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     throw domainError('Rota não encontrada.', 404)
   }
 
-  return { handle, carregar, carregarAsync, buscarMatricula, buscarNome, buscarPonto, sugestoes, naJanela, potencialProdutor, prospectos, detalheImovel, ia,
+  return { handle, aguardarMatricula: idm => leituras.get(idm) || Promise.resolve(), carregar, carregarAsync, buscarMatricula, buscarNome, buscarPonto, sugestoes, naJanela, potencialProdutor, prospectos, detalheImovel, ia,
     consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, referencias } }
 }

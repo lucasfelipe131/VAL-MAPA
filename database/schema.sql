@@ -44,3 +44,11 @@ CREATE TABLE IF NOT EXISTS mapa_documents (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_mapa_documents_producer ON mapa_documents (producer_id);
+-- Leituras de matrícula com IA: laudo (donos, ônus, enroscos) e cruzamento com a base. Tabela nova.
+CREATE TABLE IF NOT EXISTS mapa_matriculas (
+  id UUID PRIMARY KEY,
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_mapa_matriculas_producer ON mapa_matriculas ((data->>'producerId'));
