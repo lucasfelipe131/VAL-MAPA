@@ -1,0 +1,128 @@
+/* VAL Geomap — layout fluido. Carregado por último: só ajusta o que já existe.
+   1) base igual em Chrome, Edge, Firefox e Safari (iPhone incluído)   2) larguras que acompanham a tela
+   3) toque e teclado   4) celular: cartão do imóvel em gaveta e tabelas em cartões   5) celular deitado e telas largas */
+
+/* --- 1. base entre navegadores ------------------------------------------------------------------ */
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+.app{min-height:100vh;min-height:100dvh}
+:where(button,a,input,select,textarea,summary,[tabindex]):focus-visible{outline:2px solid var(--val-emerald-dark);outline-offset:2px}
+/* rolagem interna não puxa o mapa nem a página (Chrome, Firefox, Safari 16+) */
+.geo-ficha,.im-fm,.map-panel,.detail,.mt-card,.im-sug,.im-ajuda-card,.ia-conversa,.geo-folha-corpo{overscroll-behavior:contain}
+.geo-ficha,.im-fm,.detail,.mt-card,.im-sug,.im-ajuda-card,.ia-conversa,.table-wrap,.mt-rolar,.im-fm-rolar{scrollbar-width:thin;scrollbar-color:#c4d6cf transparent}
+:is(.geo-ficha,.im-fm,.map-panel,.detail,.mt-card,.im-sug,.im-ajuda-card,.ia-conversa,.table-wrap,.mt-rolar,.im-fm-rolar,.geo-folha-corpo)::-webkit-scrollbar{width:8px;height:8px}
+:is(.geo-ficha,.im-fm,.map-panel,.detail,.mt-card,.im-sug,.im-ajuda-card,.ia-conversa,.table-wrap,.mt-rolar,.im-fm-rolar,.geo-folha-corpo)::-webkit-scrollbar-thumb{background:#c4d6cf;border-radius:8px;border:2px solid transparent;background-clip:padding-box}
+:is(.geo-ficha,.im-fm,.map-panel,.detail,.mt-card,.im-sug,.im-ajuda-card,.ia-conversa,.table-wrap,.mt-rolar,.im-fm-rolar,.geo-folha-corpo)::-webkit-scrollbar-track{background:transparent}
+/* alturas pela tela visível de verdade (no celular a barra do navegador aparece e some): vh de reserva, dvh quando houver */
+.geo-ficha{max-height:min(62vh,560px);max-height:min(62dvh,560px)}
+.im-sug{max-height:min(62vh,520px);max-height:min(62dvh,520px)}
+.map-panel{max-height:calc(100vh - 56px);max-height:calc(100dvh - 56px)}
+.mt-dialogo .mt-card{max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px)}
+.im-dialogo .im-ajuda-card{max-height:min(640px,calc(100vh - 48px));max-height:min(640px,calc(100dvh - 48px))}
+/* números alinhados em qualquer fonte */
+.gf-kpis b,.mt-kpis b,.im-fm-kpis b,.table td.num{font-variant-numeric:tabular-nums}
+
+/* --- 2. larguras fluidas -------------------------------------------------------------------------- */
+/* painel, ficha do município e busca crescem e encolhem com a janela, em vez de tamanhos fixos */
+@media (min-width:901px){
+  :root{--im-pw:clamp(300px,25vw,400px);--im-fw:clamp(360px,31vw,520px)}
+  .im-fm{width:var(--im-fw)}
+  #view-map.com-ficha .leaflet-bottom.leaflet-right{right:calc(var(--im-fw) + var(--im-gap))}
+  #view-map.com-ficha .im-busca{width:min(600px,max(240px,calc(100% - var(--esq) - var(--im-fw) - 40px)))}
+  .im-busca{width:min(clamp(460px,38vw,680px),calc(100% - var(--esq) - 24px))}
+  .detail{width:clamp(340px,28vw,460px)}
+  #view-map.com-detalhe .leaflet-top.leaflet-right{right:calc(clamp(340px,28vw,460px) + 16px)}
+}
+/* topo: o que é secundário sai antes de apertar as abas */
+@media (max-width:1280px){ .brand-text small{display:none} }
+@media (max-width:1100px){ #storage-badge{display:none} .tabs button{padding:8px 11px} }
+/* botões da busca: o rótulo "Matrícula" vira só ícone antes de o texto da busca cortar */
+@media (max-width:1500px){ .mt-btn span{display:none} .mt-btn{padding:0 9px} }
+/* abas roláveis no celular e no tablet: encaixam ao rolar e mostram uma sombra onde há mais abas */
+.tabs{scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;scroll-padding-inline:12px}
+.tabs::-webkit-scrollbar{display:none}
+.tabs button{scroll-snap-align:center;flex:none}
+.tabs.rola-dir{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 36px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 36px),transparent)}
+.tabs.rola-esq{-webkit-mask-image:linear-gradient(90deg,transparent,#000 36px);mask-image:linear-gradient(90deg,transparent,#000 36px)}
+.tabs.rola-esq.rola-dir{-webkit-mask-image:linear-gradient(90deg,transparent,#000 36px,#000 calc(100% - 36px),transparent);mask-image:linear-gradient(90deg,transparent,#000 36px,#000 calc(100% - 36px),transparent)}
+
+/* --- 3. toque e teclado --------------------------------------------------------------------------- */
+@media (pointer:coarse){
+  /* 16 px nos campos: o Safari do iPhone não dá zoom sozinho ao tocar */
+  input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]),select,textarea{font-size:max(16px,1em)}
+  .btn.small{min-height:38px}
+  .leaflet-touch .leaflet-bar a{width:40px;height:40px;line-height:40px}
+  .im-ajuda-x,.im-pan-cab [data-pan-fechar]{width:36px;height:36px}
+  .gf-acoes .btn,.mt-acoes .btn{min-height:40px}
+}
+@media (hover:none){ .table tr:hover td{background:transparent} }
+
+/* --- 4. celular ----------------------------------------------------------------------------------- */
+/* cartão do imóvel (e os outros cartões do mapa) numa gaveta que sobe de baixo, na largura da tela */
+.geo-folha{position:absolute;z-index:1150;left:0;right:0;bottom:0;display:flex;flex-direction:column;max-height:min(76%,680px);background:#fff;border-radius:22px 22px 0 0;box-shadow:0 -18px 50px rgba(4,28,24,.25);transform:translateY(105%);transition:transform .3s var(--im-ease,cubic-bezier(.2,.8,.2,1));padding-bottom:env(safe-area-inset-bottom,0px);font-family:Manrope,system-ui,sans-serif;touch-action:pan-y}
+.geo-folha.aberta{transform:translateY(0)}
+.geo-folha.arrastando{transition:none}
+.geo-folha-topo{position:relative;flex:none;height:26px;cursor:grab;touch-action:none}
+.geo-folha-topo::before{content:'';position:absolute;top:9px;left:50%;width:42px;height:4px;border-radius:4px;background:rgba(7,27,25,.22);transform:translateX(-50%)}
+.geo-folha-x{position:absolute;top:6px;right:8px;display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--val-muted);font-size:20px;line-height:1;cursor:pointer}
+.geo-folha-x:hover{background:#eef3f1;color:var(--val-text)}
+.geo-folha-corpo{flex:1;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch}
+.geo-folha .geo-ficha{max-height:none;overflow:visible;padding-top:2px}
+.leaflet-popup.em-folha{visibility:hidden!important;pointer-events:none!important}
+#view-map.com-folha .im-pan-leg,#view-map.com-folha .im-painel-btn,#view-map.com-folha .leaflet-control-attribution{opacity:0;pointer-events:none;transition:opacity .2s}
+@media (prefers-reduced-motion:reduce){ .geo-folha{transition:none} }
+
+@media (max-width:640px){
+  /* tabelas viram cartões: o nome em cima, os outros campos com o rótulo da coluna */
+  .table-wrap{overflow:visible;background:transparent;border:0;box-shadow:none}
+  .table-wrap .table,.table-wrap .table tbody{display:block}
+  .table-wrap .table thead{display:none}
+  .table-wrap .table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 14px;padding:12px 14px;margin-bottom:8px;background:#fff;border:1px solid var(--val-line);border-radius:14px;box-shadow:0 6px 18px rgba(7,42,36,.05)}
+  .table-wrap .table td{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0;padding:2px 0;border:0;white-space:normal;text-align:left;overflow-wrap:anywhere}
+  .table-wrap .table td.num{text-align:left}
+  .table-wrap .table td[data-rotulo]::before{content:attr(data-rotulo);font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--val-muted)}
+  .table-wrap .table td[data-principal]{grid-column:1/-1;font-size:15.5px;font-weight:700}
+  .table-wrap .table td[data-principal]::before,.table-wrap .table td[data-rotulo=""]::before{display:none}
+  .table-wrap .table td.wrap{min-width:0}
+  .table-wrap .table td:empty{display:none}
+  .table-wrap .table td[data-acoes]{grid-column:1/-1;flex-direction:row;flex-wrap:wrap;gap:6px}
+  /* janelas e gavetas na largura toda */
+  .im-dialogo .im-ajuda-card{width:calc(100% - 16px)}
+  .view{padding:12px}
+}
+
+/* --- 5. celular deitado e telas largas --------------------------------------------------------------- */
+@media (max-height:520px) and (orientation:landscape){
+  /* topo numa linha só: logo, abas e ações lado a lado (a tela é baixa, não estreita) */
+  .topbar{flex-wrap:nowrap;padding-top:4px;padding-bottom:4px;gap:10px}
+  .tabs{order:0;width:auto;min-width:0;margin-left:auto}
+  .tabs button{padding:6px 11px}
+  .brand-text,.topbar-actions .badge{display:none}
+  .brand-mark{height:28px}
+  /* o mapa ocupa o que sobra da tela, sem altura mínima que force rolagem */
+  #view-map.imersivo.active{min-height:0}
+  .geo-folha{max-height:88%}
+  .im-fm{max-height:92%}
+  #view-map.imersivo .map-panel{max-height:88%}
+  .im-busca{height:42px}
+}
+@media (min-width:1800px){
+  body{font-size:15.5px}
+  .gf-kpis b{font-size:16px}
+}
+
+/* --- 6. Apresentação e indicadores: colunas que cabem na tela (a impressão mantém o seu layout) -------- */
+@media screen{
+  .kpis,.deck .kpis{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}
+  .kpi,.deck-grid > *{min-width:0}
+}
+@media screen and (max-width:640px){
+  .deck{padding:14px 12px}
+  .deck-head{flex-wrap:wrap}
+  .deck-grid{grid-template-columns:minmax(0,1fr)}
+  .kpis,.deck .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+/* --- 7. celular: a busca fica na largura toda mesmo com a ficha, a VAL ou o detalhe abertos ------------- */
+@media (max-width:900px){
+  #view-map.com-ficha .im-busca,#view-map.com-detalhe .im-busca{left:10px;right:10px;width:auto}
+}

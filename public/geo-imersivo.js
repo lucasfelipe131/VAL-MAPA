@@ -35,7 +35,7 @@ const ICO = {
 const REL = { nome: 'nome completo', parecido: 'nome parecido', parcial: 'parcial', sobrenome: 'mesmo sobrenome' }
 
 if (V) iniciar()
-window.valImersivo = { voarMunicipio: (...a) => voarMunicipio(...a), abrirFichaMun: c => abrirFichaMun(c), fecharFichaMun: () => fecharFichaMun(), desenharCamadas: () => desenharCamadas(), pulso: l => pulso(l), nomeMunicipio: c => I.feiPorCod.get(c)?.name || '', municipios: () => I.feicoes.map(f => ({ code: f.code, name: f.name })), pontoMunicipio: c => pontoDentro(c), ICO }
+window.valImersivo = { voarMunicipio: (...a) => voarMunicipio(...a), painel: (abrir, opcoes) => painel(abrir, opcoes), abrirFichaMun: c => abrirFichaMun(c), fecharFichaMun: () => fecharFichaMun(), desenharCamadas: () => desenharCamadas(), pulso: l => pulso(l), nomeMunicipio: c => I.feiPorCod.get(c)?.name || '', municipios: () => I.feicoes.map(f => ({ code: f.code, name: f.name })), pontoMunicipio: c => pontoDentro(c), ICO }
 
 function iniciar() {
   const t = setInterval(() => {
