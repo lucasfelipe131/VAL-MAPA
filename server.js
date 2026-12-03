@@ -249,7 +249,7 @@ async function api(request,response,url){
   if(method==='DELETE'&&id){
    if(!await store.remove('producers',id))throw domainError('Produtor não encontrado.',404)
    await store.removeWhere('intents','producerId',id);await store.removeWhere('interactions','producerId',id)
-   await store.removeWhere('geo_links','producerId',id);await store.files.removeByProducer(id)
+   await store.removeWhere('geo_links','producerId',id);await store.removeWhere('matriculas','producerId',id);await store.files.removeByProducer(id)
    return json(response,200,{removed:true})
   }
  }

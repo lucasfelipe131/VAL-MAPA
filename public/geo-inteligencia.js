@@ -204,6 +204,7 @@ function abrirFicha(p, latlng, outros = []) {
     if (e.target.closest('[data-gf-zoom]')) { map.closePopup(); map.flyToBounds([[p.bbox[1], p.bbox[0]], [p.bbox[3], p.bbox[2]]], { ...folga(70), maxZoom: 16, duration: .9 }); return }
     if (e.target.closest('[data-gf-rel]')) { window.open(`/relatorio.html?municipio=${encodeURIComponent(p.municipio)}`, '_blank', 'noopener'); return }
     if (e.target.closest('[data-gf-exportar]')) { window.valPesquisa?.exportarImovel(p); return }
+    if (e.target.closest('[data-gf-matricula]')) { map.closePopup(); window.valMatricula?.abrir({ imovel: p }); return }
     if (e.target.closest('[data-gf-vinc]')) {
       const pid = el.querySelector('[data-gf-prod]')?.value
       if (!pid) { V.toast('Escolha o produtor.', true); return }
@@ -238,6 +239,7 @@ function htmlFicha(p, outros) {
       <div><span>Potencial</span><b>${pot.anoBom ? `~${potTxt(pot.anoBom)}` : '—'}</b></div>
     </div>
     ${pot.anoBom ? `<div class="gf-culturas">${[['Soja', pot.soja], ['Milho', pot.milho], ['Trigo', pot.trigo]].filter(([, v]) => v > 0).map(([n, v]) => `<span><i class="c-${n.toLowerCase()}"></i>${n} ${potTxt(v)}</span>`).join('')}</div>` : ''}
+    ${htmlCobertura(p.cobertura)}
     <ul class="gf-linhas">
       ${p.matricula ? `<li>Matrícula <b>${esc(p.matricula)}</b>${p.cns ? ` · cartório ${esc(p.cns)}` : ''}</li>` : ''}
       ${p.porte ? `<li>${esc(p.porte.rotulo)} · ${fmt(p.porte.modulos, 1)} módulos fiscais</li>` : ''}
@@ -255,8 +257,22 @@ function htmlFicha(p, outros) {
       <button type="button" class="btn small" data-gf-novo>Novo produtor</button>
       <button type="button" class="btn small ghost" data-gf-zoom>Aproximar</button>
       <button type="button" class="btn small ghost" data-gf-rel>${ICO.relatorio}Município</button>
+      <button type="button" class="btn small ghost" data-gf-matricula title="Envie a certidão: a IA mostra o dono, os ônus com valores e os enroscos">Ler matrícula</button>
       <button type="button" class="btn small gf-exportar" data-gf-exportar title="Google Earth (KMZ/KML), Shapefile, GeoJSON, GPX, vértices e memorial descritivo">Baixar arquivos</button>
     </div>`
+}
+// Uso do solo do imóvel pelo MapBiomas (hectares por grupo, vindos com o imóvel): mata nativa × lavoura × pastagem…
+const COR_COB = { mata: '#1f7a3a', campo: '#a7c957', lavoura: '#d4a017', pastagem: '#e3c84f', silvicultura: '#8d5a2b', mosaico: '#d9a77a', agua: '#2b83ba', outros: '#9e9e9e' }
+const ROT_COB = { mata: 'Mata nativa', campo: 'Campo nativo', lavoura: 'Lavoura', pastagem: 'Pastagem plantada', silvicultura: 'Silvicultura', mosaico: 'Mosaico de usos', agua: 'Água', outros: 'Outros' }
+function htmlCobertura(c) {
+  if (!c) return ''
+  const gs = Object.keys(ROT_COB).filter(g => c[g] > 0).map(g => [g, c[g]]).sort((a, b) => b[1] - a[1])
+  const tot = gs.reduce((s, [, ha]) => s + ha, 0); if (!tot) return ''
+  const pct = ha => { const v = ha / tot * 100; return `${fmt(v, v < 1 ? 1 : 0)}%` }, ha1 = v => fmt(v, v < 10 ? 1 : 0)
+  const culturas = [['soja', c.soja], ['arroz', c.arroz]].filter(([, v]) => v > 0)
+  return `<div class="gf-cob"><span class="gf-mais-tit">Uso do solo · MapBiomas ${esc(c.ano)}</span>
+    <div class="gf-cob-barra" role="img" aria-label="${esc(gs.map(([g, ha]) => `${ROT_COB[g]} ${pct(ha)}`).join(', '))}">${gs.map(([g, ha]) => `<i style="flex:${ha};background:${COR_COB[g]}" title="${esc(`${ROT_COB[g]}: ${ha1(ha)} ha (${pct(ha)})`)}"></i>`).join('')}</div>
+    <ul>${gs.slice(0, 5).map(([g, ha]) => `<li><i style="background:${COR_COB[g]}"></i><span>${ROT_COB[g]}${g === 'lavoura' && culturas.length ? `<small>${culturas.map(([n, v]) => `${n} ${ha1(v)} ha`).join(' · ')}</small>` : ''}</span><b>${ha1(ha)} ha</b><em>${pct(ha)}</em></li>`).join('')}</ul></div>`
 }
 // Mais sobre o imóvel: nomes ligados à área em cadastros públicos, valor da terra e armazéns perto
 async function carregarMais(p, el) {
@@ -512,6 +528,10 @@ async function secaoDetalhe(producerId) {
     sec.onclick = async e => {
       if (e.target.closest('[data-geo-relatorio]')) return window.open(`/relatorio.html?produtor=${encodeURIComponent(producerId)}`, '_blank', 'noopener')
       if (e.target.closest('[data-geo-doc-enviar]')) return enviarDocumento(producerId)
+      const ler = e.target.closest('[data-geo-doc-ler]')
+      if (ler) return window.valMatricula?.abrir({ producerId, documentoId: ler.dataset.geoDocLer, nome: ler.dataset.nome })
+      if (e.target.closest('[data-geo-mat-nova]')) return window.valMatricula?.abrir({ producerId })
+      const laudo = e.target.closest('[data-geo-mat-abrir]'); if (laudo) { e.preventDefault(); return window.valMatricula?.abrir({ producerId, leituraId: laudo.dataset.geoMatAbrir }) }
       const apagar = e.target.closest('[data-geo-doc-apagar]')
       if (apagar) {
         if (!confirm(`Apagar o documento “${apagar.dataset.nome}”? Não dá para desfazer.`)) return
@@ -551,15 +571,30 @@ async function carregarDocumentos(producerId) {
     document.getElementById('geo-docs').innerHTML = `
       ${r.itens.length ? `<ul class="geo-lista compacta">${r.itens.map(d => `<li><div class="geo-item"><b><a href="/api/geo/documentos/${encodeURIComponent(d.id)}">${esc(d.nome)}</a></b>
           <span>${esc(CATEG_DOC[d.categoria] || d.categoria)} · ${tamanho(d.size)} ·${new Date(d.createdAt).toLocaleDateString('pt-BR')}${d.descricao ? ` · ${esc(d.descricao)}` : ''}</span></div>
-          <div class="geo-item-acoes"><button class="btn ghost small danger" type="button" data-geo-doc-apagar="${esc(d.id)}" data-nome="${esc(d.nome)}" aria-label="Apagar ${esc(d.nome)}">×</button></div></li>`).join('')}</ul>`
+          <div class="geo-item-acoes">${d.categoria === 'matricula' && /^(pdf|jpe?g|png|webp)$/i.test(d.ext || '') ? `<button class="btn ghost small" type="button" data-geo-doc-ler="${esc(d.id)}" data-nome="${esc(d.nome)}" title="Ler com IA: dono, ônus e enroscos">Ler</button>` : ''}<button class="btn ghost small danger" type="button" data-geo-doc-apagar="${esc(d.id)}" data-nome="${esc(d.nome)}" aria-label="Apagar ${esc(d.nome)}">×</button></div></li>`).join('')}</ul>`
         : '<p class="meta">Nenhum documento. Anexe matrícula, KML do GeoMart, laudos ou contratos (até 10 MB).</p>'}
       <div class="geo-doc-form">
         <input type="file" id="geo-doc-arquivo" accept=".pdf,.kml,.kmz,.jpg,.jpeg,.png,.webp,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip">
         <div class="grid-2"><label class="field"><span>Tipo</span><select id="geo-doc-cat">${Object.entries(CATEG_DOC).map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
         <label class="field"><span>Descrição</span><input id="geo-doc-desc" maxlength="200" placeholder="Ex.: matrícula 16.213"></label></div>
         <button class="btn small" type="button" data-geo-doc-enviar>Anexar documento</button>
-      </div>`
+      </div>
+      <div class="geo-mat" id="geo-mat"></div>`
   } catch (e) { const b = document.getElementById('geo-docs'); if (b) b.innerHTML = `<p class="meta">${esc(e.message)}</p>` }
+  carregarLeiturasMatricula(producerId)
+}
+// leituras de matrícula do produtor (laudo com dono, ônus e enroscos)
+const SIT_MAT = { critico: ['enrosco crítico', 'risco-critico'], atencao: ['atenção', 'watch'], ok: ['sem enrosco', 'high'] }
+async function carregarLeiturasMatricula(producerId) {
+  const box = document.getElementById('geo-mat'); if (!box) return
+  try {
+    const r = await V.api(`/api/geo/matriculas?producerId=${encodeURIComponent(producerId)}`)
+    if (V.state.selected !== producerId || !document.getElementById('geo-mat')) return
+    document.getElementById('geo-mat').innerHTML = `<div class="geo-mat-cab"><b>Leituras de matrícula</b><button class="btn small" type="button" data-geo-mat-nova>Ler matrícula</button></div>
+      ${r.itens.length ? `<ul class="geo-lista compacta">${r.itens.slice(0, 6).map(m => `<li><div class="geo-item"><b><a href="#" data-geo-mat-abrir="${esc(m.id)}">${m.matricula ? `Matrícula ${esc(m.matricula)}` : esc(m.arquivos?.[0]?.nome || 'Leitura')}</a></b>
+          <span>${m.status === 'pronto' ? `<span class="badge ${SIT_MAT[m.situacao]?.[1] || ''}">${SIT_MAT[m.situacao]?.[0] || ''}</span> ` : m.status === 'erro' ? 'erro na leitura · ' : 'lendo… · '}${esc(m.cartorio || m.municipio || '')} · ${new Date(m.createdAt).toLocaleDateString('pt-BR')}</span></div></li>`).join('')}</ul>`
+        : `<p class="meta">${r.status?.disponivel ? 'Envie a certidão da matrícula: a IA mostra o dono, os ônus com valores e os enroscos.' : esc(r.status?.motivo || 'Leitura indisponível.')}</p>`}`
+  } catch { /* sem leituras */ }
 }
 async function enviarDocumento(producerId) {
   const arq = document.getElementById('geo-doc-arquivo')?.files?.[0]

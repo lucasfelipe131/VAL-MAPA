@@ -107,6 +107,7 @@ export function memorial(im, per, { saida = 'norte', inicio = null, confrontante
   })
   if (im.usoSolo?.classes) {
     L.push('USO DO SOLO DENTRO DO PERÍMETRO')
+    if (im.usoSolo.grupos?.length) L.push(`Resumo: ${im.usoSolo.grupos.map(g => `${g.rotulo} ${num(g.areaHa)} ha (${num(g.pct, 1)}%)`).join('; ')}.`, 'Por classe:')
     for (const c of im.usoSolo.classes) L.push(`- ${c.rotulo}: ${num(c.areaHa)} ha (${num(c.pct, 1)}%)`)
     L.push(`Fonte: ${im.usoSolo.fonte}.`, '')
   }
@@ -187,14 +188,18 @@ const corKml = (hex, alfa) => `${alfa}${hex.slice(5, 7)}${hex.slice(3, 5)}${hex.
 const coordsKml = anel => anel.map(([lng, lat]) => `${lng},${lat},0`).join(' ')
 const poligonoKml = p => `<Polygon><outerBoundaryIs><LinearRing><coordinates>${coordsKml(p[0])}</coordinates></LinearRing></outerBoundaryIs>${p.slice(1).map(h => `<innerBoundaryIs><LinearRing><coordinates>${coordsKml(h)}</coordinates></LinearRing></innerBoundaryIs>`).join('')}</Polygon>`
 export function kml(im, per, geom, { uso = null, memorialTxt = '', inicio = null } = {}) {
-  const resumo = `<b>${xml(im.fonte)} · ${xml(im.municipio)}/RS</b><br>Área: ${num(per.areaHa, 2)} ha · Perímetro: ${num(per.perimetroM)} m · ${per.vertices} vértices${im.matricula ? `<br>Matrícula: ${xml(im.matricula)}` : ''}${im.car ? `<br>CAR: ${xml(im.car)}` : ''}${uso ? `<br><br><b>Uso do solo</b><br>${uso.classes.map(c => `${xml(c.rotulo)}: ${num(c.areaHa)} ha (${num(c.pct, 1)}%)`).join('<br>')}<br><i>${xml(uso.fonte)}</i>` : ''}`
+  const resumo = `<b>${xml(im.fonte)} · ${xml(im.municipio)}/RS</b><br>Área: ${num(per.areaHa, 2)} ha · Perímetro: ${num(per.perimetroM)} m · ${per.vertices} vértices${im.matricula ? `<br>Matrícula: ${xml(im.matricula)}` : ''}${im.car ? `<br>CAR: ${xml(im.car)}` : ''}${uso ? `<br><br><b>Uso do solo</b><br>${uso.grupos?.length ? `${uso.grupos.map(g => `<b>${xml(g.rotulo)}: ${num(g.areaHa)} ha (${num(g.pct, 1)}%)</b>`).join('<br>')}<br><br>` : ''}${uso.classes.map(c => `${xml(c.rotulo)}: ${num(c.areaHa)} ha (${num(c.pct, 1)}%)`).join('<br>')}<br><i>${xml(uso.fonte)}</i>` : ''}`
   const estilos = [
     `<Style id="perimetro"><LineStyle><color>ff00ffff</color><width>3</width></LineStyle><PolyStyle><fill>0</fill></PolyStyle></Style>`,
-    ...CLASSES.map(c => `<Style id="${c.id}"><LineStyle><color>${corKml(c.cor, 'cc')}</color><width>0.5</width></LineStyle><PolyStyle><color>${corKml(c.cor, '80')}</color></PolyStyle></Style>`),
+    ...[...CLASSES, ...(uso?.classes || [])].filter((c, i, l) => l.findIndex(x => x.id === c.id) === i).map(c => `<Style id="${c.id}"><LineStyle><color>${corKml(c.cor, 'cc')}</color><width>0.5</width></LineStyle><PolyStyle><color>${corKml(c.cor, '80')}</color></PolyStyle></Style>`),
     `<Style id="vertice"><IconStyle><scale>0.5</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle><LabelStyle><scale>0.6</scale></LabelStyle></Style>`,
     `<Style id="saida"><IconStyle><scale>1.1</scale><color>ff0000ff</color><Icon><href>http://maps.google.com/mapfiles/kml/paddle/red-stars.png</href></Icon></IconStyle></Style>`
   ]
-  const usoKml = uso ? `<Folder><name>Uso do solo (INPE, PRODES)</name>${uso.classes.map(c => `<Placemark><name>${xml(c.rotulo)} · ${num(c.areaHa)} ha</name><styleUrl>#${c.id}</styleUrl><MultiGeometry>${c.geom.coordinates.map(poligonoKml).join('')}</MultiGeometry></Placemark>`).join('')}</Folder>` : ''
+  const marcaUso = c => `<Placemark><name>${xml(c.rotulo)} · ${num(c.areaHa)} ha</name><styleUrl>#${c.id}</styleUrl><MultiGeometry>${c.geom.coordinates.map(poligonoKml).join('')}</MultiGeometry></Placemark>`
+  // com grupos (MapBiomas): uma pasta por grupo (Mata nativa, Lavoura, Pastagem…) com as classes dentro
+  const usoKml = !uso ? '' : `<Folder><name>Uso do solo (${xml(uso.titulo || 'INPE, PRODES')})</name><open>1</open>${uso.grupos?.length
+    ? uso.grupos.map(g => { const cs = uso.classes.filter(c => c.grupo === g.id); return cs.length === 1 && cs[0].rotulo.startsWith(g.rotulo) ? marcaUso(cs[0]) : `<Folder><name>${xml(g.rotulo)} · ${num(g.areaHa)} ha (${num(g.pct, 1)}%)</name>${cs.map(marcaUso).join('')}</Folder>` }).join('')
+    : uso.classes.map(marcaUso).join('')}</Folder>`
   const v0 = per.glebas[0]?.vertices[0]
   const vertices = `<Folder><name>Vértices (${per.vertices})</name><visibility>0</visibility>${per.glebas.flatMap(g => g.vertices).map(v => `<Placemark><name>${v.nome}</name><visibility>0</visibility><styleUrl>#vertice</styleUrl><description>N ${num(v.u[1])} m · E ${num(v.u[0])} m (UTM ${per.fuso}S)</description><Point><coordinates>${v.lng},${v.lat},0</coordinates></Point></Placemark>`).join('')}</Folder>`
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -296,7 +301,7 @@ export function shapefileZip(im, per, geom, { uso = null } = {}) {
   add(`${base}_perimetro`, 5, [{ geom, atrib: { nome: im.titulo, fonte: im.fonte, municipio: im.municipio, matricula: im.matricula || '', car: im.car || '', area_ha: per.areaHa, perim_m: per.perimetroM } }],
     [{ nome: 'nome', tipo: 'C', tam: 100 }, { nome: 'fonte', tipo: 'C', tam: 8 }, { nome: 'municipio', tipo: 'C', tam: 40 }, { nome: 'matricula', tipo: 'C', tam: 60 }, { nome: 'car', tipo: 'C', tam: 60 }, { nome: 'area_ha', tipo: 'N', tam: 14, dec: 4 }, { nome: 'perim_m', tipo: 'N', tam: 14, dec: 2 }])
   if (uso?.classes?.length) add(`${base}_uso_do_solo`, 5, uso.classes.map(c => ({ geom: c.geom, atrib: { classe: c.id, descricao: c.rotulo, area_ha: c.areaHa, pct: c.pct } })),
-    [{ nome: 'classe', tipo: 'C', tam: 10 }, { nome: 'descricao', tipo: 'C', tam: 80 }, { nome: 'area_ha', tipo: 'N', tam: 14, dec: 2 }, { nome: 'pct', tipo: 'N', tam: 6, dec: 1 }])
+    [{ nome: 'classe', tipo: 'C', tam: 14 }, { nome: 'descricao', tipo: 'C', tam: 80 }, { nome: 'area_ha', tipo: 'N', tam: 14, dec: 2 }, { nome: 'pct', tipo: 'N', tam: 6, dec: 1 }])
   add(`${base}_vertices`, 1, per.glebas.flatMap(g => g.vertices.map((v, i) => ({ geom: [v.lng, v.lat], atrib: { vertice: v.nome, n_utm: v.u[1], e_utm: v.u[0], azimute: azimuteTexto(g.lados[i].az), dist_m: g.lados[i].dist } }))),
     [{ nome: 'vertice', tipo: 'C', tam: 8 }, { nome: 'n_utm', tipo: 'N', tam: 14, dec: 3 }, { nome: 'e_utm', tipo: 'N', tam: 14, dec: 3 }, { nome: 'azimute', tipo: 'C', tam: 14 }, { nome: 'dist_m', tipo: 'N', tam: 12, dec: 2 }])
   return zip(arqs)
