@@ -95,6 +95,28 @@ test('matrícula: pedido à API com PDF e fotos, saída estruturada e recusa', a
   assert.equal(createLeitorMatricula({ apiKey: '' }).status().disponivel, false)
 })
 
+test('matrícula: esquema enxuto, API que recusa o esquema e tipos conferidos no servidor', async () => {
+  // sem listas fixas (enum) nem números que aceitam nulo: é o que deixava a gramática grande demais na API
+  const tem = (s, f) => Boolean(f(s) || (s.properties && Object.values(s.properties).some(p => tem(p, f))) || (s.items && tem(s.items, f)))
+  assert.equal(tem(ESQUEMA_MATRICULA, s => Boolean(s.enum)), false, 'sem enum')
+  assert.equal(tem(ESQUEMA_MATRICULA, s => Boolean(s.anyOf)), false, 'sem anyOf')
+  // 1ª chamada recusada como em produção; a 2ª, sem o esquema, devolve o JSON no meio de texto
+  const pedidos = []
+  const erro = Object.assign(new Error('400 {"type":"error","error":{"type":"invalid_request_error","message":"The compiled grammar is too large, which would cause performance issues."}}'), { status: 400 })
+  const cliente = { beta: { messages: { stream: p => { pedidos.push(p); return { finalMessage: async () => { if (pedidos.length === 1) throw erro; return { stop_reason: 'end_turn', model: 'claude-opus-5-5', content: [{ type: 'text', text: `Segue:\n${JSON.stringify({ ...EXTRAIDO, onus: [{ ...EXTRAIDO.onus[2], tipo: 'Penhora', valor: 0 }, { ato: 'R-9', tipo: 'xpto' }] })}\nFim.` }] } } } } } } }
+  const r = await createLeitorMatricula({ cliente }).ler([{ ext: 'pdf', dados: Buffer.from('%PDF') }])
+  assert.equal(pedidos.length, 2); assert.equal(r.comEsquema, false)
+  assert.ok(pedidos[0].output_config.format); assert.equal(pedidos[1].output_config.format, undefined)
+  assert.match(pedidos[1].messages[0].content.at(-1).text, /Responda só com um objeto JSON/)
+  assert.deepEqual(r.extraido.onus.map(o => [o.tipo, o.valor, o.credor]), [['penhora', null, 'Cooperativa Gama'], ['outro', null, '']])
+  assert.equal(r.extraido.imovel.matricula, '16.213'); assert.equal(r.extraido.proprietarios[1].tipo, 'espolio')
+  // outro erro 400 (arquivo ruim) não tenta de novo
+  let n = 0
+  const ruim = { beta: { messages: { stream: () => ({ finalMessage: async () => { n++; throw Object.assign(new Error('400 Could not process PDF'), { status: 400 }) } }) } } }
+  await assert.rejects(createLeitorMatricula({ cliente: ruim }).ler([{ ext: 'pdf', dados: Buffer.from('x') }]), /Could not process PDF/)
+  assert.equal(n, 1)
+})
+
 test('matrícula: rota envia, lê em segundo plano, cruza com a base e guarda o laudo', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'geo-mat-'))
   const q = (x, y, d) => JSON.stringify({ type: 'Polygon', coordinates: [[[x, y], [x, y + d], [x + d, y + d], [x + d, y], [x, y]]] })
