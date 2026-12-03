@@ -251,4 +251,10 @@ Aceita `.xlsx` ou CSV (separador `;` ou `,`). O cabeçalho é detectado automati
 - `server/xlsx.js` e `server/import.js`: leitor de .xlsx sem dependências e mapeamento de colunas.
 - `data/import/`: lotes importados automaticamente na inicialização.
 - `public/`: interface (Leaflet + Chart.js, sem build).
+- `public/fluido.css` e `public/geo-fluido.js`: camada de layout fluido, carregada por último. Ela cuida de:
+  - compatibilidade entre Chrome, Edge, Firefox e Safari: altura real da tela no celular, barras de rolagem e campos que não dão zoom no iPhone;
+  - larguras que acompanham a tela: painel, ficha do município, busca e o detalhe do produtor;
+  - toque e teclado;
+  - no celular (e em tela baixa, com o celular deitado): o cartão do imóvel abre numa gaveta que desce arrastando e as tabelas viram cartões;
+  - em tablets, a ficha do município recolhe o painel e o devolve ao fechar.
 - `test/`: testes do motor (`node --test`).
