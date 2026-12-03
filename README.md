@@ -127,6 +127,46 @@ node --max-old-space-size=4096 scripts/geo-mapbiomas.mjs <arquivo.tif> --ano 202
 
 O script (uns 4 minutos) gera `data/geo/mapbiomas-imoveis.tsv.gz` (hectares por classe de cada imóvel do CAR e do SIGEF e de cada município) e `data/geo/mapbiomas-rs.json` + `mapbiomas-rs-N.bin` (o raster reclassificado em blocos de 512 × 512 compactados, ~31 MB, para o recorte na exportação). Usa a biblioteca `geotiff` (só para desenvolvimento).
 
+### Histórico do MapBiomas: antes e depois de 2008 (e de 2020)
+
+`scripts/geo-mapbiomas-historico.mjs` compara, pixel a pixel, o mapa de cobertura de 2008 (e o de 2020, quando houver) com o mapa atual, na mesma grade de 30 m. Para cada imóvel e município calcula:
+
+| Medida | O que é |
+|---|---|
+| Uso agropecuário em 2008 | lavoura, pastagem plantada, silvicultura ou mosaico em 2008: a área rural consolidada vista na imagem (Lei 12.651/2012, marco de 22/07/2008) |
+| Nativa aberta para lavoura ou silvicultura | mata ou campo nativo em 2008 que hoje é lavoura ou silvicultura |
+| Mata nativa convertida | mata em 2008 que hoje tem qualquer uso agropecuário |
+| Nativa que hoje aparece como pastagem ou mosaico | só informativo: no Pampa costuma ser o mesmo campo pastejado, classificado de outro jeito |
+| Depois de 2020 (com o mapa de 2020) | as mesmas conversões depois da data de corte do regulamento europeu contra o desmatamento (EUDR, 31/12/2020) |
+
+Os mapas anuais trocam de classe na borda entre usos. Por isso um **filtro de vizinhança** descarta o pixel convertido que não tenha ao menos 4 dos 8 vizinhos também convertidos. Isso tira faixas de 1 pixel e pixels soltos (4,9 milhões no RS) e mantém as aberturas de verdade.
+
+**Alerta:**
+- dispara com mata convertida ≥ 2 ha e ≥ 2% do imóvel, ou com abertura para lavoura ou silvicultura ≥ 5 ha e ≥ 5% (cerca de 6% dos imóveis em cada caso);
+- é indício de satélite, não prova: o texto sempre pede para conferir a autorização de supressão e o CAR.
+
+No RS, com 2008 × 2025:
+- São Luiz Gonzaga tinha 55% do território em uso agropecuário em 2008;
+- teve 8,9 mil ha de nativa aberta para lavoura ou silvicultura e 644 ha de mata convertida.
+
+Onde aparece:
+- **Cartão do imóvel:** linha "2008", por exemplo "80% já era uso agropecuário · nativa aberta depois: 0,5 ha p/ lavoura ou silvicultura". Fica em âmbar quando passa do limite.
+- **Ficha do município** (aba Hectares): bloco "Antes e depois de 2008", para comparar com a área consolidada declarada no CAR.
+- **Leitura de matrícula:** o cruzamento com a base vira enrosco de atenção quando o imóvel ligado à matrícula passa do limite. Isso vale para depois de 2008 (não é área consolidada) e, com o mapa de 2020, para depois de 2020 (EUDR). A lista de imóveis do laudo mostra o histórico.
+- **Pesquisa com IA:**
+  - filtros `consolidado_2008_min_pct`, `abertura_pos2008_max_ha`, `abertura_pos2008_min_ha` e `com_alerta_historico`, e a ordem `abertura`;
+  - cada imóvel volta com `historicoMapBiomas`;
+  - o ranking ganhou `uso_agropecuario_2008_pct`, `abertura_nativa_pos2008_ha`, `mata_convertida_pos2008_ha`, `nativa_para_pastagem_pos2008_ha`, `abertura_nativa_pos2020_ha` e `mata_convertida_pos2020_ha`.
+- Sem o mapa de 2020, a conversão recente continua vindo da supressão do PRODES (INPE), no risco socioambiental.
+
+Para gerar, baixe os mapas de **um ano só** do RS na plataforma: Downloads → Gerar mapa personalizado → Estado Rio Grande do Sul → Cobertura 30 m → ano 2008 (e outro com 2020). Os mapas precisam estar na mesma grade do mapa atual; o script confere isso. Depois rode:
+
+```bash
+node --max-old-space-size=4096 scripts/geo-mapbiomas-historico.mjs --2008 <mapa-2008.tif> --2020 <mapa-2020.tif>
+```
+
+O `--2020` é opcional. Leva cerca de 1 minuto e gera `data/geo/mapbiomas-historico.tsv.gz` (21 MB).
+
 ### Relevo e solos por imóvel
 
 **Relevo** (`scripts/geo-relevo.mjs`, fonte Copernicus DEM GLO-30, ESA, dados abertos na AWS):

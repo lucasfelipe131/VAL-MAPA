@@ -187,12 +187,6 @@
 .im-exp-resumo .gf-cob-barra{margin-top:6px}
 /* relevo e solo no cartão do imóvel */
 .gf-terreno{margin-top:8px}
-.gf-terreno li{display:grid;grid-template-columns:52px 1fr;column-gap:8px;align-items:baseline}
-.gf-terreno li > span{font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--val-muted)}
-.gf-terreno li em{font-style:normal;color:var(--val-muted)}
-.gf-terreno li small{grid-column:2;display:block;font-size:11.5px;color:var(--val-muted)}
-/* relevo e solo no cartão do imóvel */
-.gf-terreno{margin-top:8px}
 .gf-terreno li{display:grid;grid-template-columns:48px 1fr;column-gap:8px;align-items:baseline}
 .gf-terreno li > span{font-size:10.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--val-muted)}
 .gf-terreno li em{font-style:normal;color:var(--val-muted)}
@@ -200,4 +194,7 @@
 .gf-terreno li div small{display:block}
 .gf-terreno li::before{content:none;display:none}
 .gf-terreno{padding-left:0;list-style:none}
+/* histórico do MapBiomas com abertura acima do limite */
+.gf-terreno li.gf-hist-alerta b,.gf-terreno li.gf-hist-alerta small{color:#8a5a00}
+.gf-terreno li.gf-hist-alerta > span{color:#b26b00}
 .gf-terreno li{padding-left:0}
