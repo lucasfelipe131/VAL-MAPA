@@ -17,6 +17,8 @@ const LUGAR = new Set(['sao', 'santo', 'santa', 'santos', 'nossa', 'senhora', 'b
 // fim do nome da pessoa dentro do nome da área
 const PARA = new Set(['fazenda', 'faz', 'fda', 'sitio', 'estancia', 'granja', 'chacara', 'lote', 'gleba', 'parte', 'area', 'parcela', 'matricula', 'mat', 'imovel', 'remanescente', 'quinhao', 'condominio', 'lt', 'gl', 'n', 'no', 'nr', 'km', 'reserva', 'app', 'rl', 'campo', 'lavoura', 'potreiro', 'invernada'])
 const PARTICULAS = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'di', 'del', 'van', 'von'])
+// finalidades de outorga de água ligadas à produção rural
+const AGRO_AGUA = /irriga|cria[cç][aã]o|animal|aquicult|piscicult|reservat|barrament|dessedent|agropec|rural/i
 const EMPRESA = /\b(ltda|s\/?a|eireli|agropecuaria|agropastoril|agricola|agroindustrial|cooperativa|comercio|industria|empreendimentos|participacoes|holding|agro)\b/
 const slug = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
 const titulo = w => (PARTICULAS.has(slug(w)) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
@@ -67,11 +69,11 @@ const NIV = { ok: 0, atencao: 1, critico: 2 }
 
 // imoveis: registros do motor; armazensPF: [lat, lng, t, esp, cod]; localizar(lng, lat) → registros que contêm o ponto;
 // empresas: itens crus do arquivo do CNPJ
-export function montarProspectos({ imoveis, armazensPF = [], localizar = () => [], empresas = [], tokens, primeiros }) {
+export function montarProspectos({ imoveis, armazensPF = [], outorgasPts = [], localizar = () => [], empresas = [], tokens, primeiros }) {
   const lista = [], porChave = new Map(), porPonta = new Map()
   const novo = (mun, nome, tipo, toks) => {
     const k = `${mun}|${chave(toks)}`
-    const p = { id: idDe(k), nome, tipo, mun, ponto: null, areas: [], areaHa: 0, lavouraHa: 0, potT: 0, armazemT: 0, armazens: [], empresas: [], fontes: { sigef: 0, conab: 0, cnpj: 0 }, risco: 'ok', maior: 0 }
+    const p = { id: idDe(k), nome, tipo, mun, ponto: null, areas: [], areaHa: 0, lavouraHa: 0, potT: 0, armazemT: 0, armazens: [], empresas: [], outorgas: [], fontes: { sigef: 0, conab: 0, cnpj: 0, outorga: 0 }, risco: 'ok', maior: 0 }
     lista.push(p); porChave.set(k, p)
     const pk = ponta(toks); if (pk) { const kk = `${mun}|${pk}`; porPonta.set(kk, porPonta.has(kk) ? null : p) }   // null = ambíguo
     return p
@@ -101,6 +103,22 @@ export function montarProspectos({ imoveis, armazensPF = [], localizar = () => [
     }
     if (!p) continue
     p.fontes.conab++; p.armazemT += t || 0; p.armazens.push([lat, lng, t, esp])
+  }
+  // 2b) outorgas de água do agro (ANA): o responsável tem nome e o ponto da captação. Soma para quem tem o mesmo nome no
+  //     município; senão vira produtor novo, com pin na captação e, como área, o CAR onde ela fica (se ninguém o tem).
+  for (const [lat, lng, , finalidade, , vazao, , valida, , empreendimento, responsavel, , , mun] of outorgasPts) {
+    if (!mun || !AGRO_AGUA.test(finalidade || '')) continue
+    const nome = responsavel || empreendimento, toks = tokens(nome); if (toks.length < 2) continue
+    let p = achar(mun, toks)
+    if (!p) {
+      p = novo(mun, nome.split(' ').map(titulo).join(' '), EMPRESA.test(slug(nome)) ? 'empresa' : 'pessoa', toks)
+      p.ponto = [lng, lat]
+      // o CAR da captação só vira área dele se ninguém tem esse CAR nem parcela com nome dentro dele
+      const car = localizar(lng, lat).find(r => r.f === 'CAR' && !r.dup && !porArea.has(r.id) && !(r.parcelas || []).some(id => porArea.has(id)))
+      if (car) { p.areas.push(car.id); p.areaHa += car.a || 0; p.lavouraHa += car.lav || 0; p.potT += car.pot?.bom || 0; porArea.set(car.id, p); if (NIV[car.risco?.nivel] > NIV[p.risco]) p.risco = car.risco.nivel }
+    }
+    p.fontes.outorga++; if (p.outorgas.length < 10) p.outorgas.push([lat, lng, finalidade, vazao, valida])
+    if (!p.ponto) p.ponto = [lng, lat]
   }
   // 3) empresas do agro que produzem (CNPJ): pela razão social; senão pelo sócio pessoa; senão entra sozinha
   const vistas = new Set()

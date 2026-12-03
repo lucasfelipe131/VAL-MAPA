@@ -266,17 +266,25 @@ async function carregarMais(p, el) {
     const alvo = el.querySelector('[data-gf-mais]'); if (alvo) alvo.innerHTML = htmlMais(d)
   } catch { const alvo = el.querySelector('[data-gf-mais]'); if (alvo) alvo.innerHTML = '' }
 }
-const ROT_FONTE = { VAL: 'cliente VAL', SIGEF: 'SIGEF', IBAMA: 'embargo IBAMA' }
+const ROT_FONTE = { VAL: 'cliente VAL', SIGEF: 'SIGEF', IBAMA: 'embargo IBAMA', ANA: 'outorga de água' }
+const dataBr = s => (s ? String(s).slice(0, 10).split('-').reverse().join('/') : '')
 function htmlMais(d) {
-  const real = v => (v >= 1e6 ? `R$ ${fmt(v / 1e6, 1)} mi` : `R$ ${fmt(v / 1e3, 0)} mil`)
+  const real = v => (v >= 1e6 ? `R$ ${fmt(v / 1e6, 1)} mi` : v >= 1e3 ? `R$ ${fmt(v / 1e3, 0)} mil` : `R$ ${fmt(v)}`)
   const nomes = d.nomes.filter(n => n.fonte !== 'VAL')
   const linhas = [
-    ...nomes.slice(0, 4).map(n => `<li><b>${esc(n.nome)}</b><span class="gf-tag ${n.fonte.toLowerCase()}">${esc(ROT_FONTE[n.fonte] || n.fonte)}</span><small>${esc(n.detalhe)}</small></li>`),
-    ...d.empresas.slice(0, 2).map(e => `<li><a href="#" data-gf-emp="${esc(e.id)}"><b>${esc(e.razaoSocial)}</b></a><span class="gf-tag cnpj">CNPJ</span><small>${esc(e.cnpj)} · ${esc(e.atividade.replace(/^d+s*/, ''))} · casou com ${esc(e.casou)}</small></li>`)
+    ...nomes.slice(0, 5).map(n => `<li><b>${esc(n.nome)}</b><span class="gf-tag ${n.fonte.toLowerCase()}">${esc(ROT_FONTE[n.fonte] || n.fonte)}</span><small>${esc(n.detalhe)}</small></li>`),
+    ...d.empresas.slice(0, 2).map(e => `<li><a href="#" data-gf-emp="${esc(e.id)}"><b>${esc(e.razaoSocial)}</b></a><span class="gf-tag cnpj">CNPJ</span><small>${esc(e.cnpj)} · ${esc(e.atividade.replace(/^\d+\s*/, ''))} · casou com ${esc(e.casou)}</small></li>`)
   ]
-  const pb = d.produtorDaBase
+  const pb = d.produtorDaBase, cr = d.credito
+  // crédito rural do CAR (Banco Central): o que está em aberto, os bancos e as operações
+  const credito = cr?.operacoes ? `<div class="gf-cred"><span class="gf-mais-tit">Crédito rural no CAR · Banco Central</span>
+      <p>${cr.ativas ? `<b>${fmt(cr.ativas)} em aberto</b>, ${real(cr.valorAtivo)} até ${dataBr(cr.vencimentoFinal)}` : 'Nenhuma operação em aberto'}<small>${fmt(cr.operacoes)} ${cr.operacoes === 1 ? 'operação' : 'operações'} desde ${esc(String(cr.desde).slice(0, 4))} · ${esc(cr.bancos.slice(0, 3).join(', '))}</small></p>
+      <details><summary>Ver as operações</summary><ul>${cr.lista.map(o => `<li class="${o.ativa ? 'ativa' : ''}"><b>${esc(o.produto || o.finalidade)}</b> ${real(o.valor)}${o.areaHa ? ` · ${fmt(o.areaHa, 1)} ha` : ''}<small>${esc(o.finalidade)} · ${esc(o.banco)} · ${dataBr(o.emissao)} a ${dataBr(o.vencimento)}${o.ativa ? ' · em aberto' : ''}${o.programa ? ` · ${esc(o.programa.split(' - ')[0])}` : ''}</small></li>`).join('')}</ul></details></div>`
+    : cr ? `<p class="gf-mais-vazio">Sem crédito rural registrado neste CAR em ${esc(cr.anos.join(', '))}.</p>` : ''
+  const outorgas = d.outorgas?.length ? `<div class="gf-out"><span class="gf-mais-tit">Outorgas de água · ANA</span><ul>${d.outorgas.slice(0, 4).map(o => `<li><b>${esc(o.finalidade || o.interferencia || 'Uso de água')}</b>${o.volumeAnualM3 ? ` · ${fmt(o.volumeAnualM3 / 1000, 0)} mil m³/ano` : ''}<small>${o.valida ? `válida${o.validaAte ? ` até ${dataBr(o.validaAte)}` : ''}` : 'vencida'}${o.corpoHidrico ? ` · ${esc(o.corpoHidrico)}` : ''}${o.orgao ? ` · ${esc(o.orgao)}` : ''}</small></li>`).join('')}</ul></div>` : ''
   return `
     ${linhas.length ? `<div class="gf-nomes"><span class="gf-mais-tit">Nomes ligados à área</span><ul>${linhas.join('')}</ul></div>` : '<p class="gf-mais-vazio">Nenhum nome ligado a esta área nos cadastros públicos (o CAR não publica o dono).</p>'}
+    ${credito}${outorgas}
     ${pb ? `<button type="button" class="gf-pb" data-gf-pb="${esc(pb.id)}"><span>Produtor da base</span><b>${esc(pb.nome)}</b><small>${fmt(pb.areas)} área${pb.areas === 1 ? '' : 's'} · ${fmt(pb.areaHa)} ha${pb.potencialT ? ` · ~${potTxt(pb.potencialT)}` : ''}${pb.cliente ? ' · já é cliente' : ''}</small></button>` : ''}
     <ul class="gf-linhas">
       ${d.valorTerra?.reais ? `<li>Terra (estimativa pelo VTN ${d.valorTerra.ano}): <b>${real(d.valorTerra.reais)}</b></li>` : ''}

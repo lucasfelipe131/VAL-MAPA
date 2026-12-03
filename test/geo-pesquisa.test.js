@@ -196,3 +196,43 @@ test('IA: valida entradas, marca referências e roda o ciclo de ferramentas (cli
   assert.equal(semChave.status().disponivel, false)
   await assert.rejects(semChave.perguntar({ pergunta: 'oi' }), /ANTHROPIC_API_KEY/)
 })
+
+test('crédito rural por CAR (BCB), glebas e outorgas de água (ANA) no imóvel, nos filtros e nos produtores', async () => {
+  const { dir, store } = montar()
+  await store.migrate()
+  const futuro = `${new Date().getFullYear() + 1}-06-30`
+  // operações do SICOR ligadas ao CAR RS-A (código com pontuação diferente da base, como vem do BCB)
+  fs.writeFileSync(path.join(dir, 'credito-imoveis.json.gz'), zlib.gzipSync(JSON.stringify({
+    fonte: 'BCB teste', anos: [2025, 2026], bancos: { '00000000': ['BCO DO BRASIL S.A.', 'BANCO PÚBLICO'] }, empreendimentos: { E1: ['Custeio', 'Agrícola', 'LAVOURA', 'SOJA'] }, programas: { '0001': 'PRONAF' },
+    porCar: { RSA: [['2026-09-01', futuro, '00000000', 'E1', '0001', 350000, 120, '1|1'], ['2025-09-01', '2026-05-30', '00000000', 'E1', '0001', 300000, 110, '2|1']] }
+  })))
+  fs.writeFileSync(path.join(dir, 'credito-glebas.ndjson.gz'), zlib.gzipSync(`${JSON.stringify({ k: '1|1', b: [-54.96, -28.46, -54.95, -28.45] })}\t${quadrado(-54.96, -28.46, 0.01)}\n`))
+  // outorga de irrigação dentro do CAR A (responsável com nome) e uma de abastecimento público fora de tudo
+  fs.writeFileSync(path.join(dir, 'outorgas-rs.json'), JSON.stringify({ fonte: 'ANA teste', pontos: [
+    [-28.445, -54.945, 'estadual-superficial', 'Irrigação', 'Captação', 80, 50000, 1, futuro, 'Barragem Boa Vista', 'MARIA HELENA RIBAS', 'Arroio X', 'SEMA-RS', SLG],
+    [-28.30, -54.20, 'estadual-superficial', 'Abastecimento Público', 'Captação', 500, 0, 1, futuro, 'CORSAN', 'COMPANHIA RIOGRANDENSE DE SANEAMENTO', 'Rio Y', 'SEMA-RS', SLG]
+  ] }))
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  const d = await chamar(geo, 'GET', '/api/geo/imoveis/CAR%3AA/detalhe')
+  assert.equal(d.body.credito.operacoes, 2); assert.equal(d.body.credito.ativas, 1); assert.equal(d.body.credito.valorAtivo, 350000)
+  assert.equal(d.body.credito.lista[0].banco, 'BCO DO BRASIL S.A.'); assert.equal(d.body.credito.lista[0].produto, 'SOJA')
+  assert.equal(d.body.outorgas.length, 1); assert.equal(d.body.outorgas[0].finalidade, 'Irrigação')
+  assert.ok(d.body.nomes.some(n => n.fonte === 'ANA' && n.nome === 'MARIA HELENA RIBAS'))
+  // a parcela SIGEF de dentro do CAR mostra o crédito do CAR
+  assert.equal((await chamar(geo, 'GET', '/api/geo/imoveis/SIGEF%3A1/detalhe')).body.credito.ativas, 1)
+  // glebas e outorgas por janela do mapa
+  const gl = await chamar(geo, 'GET', '/api/geo/glebas?bbox=-55,-28.5,-54.9,-28.4')
+  const fc = JSON.parse(gl.raw); assert.equal(fc.features.length, 1); assert.equal(fc.features[0].properties.car, 'RSA'); assert.equal(fc.features[0].properties.ativa, true)
+  assert.equal((await chamar(geo, 'GET', '/api/geo/outorgas?bbox=-55,-28.5,-54,-28')).body.total, 2)
+  // filtros da IA: com crédito em aberto (e pelo banco) e com outorga
+  const c = geo.consultas
+  assert.deepEqual((await c.filtrarImoveis({ com_credito_ativo: true })).itens.map(i => i.id), ['CAR:A'])
+  assert.equal((await c.filtrarImoveis({ com_credito_ativo: true, banco: 'brasil' })).total, 1)
+  assert.equal((await c.filtrarImoveis({ com_credito_ativo: true, banco: 'sicredi' })).total, 0)
+  assert.deepEqual((await c.filtrarImoveis({ com_outorga: true })).itens.map(i => i.id), ['CAR:A'])
+  assert.equal((await c.filtrarImoveis({ municipios: [SLG] })).itens.find(i => i.id === 'CAR:A').creditoAtivo.valor, 350000)
+  // produtores da base: a outorga de irrigação vira produtora com pin; a de abastecimento público não entra
+  const pb = await chamar(geo, 'GET', `/api/geo/produtores-base?municipio=${SLG}&fonte=outorga`)
+  assert.deepEqual(pb.body.itens.map(x => x.nome), ['Maria Helena Ribas'])
+  assert.deepEqual(pb.body.itens[0].ponto, [-54.945, -28.445])
+})

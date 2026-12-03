@@ -225,6 +225,78 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   const armazensPF = lerJson('produtores-armazem.json')
   const armazensEmp = (() => { try { return armazensPontos ? JSON.parse(armazensPontos).pontos : [] } catch { return [] } })()
   const empresas = createEmpresas({ arquivo: dataDir ? path.join(dataDir, 'empresas-rs.json.gz') : null, tokens: tokensNome, comparar: compararNome, casar: casarPalavra, nomeMunicipio: c => base?.cab.municipios[c] || c })
+  // Outorgas de uso de água (ANA, scripts/geo-nomes.mjs --outorgas): ponto, finalidade, vazão, validade, empreendimento
+  // e responsável. Grade de ~5 km para achar as que caem dentro de cada imóvel.
+  const outorgasArq = lerJson('outorgas-rs.json'), outorgas = outorgasArq?.pontos || [], gradeOut = new Map()
+  outorgas.forEach((o, i) => { const k = `${Math.floor(o[1] / 0.05)}|${Math.floor(o[0] / 0.05)}`; if (!gradeOut.has(k)) gradeOut.set(k, []); gradeOut.get(k).push(i) })
+  const outorgaObj = o => ({ ponto: [o[1], o[0]], origem: o[2], finalidade: o[3], interferencia: o[4], vazaoMaxima: o[5], volumeAnualM3: o[6], valida: Boolean(o[7]), validaAte: o[8], empreendimento: o[9], responsavel: o[10], corpoHidrico: o[11], orgao: o[12], codigoIbge: o[13] })
+  function outorgasNaCaixa([w, s, e, n]) {
+    const out = []
+    for (let x = Math.floor(w / 0.05); x <= Math.floor(e / 0.05); x++) for (let y = Math.floor(s / 0.05); y <= Math.floor(n / 0.05); y++)
+      for (const i of gradeOut.get(`${x}|${y}`) || []) { const o = outorgas[i]; if (o[1] >= w && o[1] <= e && o[0] >= s && o[0] <= n) out.push(o) }
+    return out
+  }
+  function outorgasNoImovel(r) {
+    const cand = outorgasNaCaixa(r.b); if (!cand.length) return []
+    const g = JSON.parse(base.geom.get(r.id))
+    return cand.filter(o => contemPonto(g, [o[1], o[0]]))
+  }
+  // Crédito rural por imóvel (Banco Central, microdados do SICOR, scripts/geo-sicor.mjs): operações pelo código do CAR
+  // e os polígonos das glebas financiadas. Carregados na primeira consulta.
+  const normCar = s => String(s || '').toUpperCase().replace(/[^0-9A-Z]/g, '')
+  let credito = null, glebas = null
+  function creditoBase() {
+    if (credito !== null) return credito
+    try {
+      const d = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(dataDir, 'credito-imoveis.json.gz'))).toString('utf8'))
+      const porOp = new Map(); for (const [car, ops] of Object.entries(d.porCar)) for (const o of ops) porOp.set(o[7], { o, car })
+      credito = { ...d, porOp }
+    } catch { credito = false }
+    return credito
+  }
+  const hojeIso = () => new Date().toISOString().slice(0, 10)
+  function operacaoObj(o, c = creditoBase()) {
+    const emp = c.empreendimentos[o[3]] || [], banco = c.bancos[o[2]] || []
+    return { emissao: o[0], vencimento: o[1], banco: banco[0] || o[2], segmento: banco[1] || '', finalidade: emp[0] || '', atividade: emp[1] || '', modalidade: emp[2] || '', produto: emp[3] || '', programa: c.programas[o[4]] || '', valor: o[5], areaHa: o[6], ativa: o[1] >= hojeIso(), operacao: o[7] }
+  }
+  // resumo do crédito de um CAR: total, ativas (vencimento à frente), bancos, produtos e a lista
+  function creditoDoCar(car) {
+    const c = creditoBase(); if (!c || !car) return null
+    const ops = c.porCar[normCar(car)] || []
+    if (!ops.length) return { operacoes: 0, anos: c.anos, fonte: c.fonte }
+    const lista = ops.map(o => operacaoObj(o, c)), ativas = lista.filter(x => x.ativa)
+    const somar = l => l.reduce((s, x) => s + (x.valor || 0), 0)
+    return {
+      operacoes: lista.length, valorTotal: somar(lista), desde: lista[lista.length - 1].emissao, ultima: lista[0].emissao,
+      ativas: ativas.length, valorAtivo: somar(ativas), maiorAreaAtivaHa: Math.max(0, ...ativas.map(x => x.areaHa || 0)), vencimentoFinal: ativas.map(x => x.vencimento).sort().pop() || '',
+      bancos: [...new Set(lista.map(x => x.banco))].slice(0, 6), produtos: [...new Set(lista.map(x => x.produto).filter(Boolean))].slice(0, 8),
+      lista: lista.slice(0, 15), anos: c.anos, fonte: c.fonte
+    }
+  }
+  function glebasBase() {
+    if (glebas !== null) return glebas
+    try {
+      // um ou vários arquivos (credito-glebas*.ndjson.gz), cada um abaixo do limite de 100 MB do GitHub
+      const arqs = fs.readdirSync(dataDir).filter(n => /^credito-glebas.*\.ndjson\.gz$/.test(n)).sort()
+      if (!arqs.length) throw new Error('sem glebas')
+      const itens = [], grade = new Map()
+      for (const arq of arqs) {
+        const buf = zlib.gunzipSync(fs.readFileSync(path.join(dataDir, arq)))
+        let ini = 0
+        while (ini < buf.length) {
+          let fim = buf.indexOf(10, ini); if (fim < 0) fim = buf.length
+          const tab = buf.indexOf(9, ini)
+          if (tab > ini && tab < fim) {
+            const { k, b } = JSON.parse(buf.toString('utf8', ini, tab)), i = itens.push({ k, b, g: buf.subarray(tab + 1, fim) }) - 1
+            for (let x = Math.floor(b[0] / 0.05); x <= Math.floor(b[2] / 0.05); x++) for (let y = Math.floor(b[1] / 0.05); y <= Math.floor(b[3] / 0.05); y++) { const kk = `${x}|${y}`; if (!grade.has(kk)) grade.set(kk, []); grade.get(kk).push(i) }
+          }
+          ini = fim + 1
+        }
+      }
+      glebas = { itens, grade }
+    } catch { glebas = false }
+    return glebas
+  }
   // limite do município (malha do IBGE embarcada em data/malhas): área, centro e amostras de relevo
   async function geometriaMunicipio(cod) {
     if (!malhasDir || !fs.existsSync(path.join(malhasDir, 'RS.json'))) return null   // sem a malha embarcada (testes): a ficha sai sem a área do município
@@ -534,7 +606,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     if (emp) for (const lista of Object.values(emp.socios)) for (const s of lista) if (s[1] === 'F') soma(s[0])
     const primeiros = primeirosNomes([...cont].filter(([, n]) => n >= 3).map(([w]) => w))
     // o armazém de pessoa física da CONAB (sem nome) vai para o produtor da área onde fica
-    b.prospectos = montarProspectos({ imoveis: b.imoveis, armazensPF: armazensPF?.pontos || [], localizar: (lng, lat) => buscarPonto(lng, lat, 0.05).dentro.map(x => x.r), empresas: emp?.itens || [], tokens: tokensNome, primeiros })
+    b.prospectos = montarProspectos({ imoveis: b.imoveis, armazensPF: armazensPF?.pontos || [], outorgasPts: outorgas, localizar: (lng, lat) => buscarPonto(lng, lat, 0.05).dentro.map(x => x.r), empresas: emp?.itens || [], tokens: tokensNome, primeiros })
     b.prospectos.primeiros = primeiros
     console.log(`Produtores da base: ${b.prospectos.lista.length} (${b.prospectos.lista.filter(p => p.ponto).length} com pin) em ${Date.now() - t0} ms`)
     return b.prospectos
@@ -570,7 +642,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     return {
       municipios: String(sp.get('municipio') || '').split(',').map(s => s.trim()).filter(Boolean).map(m => codigoDe(b, m)),
       bbox: bb.length === 4 && bb.every(Number.isFinite) ? bb : null, tipo: ['pessoa', 'empresa'].includes(sp.get('tipo')) ? sp.get('tipo') : '',
-      areaMin: num('areaMin'), potMin: num('potMin'), fonte: ['sigef', 'conab', 'cnpj'].includes(sp.get('fonte')) ? sp.get('fonte') : '',
+      areaMin: num('areaMin'), potMin: num('potMin'), fonte: ['sigef', 'conab', 'cnpj', 'outorga'].includes(sp.get('fonte')) ? sp.get('fonte') : '',
       naoClientes: sp.get('naoClientes') === '1', soClientes: sp.get('soClientes') === '1', semCritico: sp.get('semCritico') === '1', comPonto: sp.get('comPonto') === '1',
       nome: String(sp.get('nome') || '').slice(0, 80), ordenar: String(sp.get('ordenar') || '')
     }
@@ -601,6 +673,11 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         if (resp) add({ nome: resp.nome, fonte: 'IBAMA', detalhe: `responsável pelo embargo ${em[1]}${resp.data ? ` de ${resp.data.split('-').reverse().join('/')}` : ''}${resp.imovel ? ` (imóvel “${resp.imovel}”)` : ''}`, pessoa: resp.pessoa === 'pessoa', cnpj: resp.cnpj ? formatarCnpj(resp.cnpj) : '' })
       }
     }
+    // outorgas de água dentro do imóvel (para parcela SIGEF, dentro do CAR que a contém): o responsável é mais um nome
+    const carRec = r.f === 'CAR' ? r : (r.lk ? b.porId.get(r.lk) : null) || r
+    const outs = outorgasNoImovel(carRec)
+    for (const o of outs) if (o[10]) add({ nome: o[10], fonte: 'ANA', detalhe: `responsável pela outorga de água (${(o[3] || 'uso').toLowerCase()}${o[9] && o[9] !== o[10] ? `, “${o[9]}”` : ''}${o[7] ? '' : ', vencida'})`, pessoa: !/\b(ltda|s\.?\/?a|eireli|cooperativa|associa|prefeitura|companhia|cia|industria|comercio)\b/i.test(o[10]) })
+    const cred = creditoDoCar(carRec.car || r.car)
     // empresas do município com o mesmo nome (razão social ou sócio)
     const comEmpresa = []
     for (const n of nomes.filter(n => n.fonte !== 'VAL').slice(0, 6)) for (const e of empresas.comNome(n.nome, r.mun, 3)) if (!comEmpresa.some(x => x.id === e.id)) comEmpresa.push({ ...e, porNome: n.nome })
@@ -613,7 +690,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     return {
       id: r.id, nomes, empresas: comEmpresa.slice(0, 6), produtorDaBase: lead ? resumoProspecto(lead, clienteDe(lead)) : null,
       valorTerra, armazemMaisPerto: arm(armEmp), cooperativaMaisPerto: arm(armCoop),
-      fontes: { embargos: responsaveis?.fonte || null, empresas: empresas.info()?.fonte || null, terra: pre.estrutura?.fontes?.vtn || null },
+      credito: cred, outorgas: outs.slice(0, 12).map(outorgaObj), carDoCredito: carRec.car || r.car || '',
+      fontes: { embargos: responsaveis?.fonte || null, empresas: empresas.info()?.fonte || null, terra: pre.estrutura?.fontes?.vtn || null, credito: cred?.fonte || null, outorgas: outorgasArq?.fonte || null },
       aviso: 'O CAR não publica o nome do dono. Os nomes aqui são pistas de cadastros públicos ligados à área: confirme com o produtor ou a matrícula.',
       lat, lng
     }
@@ -629,8 +707,22 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       id: r.id, fonte: r.f, nome: r.nome || '', municipio: r.municipio, areaHa: r1(r.a || 0), lavouraHa: r1(r.lav || 0), potencialAnoBomT: arred(r.pot?.bom || 0),
       ...(r.f === 'CAR' ? { situacaoCar: r.st || '', tipo: r.tp || '' } : { dentroDeCar: r.dup ? r.lk : '' }), ...(r.mat ? { matricula: r.mat } : {}),
       porte: pc ? `${pc.rotulo} (${pc.modulos} MF)` : '', risco: r.risco ? { nivel: r.risco.nivel, motivo: r.risco.motivos?.[0]?.texto || '' } : { nivel: 'ok' },
-      produtoresVal: (vinc.get(r.id) || []).map(id => nomesVal.get(id) || id)
+      produtoresVal: (vinc.get(r.id) || []).map(id => nomesVal.get(id) || id), ...creditoCurto(r)
     }
+  }
+  // crédito rural em aberto do CAR (vencimento à frente), para listas
+  function creditoCurto(r) {
+    const c = creditoBase(), car = r.f === 'CAR' ? r.car : (r.lk ? base.porId.get(r.lk)?.car : '')
+    const ops = c && car ? (c.porCar[normCar(car)] || []).filter(o => o[1] >= hojeIso()) : []
+    return ops.length ? { creditoAtivo: { operacoes: ops.length, valor: ops.reduce((s, o) => s + o[5], 0), bancos: [...new Set(ops.map(o => c.bancos[o[2]]?.[0] || o[2]))].slice(0, 3), venceAte: ops.map(o => o[1]).sort().pop() } } : {}
+  }
+  // imóveis com outorga de água dentro (uma passada pelas outorgas, guardada com a base)
+  function comOutorga() {
+    const b = carregar()
+    if (b.comOutorga) return b.comOutorga
+    const s = new Set()
+    for (const o of outorgas) for (const x of buscarPonto(o[1], o[0], 0.05).dentro) s.add(x.r.id)
+    return (b.comOutorga = s)
   }
   const lerMunicipios = (b, lista) => {
     const pedidos = (Array.isArray(lista) ? lista : lista ? [lista] : []).map(String).filter(Boolean)
@@ -645,8 +737,17 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const perto = f.perto_de && Number.isFinite(f.perto_de.lat) && Number.isFinite(f.perto_de.lng) ? { ...f.perto_de, raio: Math.min(50, f.perto_de.raio_km || 5) } : null
     const out = []
     const soma = { areaHa: 0, lavouraHa: 0, potencialAnoBomT: 0 }
+    const cred = typeof f.com_credito_ativo === 'boolean' || f.banco ? creditoBase() : null
+    const bancoQ = f.banco ? slugNome(f.banco) : '', outs = typeof f.com_outorga === 'boolean' ? comOutorga() : null
+    const credAtivo = r => {
+      if (!cred) return false
+      const ops = (cred.porCar[normCar(r.f === 'CAR' ? r.car : base.porId.get(r.lk)?.car)] || []).filter(o => o[1] >= hojeIso())
+      return ops.length > 0 && (!bancoQ || ops.some(o => slugNome(cred.bancos[o[2]]?.[0] || '').includes(bancoQ)))
+    }
     for (const r of b.imoveis) {
       if (cods.size && !cods.has(r.mun)) continue
+      if (outs && outs.has(r.id) !== f.com_outorga) continue
+      if (cred && (f.com_credito_ativo === false ? credAtivo(r) : !credAtivo(r))) continue
       if (f.fonte && f.fonte !== 'todos' && r.f !== f.fonte) continue
       if (r.dup && !f.incluir_parcelas_dentro_de_car) continue
       if (f.area_min_ha && !((r.a || 0) >= f.area_min_ha)) continue
@@ -751,7 +852,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const b = carregar(), r = b.porId.get(String(id)); if (!r) return { erro: 'Imóvel não encontrado.' }
     const ctx = await clientes(), d = await detalheImovel(r.id, ctx)
     return { ...compacto(r, ctx.vinc, ctx.nomes), modulosFiscais: r.mf || null, codigoCar: r.car || '', parcelaSigef: r.parcela || '', codigoIncra: r.incra || '', potencialT: { soja: arred(r.pot?.soja || 0), milho: arred(r.pot?.milho || 0), trigo: arred(r.pot?.trigo || 0) },
-      motivosSocioambientais: r.risco?.motivos || [], parcelasDentro: (r.parcelas || []).length, nomesLigados: d.nomes, empresasComOMesmoNome: d.empresas, produtorDaBase: d.produtorDaBase, valorTerraEstimado: d.valorTerra, armazemMaisPerto: d.armazemMaisPerto, cooperativaMaisPerto: d.cooperativaMaisPerto }
+      motivosSocioambientais: r.risco?.motivos || [], parcelasDentro: (r.parcelas || []).length, nomesLigados: d.nomes, empresasComOMesmoNome: d.empresas, produtorDaBase: d.produtorDaBase, valorTerraEstimado: d.valorTerra, armazemMaisPerto: d.armazemMaisPerto, cooperativaMaisPerto: d.cooperativaMaisPerto,
+      creditoRural: d.credito ? { ...d.credito, lista: d.credito.lista?.slice(0, 10) } : 'base de crédito não carregada', outorgasDeAgua: d.outorgas }
   }
   // referências citadas na resposta da IA → dados para os chips e pins da tela
   async function referencias({ i = [], m = [], e = [], p = [], v = [] }) {
@@ -778,6 +880,32 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       const b = carregar(), vinc = new Map()
       for (const l of await vinculos()) { const r = b.porId.get(l.imovelId); if (r) { if (!vinc.has(r.mun)) vinc.set(r.mun, new Set()); vinc.get(r.mun).add(r.id) } }
       return json(response, 200, { regiao: b.cab.regiao, itens: panorama().map(x => { const e = estruturaDe(x.codigoIbge); return { ...x, imoveisVinculados: vinc.get(x.codigoIbge)?.size || 0, armazemT: e?.armazens?.capacidadeT || 0, vtnLavouraBoa: e?.vtn?.lavouraBoa || null } }) })
+    }
+    // camadas por janela do mapa: glebas financiadas (crédito rural, BCB) e outorgas de água (ANA)
+    if ((rota === 'glebas' || rota === 'outorgas') && method === 'GET') {
+      const bb = String(url.searchParams.get('bbox') || '').split(',').map(Number)
+      if (bb.length !== 4 || bb.some(v => !Number.isFinite(v))) throw domainError('Informe bbox=oeste,sul,leste,norte.')
+      if (rota === 'outorgas') {
+        if (!outorgas.length) throw domainError('Outorgas não geradas (scripts/geo-nomes.mjs --outorgas).', 503)
+        if ((bb[2] - bb[0]) * (bb[3] - bb[1]) > 12) throw domainError('Aproxime o mapa para ver as outorgas.', 422)
+        const itens = outorgasNaCaixa(bb).slice(0, 5000).map(outorgaObj)
+        return json(response, 200, { total: itens.length, fonte: outorgasArq.fonte, itens })
+      }
+      const g = glebasBase(), c = creditoBase()
+      if (!g || !c) throw domainError('Glebas do crédito rural não geradas (scripts/geo-sicor.mjs).', 503)
+      if ((bb[2] - bb[0]) * (bb[3] - bb[1]) > 1.2) throw domainError('Aproxime o mapa para ver as glebas financiadas.', 422)
+      const vistos = new Set(), feats = []
+      for (let x = Math.floor(bb[0] / 0.05); x <= Math.floor(bb[2] / 0.05); x++) for (let y = Math.floor(bb[1] / 0.05); y <= Math.floor(bb[3] / 0.05); y++)
+        for (const i of g.grade.get(`${x}|${y}`) || []) {
+          if (vistos.has(i)) continue; vistos.add(i)
+          const it = g.itens[i]; if (it.b[2] < bb[0] || it.b[0] > bb[2] || it.b[3] < bb[1] || it.b[1] > bb[3]) continue
+          const op = c.porOp.get(it.k)
+          const p = op ? { ...operacaoObj(op.o, c), car: op.car } : { operacao: it.k }
+          feats.push(`{"type":"Feature","properties":${JSON.stringify(p)},"geometry":${it.g}}`)
+          if (feats.length >= 4000) break
+        }
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, max-age=600' })
+      return response.end(`{"type":"FeatureCollection","fonte":${JSON.stringify(c.fonte)},"features":[${feats.join(',')}]}`)
     }
     if (rota === 'armazens' && method === 'GET') {
       if (!armazensPontos) throw domainError('Camada de armazéns não gerada (scripts/geo-estrutura.mjs).', 503)
@@ -844,7 +972,11 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     if (rota === 'produtores-base' && method === 'GET' && id) {
       const b = carregar(), p = prospectos().porId.get(id); if (!p) throw domainError('Produtor da base não encontrado.', 404)
       const ctx = await clientes()
-      return json(response, 200, { ...resumoProspecto(p, ctx.clienteDe(p)), imoveis: p.areas.slice(0, 80).map(a => resumo(b.porId.get(a), ctx.vinc)), armazens: p.armazens, empresasDetalhe: p.empresas.map(e => empresas.porCnpj(e.cnpj)).filter(Boolean) })
+      // crédito rural dos CARs das áreas dele (a parcela SIGEF vale pelo CAR que a contém)
+      const cars = [...new Set(p.areas.map(a => { const r = b.porId.get(a); return r?.f === 'CAR' ? r.car : (r?.lk ? b.porId.get(r.lk)?.car : '') }).filter(Boolean))]
+      const creditos = cars.map(creditoDoCar).filter(c => c?.operacoes)
+      const credito = creditos.length ? { operacoes: creditos.reduce((t, c) => t + c.operacoes, 0), ativas: creditos.reduce((t, c) => t + c.ativas, 0), valorAtivo: creditos.reduce((t, c) => t + c.valorAtivo, 0), bancos: [...new Set(creditos.flatMap(c => c.bancos))].slice(0, 6), produtos: [...new Set(creditos.flatMap(c => c.produtos))].slice(0, 8), vencimentoFinal: creditos.map(c => c.vencimentoFinal).sort().pop() || '' } : null
+      return json(response, 200, { ...resumoProspecto(p, ctx.clienteDe(p)), imoveis: p.areas.slice(0, 80).map(a => resumo(b.porId.get(a), ctx.vinc)), armazens: p.armazens, outorgas: p.outorgas, credito, empresasDetalhe: p.empresas.map(e => empresas.porCnpj(e.cnpj)).filter(Boolean) })
     }
     if (rota === 'empresas' && method === 'GET') {
       const b = carregar()
