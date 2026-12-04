@@ -688,7 +688,7 @@ function paintMunicipalities({map,layer,scored,ufs,statusEl,tokenKey,onPick,outl
   for(const result of results.filter(r=>r.mesh)){
    L.geoJSON(result.mesh,{
     pane,
-    style:feature=>{const data=byMunicipality.get(`${result.uf}|${feature.properties.slug}`);if(data)painted++;return data?{color:'#0e3530',weight:1.3,fillColor:outlineOnly?'#00c896':choropleth[bucket(data.volume)],fillOpacity:outlineOnly?.12:.55}:{color:'#4f6660',weight:.7,opacity:.75,fillOpacity:0}},
+    style:feature=>{const data=byMunicipality.get(`${result.uf}|${feature.properties.slug}`);if(data)painted++;return data?{color:'#0e3530',weight:1.7,opacity:.95,fillColor:outlineOnly?'#00c896':choropleth[bucket(data.volume)],fillOpacity:outlineOnly?.12:.55}:{color:'#2c4f47',weight:1.25,opacity:.9,fillOpacity:0}},
     onEachFeature:(feature,polygon)=>{
      const data=byMunicipality.get(`${result.uf}|${feature.properties.slug}`)
      polygon.bindTooltip(data?`<span class="marker-tip">${esc(feature.properties.name)}/${result.uf}</span><br>${data.producers} produtor${data.producers===1?'':'es'} · ${fmt(data.volume)} t (${fmtSc(data.volume)})${data.high?` · ${data.high} em prioridade alta`:''}`:`${esc(feature.properties.name)}/${result.uf}`,{sticky:true,direction:'top',offset:[0,-8]})

@@ -28,7 +28,7 @@ function montarBotao() {
   b.type = 'button'; b.className = 'im-ia-btn mt-btn'; b.title = 'Ler matrícula: dono, ônus e enroscos'; b.setAttribute('aria-label', 'Ler matrícula')
   b.innerHTML = '<svg class="geo-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg><span>Matrícula</span>'
   b.onclick = () => abrir()
-  const ia = caixa.querySelector('.im-ia-btn:not(.mt-btn)')
+  const ia = caixa.querySelector('.ia-val-btn')
   if (ia) ia.after(b); else caixa.querySelector('kbd')?.before(b)
 }
 

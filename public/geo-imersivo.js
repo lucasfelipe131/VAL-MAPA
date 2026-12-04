@@ -256,7 +256,7 @@ function montarCamadas() {
     d.addEventListener('click', e => {
       const b = e.target.closest('[data-base]'); if (b) return trocarBase(b.dataset.base)
       if (e.target.closest('[data-rapida]')) { const atual = baseAtual(); return trocarBase(atual.nome === 'Mapa' ? 'Satélite com nomes' : 'Mapa') }
-      if (e.target.closest('[data-abrir]')) { d.classList.toggle('aberto'); return }
+      if (e.target.closest('[data-abrir]')) { d.classList.toggle('aberto'); ajustarMenuCamadas(); return }
       const un = e.target.closest('[data-unidade]'); if (un) { window.valUnidade?.set(un.dataset.unidade); return }
     })
     d.addEventListener('change', e => {
@@ -264,6 +264,7 @@ function montarCamadas() {
       const on = c.checked
       if (c.dataset.camada === 'panorama') return panorama(on)
       if (c.dataset.camada === 'armazens') return armazens(on)
+      if (c.dataset.camada === 'estados') return limitesUF(on)
       if (c.dataset.camada === 'prospectos') return window.valPesquisa?.camada(on)
       if (c.dataset.camada === 'glebas' || c.dataset.camada === 'outorgas') return window.valPesquisa?.camadaExtra(c.dataset.camada, on)
       if (c.dataset.camada === 'imoveis') { window.valGeo.ligarCamada(on); if (on && map.getZoom() < 11) V.toast('Imóveis rurais aparecem a partir do zoom 11: aproxime o mapa.'); return }
@@ -278,12 +279,45 @@ function montarCamadas() {
   addEventListener('geo:camada', desenharCamadas)
   addEventListener('geo:unidade', () => { desenharCamadas(); if (I.pan) { pintar(); desenharLegenda() } if (I.fmCod) abrirFichaMun(I.fmCod) })
   if (ler('val-geomap-armazens') === '1') armazens(true, { salvar: false })
+  limitesUF(ler('val-geomap-estados') !== '0', { salvar: false })   // ligada por padrão
   document.addEventListener('click', e => { const d = document.querySelector('.im-camadas.aberto'); if (d && !d.contains(e.target)) d.classList.remove('aberto') })
+  addEventListener('resize', ajustarMenuCamadas); map.on('resize', ajustarMenuCamadas)
+}
+// O menu de camadas abre para cima a partir do botão, com a altura limitada ao espaço até o topo do mapa (o resto rola
+// por dentro). Aberto, fica por cima da busca (CSS :has). Com pouco espaço acima do botão (celular deitado, tela baixa)
+// abre ao lado dos botões e usa a altura toda do mapa. Assim não corta em nenhuma tela.
+function ajustarMenuCamadas() {
+  const d = document.querySelector('.im-camadas.aberto'), m = d?.querySelector('.im-cam-menu'); if (!m) return
+  d.classList.remove('lado'); m.style.maxHeight = ''
+  const mapa = V.state.map.getContainer().getBoundingClientRect(), botao = d.getBoundingClientRect()
+  const topo = Math.max(mapa.top, 0) + 8
+  let espaco = botao.top - 10 - topo
+  if (espaco < 280 && botao.left > 320) { d.classList.add('lado'); espaco = botao.bottom - topo }
+  m.style.maxHeight = `${Math.max(140, Math.floor(espaco))}px`
+}
+// Divisa dos estados (IBGE): linha com contorno claro por baixo, acima dos municípios e do panorama, abaixo dos imóveis.
+// As cores mudam com a base (mapa ou satélite) pelo CSS (.im-base-sat).
+async function limitesUF(on, { salvar = true } = {}) {
+  const map = V.state.map
+  I.ufOn = on
+  if (salvar) guardar('val-geomap-estados', on ? '1' : '0')
+  if (!on) { if (I.ufCamada) map.removeLayer(I.ufCamada); desenharCamadas(); return }
+  try {
+    if (!I.ufCamada) {
+      const geo = await (await fetch('/limites-uf.json')).json()
+      if (!map.getPane('imEstados')) { const p = map.createPane('imEstados'); p.style.zIndex = 360; p.style.pointerEvents = 'none' }
+      const linha = className => L.geoJSON(geo, { pane: 'imEstados', interactive: false, style: { className, fill: false, weight: className === 'im-lim-uf-casco' ? 6 : 2.6, color: className === 'im-lim-uf-casco' ? '#ffffff' : '#0b2a26', opacity: 1 } })
+      I.ufCamada = L.layerGroup([linha('im-lim-uf-casco'), linha('im-lim-uf')])
+    }
+    if (I.ufOn) I.ufCamada.addTo(map)
+  } catch (e) { I.ufOn = false; V.toast(`Divisa dos estados indisponível agora: ${e.message}`, true) }
+  desenharCamadas()
 }
 function desenharCamadas() {
   const d = document.querySelector('.im-camadas'); if (!d) return
   const map = V.state.map, atual = baseAtual(), outra = atual.nome === 'Mapa' ? BASES[2] : BASES[0]
   const aberto = d.classList.contains('aberto')
+  map.getContainer().classList.toggle('im-base-sat', atual.nome !== 'Mapa')
   const chk = (id, rotulo, on, sub) => `<label class="im-cam-op"><input type="checkbox" data-camada="${id}" ${on ? 'checked' : ''}><span class="geo-chave-trilho" aria-hidden="true"></span><span><b>${rotulo}</b>${sub ? `<small>${sub}</small>` : ''}</span></label>`
   d.innerHTML = `
     <button type="button" class="im-cam-rapida" data-rapida title="Trocar para ${outra.rotulo} (S)" style="--thumb:url('${outra.thumb}')"><span>${outra.rotulo}</span></button>
@@ -299,7 +333,8 @@ function desenharCamadas() {
       ${chk('armazens', 'Armazéns (CONAB)', !!I.armOn, 'Empresas e cooperativas, pela capacidade (A)')}
       ${chk('glebas', 'Crédito rural (glebas)', !!window.valPesquisa?.extraAtiva('glebas'), 'Áreas financiadas, Banco Central, zoom 11+ (C)')}
       ${chk('outorgas', 'Outorgas de água (ANA)', !!window.valPesquisa?.extraAtiva('outorgas'), 'Irrigação, criação e barragens, zoom 9+ (O)')}
-      ${chk('limites', 'Municípios com produtores', map.hasLayer(V.state.muniLayer), 'Limites do IBGE')}
+      ${chk('limites', 'Limites dos municípios', map.hasLayer(V.state.muniLayer), 'IBGE; em verde, os que têm produtores do VAL')}
+      ${chk('estados', 'Divisa dos estados', !!I.ufOn, 'IBGE, linha forte acima dos municípios')}
       <b class="im-cam-tit">Unidade do potencial</b>
       <div class="im-cam-unidade" role="group" aria-label="Unidade do potencial">${[['t', 'Toneladas'], ['sc', 'Sacas de 60 kg']].map(([u, r]) => `<button type="button" data-unidade="${u}" aria-pressed="${(window.valUnidade?.get() || 't') === u}" class="${(window.valUnidade?.get() || 't') === u ? 'on' : ''}">${r}</button>`).join('')}</div>
       ${window.valPesquisa?.extraAtiva('glebas') ? '<p class="im-cam-leg"><i style="background:#7c3aed"></i>custeio <i style="background:#0891b2"></i>investimento <i style="background:#ca8a04"></i>comercialização</p>' : ''}
@@ -307,6 +342,7 @@ function desenharCamadas() {
     </div>`
   d.classList.toggle('aberto', aberto)
   d.querySelectorAll('.im-cam-bases [data-base]').forEach(b => b.classList.toggle('on', b.dataset.base === atual.nome))
+  if (aberto) ajustarMenuCamadas()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -428,7 +464,7 @@ function classe(v) { if (!(v > 0)) return -1; let i = 0; while (i < I.quebras.le
 function opacidade() { const z = V.state.map.getZoom(); return z <= 7 ? .72 : z <= 8 ? .64 : z <= 9 ? .52 : z <= 10 ? .34 : .06 }
 function estiloPan(f) {
   const d = dadosMunicipio(f.properties.code), c = classe(METRICAS[I.metrica].valor(d)), z = V.state.map.getZoom()
-  return { color: z >= 11 ? '#071b19' : '#ffffff', weight: z >= 11 ? 1.2 : .8, opacity: z >= 11 ? .35 : .85, fillColor: c < 0 ? SEM_DADO : METRICAS[I.metrica].rampa[c], fillOpacity: c < 0 ? opacidade() * .3 : opacidade() }
+  return { color: z >= 11 ? '#071b19' : '#ffffff', weight: z >= 11 ? 1.6 : 1.25, opacity: z >= 11 ? .6 : .95, fillColor: c < 0 ? SEM_DADO : METRICAS[I.metrica].rampa[c], fillOpacity: c < 0 ? opacidade() * .3 : opacidade() }
 }
 function dicaMunicipio(p) {
   const d = dadosMunicipio(p.code), met = METRICAS[I.metrica], v = met.valor(d)

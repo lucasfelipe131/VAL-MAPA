@@ -288,14 +288,17 @@ const EXEMPLOS = [
   'Imóveis com mais de 500 ha e embargo ativo no RS',
   'Quem pode ser o dono das maiores áreas sem vínculo em Cruz Alta?'
 ]
+// O botão da leitura de matrícula usa o mesmo visual (.im-ia-btn): procura só o da VAL (.ia-val-btn), senão, quando
+// o da matrícula carregava antes, a VAL não aparecia. Fica sempre antes do da matrícula.
 function montarBotaoIA() {
   const caixa = document.querySelector('.im-busca')
-  if (!caixa || caixa.querySelector('.im-ia-btn')) return
+  if (!caixa || caixa.querySelector('.ia-val-btn')) return
   const b = document.createElement('button')
-  b.type = 'button'; b.className = 'im-ia-btn'; b.title = 'VAL: pergunte à base (Q)'; b.setAttribute('aria-label', 'Abrir a VAL')
+  b.type = 'button'; b.className = 'im-ia-btn ia-val-btn'; b.title = 'VAL: pergunte à base (Q)'; b.setAttribute('aria-label', 'Abrir a VAL')
   b.innerHTML = `${ico('ia')}<span>VAL</span>`
   b.onclick = () => abrirIA()
-  caixa.querySelector('kbd')?.before(b)
+  const mt = caixa.querySelector('.mt-btn')
+  if (mt) mt.before(b); else caixa.querySelector('kbd')?.before(b)
 }
 function gavetaIA() {
   let el = document.getElementById('im-ia')
