@@ -55,6 +55,17 @@
 .im-cam-abrir .geo-svg{width:18px;height:18px}
 .im-cam-menu{position:absolute;right:0;bottom:calc(100% + 10px);width:300px;padding:14px;border:1px solid var(--val-line);border-radius:18px;background:#fff;box-shadow:0 30px 70px rgba(4,28,24,.26);display:none;flex-direction:column;gap:8px;animation:im-surgir .16s var(--im-ease)}
 .im-camadas.aberto .im-cam-menu{display:flex}
+/* o menu rola por dentro quando a tela é baixa (a altura exata vem de ajustarMenuCamadas) */
+.im-cam-menu{max-height:calc(100vh - 190px);max-height:calc(100dvh - 190px);overflow-y:auto;overscroll-behavior:contain;width:min(300px,calc(100vw - 24px));scrollbar-width:thin}
+.im-cam-menu > *{flex:none}
+.leaflet-bottom.leaflet-right:has(.im-camadas.aberto){z-index:1006}
+.im-camadas.lado .im-cam-menu{right:calc(100% + 10px);bottom:0;width:min(300px,calc(100vw - 180px))}
+/* divisa dos estados (contorno claro por baixo) e limites dos municípios, firmes no mapa e no satélite */
+.im-lim-uf-casco{stroke:#fff;stroke-opacity:.92;stroke-width:6px}
+.im-lim-uf{stroke:#0b2a26;stroke-opacity:.95;stroke-width:2.6px}
+.im-base-sat .im-lim-uf-casco{stroke:#04150f;stroke-opacity:.6}
+.im-base-sat .im-lim-uf{stroke:#e2ff8a}
+.im-base-sat .leaflet-municipios-pane path{stroke:#fffbe8;stroke-opacity:.85}
 .im-camadas.aberto .im-cam-abrir{background:var(--val-forest);color:#fff}
 .im-cam-tit{font-size:10.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--val-muted)}
 .im-cam-bases{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:4px}
