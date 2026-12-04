@@ -81,7 +81,7 @@ function injetarPainel() {
     <label class="field"><span id="geo-q-rotulo">Nome</span><span class="geo-busca">${ICO.busca}<input id="geo-q" type="search" placeholder="Ex.: Costa Beber" autocomplete="off"></span></label>
     <label class="field"><span id="geo-mun-rotulo" title="Na busca por nome, as áreas desse município vêm primeiro; as dos outros aparecem depois">Município (vem primeiro)</span><select id="geo-mun"><option value="">Todo o estado</option></select></label>
     <button id="geo-buscar" class="btn primary wide" type="button">${ICO.busca}<span class="lbl">Buscar áreas</span></button>
-    <p class="hint" id="geo-dica">Acha as áreas pelo nome que aparece no registro do imóvel (SIGEF), mesmo de quem ainda não está cadastrado no VAL. Procura na base toda, aceita grafia parecida e sobrenome.</p>
+    <p class="hint" id="geo-dica">Acha as áreas por nome de fazenda, sobrenome ou nome: no registro do imóvel (SIGEF), nos estabelecimentos rurais do Censo 2022, no OpenStreetMap, nos produtores da base e nas matrículas lidas. Aceita grafia parecida (Smidt, Schmidt) e mostra a pista de cada área.</p>
     <div class="geo-atalhos">
       <button id="geo-completar" class="geo-atalho" type="button"><span class="geo-ico">${ICO.pessoas}</span><span><b class="lbl">Completar produtores</b><small>Pistas de área pelo nome e pelo ponto</small></span></button>
       <button id="geo-rel-mun" class="geo-atalho" type="button"><span class="geo-ico">${ICO.relatorio}</span><span><b>Relatório do município</b><small>Potencial, carteira e alertas</small></span></button>
@@ -123,7 +123,7 @@ function trocarAba(aba) {
   q.placeholder = aba === 'nome' ? 'Ex.: Costa Beber' : 'Ex.: 12.345'
   q.inputMode = aba === 'nome' ? 'text' : 'numeric'
   document.getElementById('geo-dica').textContent = aba === 'nome'
-    ? 'Acha as áreas pelo nome que aparece no registro do imóvel (SIGEF), mesmo de quem ainda não está cadastrado no VAL. Procura na região toda, aceita grafia parecida e sobrenome.'
+    ? 'Acha as áreas por nome de fazenda, sobrenome ou nome: no registro do imóvel (SIGEF), nos estabelecimentos rurais do Censo 2022, no OpenStreetMap, nos produtores da base e nas matrículas lidas. Aceita grafia parecida (Smidt, Schmidt) e mostra a pista de cada área.'
     : 'Procura a matrícula nas parcelas do SIGEF e nos imóveis do CAR ligados a elas. Escolha o município: o número se repete entre cartórios.'
 }
 
@@ -136,6 +136,7 @@ function montarCamadas() {
   G.layer = L.geoJSON(null, { pane: 'geoImoveis', style: estilo, onEachFeature: aoCriarFeicao })
   G.res = L.geoJSON(null, { pane: 'geoImoveis', style: f => ({ ...estilo(f), weight: 2.5, fillOpacity: .28 }), onEachFeature: aoCriarFeicao }).addTo(map)
   G.pins = L.layerGroup().addTo(map)
+  G.rastros = L.layerGroup().addTo(map)   // rastros do nome que não caem em imóvel (Censo, OpenStreetMap, estradas)
   // destaque do imóvel com a ficha aberta (some quando a ficha fecha)
   G.destaque = L.geoJSON(null, { pane: 'geoImoveis', interactive: false, style: { color: '#c8f25e', weight: 4, fillColor: '#c8f25e', fillOpacity: .16, className: 'geo-destaque' } }).addTo(map)
   map.on('popupclose', e => { if (e.popup === G.popup) G.destaque.clearLayers() })
@@ -375,11 +376,12 @@ async function buscar() {
   try {
     const url = G.aba === 'nome' ? `/api/geo/nome?q=${encodeURIComponent(q)}&municipio=${encodeURIComponent(mun)}&geometria=1` : `/api/geo/matricula?numero=${encodeURIComponent(q)}&municipio=${encodeURIComponent(mun)}&geometria=1`
     const r = await V.api(url)
-    G.ultimaBusca = q; G.ultimoTipo = G.aba; G.itens = r.itens; G.soma = r.soma; G.sel = new Set(); G.busca = { ...r.busca, munNome: mun }
+    G.ultimaBusca = q; G.ultimoTipo = G.aba; G.itens = r.itens; G.pontos = r.pontos || []; G.soma = r.soma; G.sel = new Set(); G.busca = { ...r.busca, munNome: mun }
     G.res.clearLayers(); if (r.geojson) G.res.addData(r.geojson)
-    marcarPins(r.itens)
+    marcarPins(r.itens); marcarRastros(G.pontos)
     desenharResultado()
     if (r.itens.length) V.state.map.flyToBounds(limites(r.itens), { ...folga(40), maxZoom: 14, duration: 1.1 })
+    else if (G.pontos.length) V.state.map.flyToBounds(G.pontos.map(p => [p.ponto[1], p.ponto[0]]), { ...folga(40), maxZoom: 14, duration: 1.1 })
   } catch (e) { V.toast(e.message, true) } finally { btn.disabled = false; btn.querySelector('.lbl').textContent = 'Buscar áreas' }
 }
 const limites = itens => itens.reduce((b, i) => [[Math.min(b[0][0], i.bbox[1]), Math.min(b[0][1], i.bbox[0])], [Math.max(b[1][0], i.bbox[3]), Math.max(b[1][1], i.bbox[2])]], [[90, 180], [-90, -180]])
@@ -394,7 +396,16 @@ function marcarPins(itens) {
   }
   document.getElementById('geo-limpar').hidden = !itens.length
 }
-function limparResultado() { G.itens = []; G.sel = new Set(); G.res.clearLayers(); G.pins.clearLayers(); document.getElementById('geo-res').innerHTML = ''; document.getElementById('geo-limpar').hidden = true; restilizar() }
+// Rastros do nome sem imóvel embaixo: ponto roxo; clicar aproxima e mostra o que está no ponto
+const COR_RASTRO = '#7c3aed'
+function marcarRastros(pontos) {
+  G.rastros.clearLayers()
+  pontos.forEach((p, k) => L.circleMarker([p.ponto[1], p.ponto[0]], { radius: 7, color: '#fff', weight: 2, fillColor: COR_RASTRO, fillOpacity: .92 })
+    .bindTooltip(`<b>${esc(p.nome)}</b><br>${esc(p.fonte)} · ${esc(p.municipio)}${p.detalhe ? `<br>${esc(p.detalhe)}` : ''}`, { direction: 'top', offset: [0, -6] })
+    .on('click', () => verRastro(k)).addTo(G.rastros))
+}
+function verRastro(k) { const p = G.pontos?.[k]; if (p) V.state.map.flyTo([p.ponto[1], p.ponto[0]], p.tipo === 'v' || p.tipo === 'l' ? 14 : 16, { duration: 1 }) }
+function limparResultado() { G.pontos = []; G.rastros?.clearLayers(); G.itens = []; G.sel = new Set(); G.res.clearLayers(); G.pins.clearLayers(); document.getElementById('geo-res').innerHTML = ''; document.getElementById('geo-limpar').hidden = true; restilizar() }
 // área e potencial sem contar duas vezes: parcela SIGEF dentro de um CAR que também está na lista não soma
 function somaSelecao(itens) {
   const ids = new Set(itens.map(i => i.id))
@@ -404,9 +415,15 @@ function somaSelecao(itens) {
     return { areaHa: s.areaHa + (i.areaHa || 0), lavouraHa: s.lavouraHa + (i.lavouraHa || 0), anoBom: s.anoBom + (p?.anoBom || 0), media: s.media + (p?.media || 0), soja: s.soja + (p?.soja || 0), milho: s.milho + (p?.milho || 0), trigo: s.trigo + (p?.trigo || 0) }
   }, { areaHa: 0, lavouraHa: 0, anoBom: 0, media: 0, soja: 0, milho: 0, trigo: 0 })
 }
+// rastros do nome fora dos imóveis: estabelecimento do Censo sem CAR, fazenda do OpenStreetMap, estrada ou localidade
+function htmlRastros() {
+  const p = G.pontos || []; if (!p.length) return ''
+  return `<div class="geo-rastros"><b>Rastros do nome fora dos imóveis (${fmt(p.length)})</b><span>Pontos roxos no mapa: o estabelecimento não caiu dentro de um CAR ou SIGEF, ou é uma estrada/localidade com o nome.</span>
+    <ul>${p.slice(0, 12).map((x, k) => `<li><button type="button" data-geo-rastro="${k}"><b>${esc(x.nome)}</b><small>${esc(x.fonte)} · ${esc(x.municipio)}${x.detalhe ? ` · ${esc(x.detalhe)}` : ''}</small></button></li>`).join('')}</ul></div>`
+}
 function desenharResultado() {
   const box = document.getElementById('geo-res')
-  if (!G.itens.length) { box.innerHTML = G.ultimaBusca ? `<p class="hint">Nada encontrado para “${esc(G.ultimaBusca)}”. ${G.ultimoTipo === 'nome' ? 'Nem todo imóvel tem o nome do dono no registro: tente só o sobrenome, outra grafia, ou busque pela matrícula.' : 'Ela pode estar só no CAR, sem georreferenciamento no SIGEF: busque a matrícula no GeoMart, baixe o KML e use a ferramenta de recorte.'}</p>` : ''; return }
+  if (!G.itens.length) { box.innerHTML = G.ultimaBusca ? `<p class="hint">Nenhuma área com “${esc(G.ultimaBusca)}”. ${G.ultimoTipo === 'nome' ? 'Procurei no registro do imóvel, no Censo 2022, no OpenStreetMap, nos produtores da base e nas matrículas lidas: tente só o sobrenome, outra grafia, ou a matrícula.' : 'Ela pode estar só no CAR, sem georreferenciamento no SIGEF: busque a matrícula no GeoMart, baixe o KML e use a ferramenta de recorte.'}</p>${htmlRastros()}` : ''; return }
   const soma = somaSelecao(G.itens)
   const sel = G.itens.filter(i => G.sel.has(i.id)), somaSel = somaSelecao(sel)
   const produtores = (V.state.data?.producers || []).slice().sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
@@ -418,10 +435,12 @@ function desenharResultado() {
       <div class="geo-item"><b>${esc(rotulo(i))}</b>
         <span>${esc(i.fonte)}${i.dentroDoCar ? ' · dentro de um CAR' : ''} · ${esc(i.municipio)}${i.noMunicipio === false && G.busca?.munNome ? ` <em>(fora de ${esc(G.busca.munNome)})</em>` : ''} · ${fmt(i.areaHa, 1)} ha${i.potencialT.anoBom ? ` · ~${potTxt(i.potencialT.anoBom, '/ano')}` : ''}</span>
         ${i.matricula ? `<span>mat. ${esc(i.matricula)}${i.cns ? ` · cartório ${esc(i.cns)}` : ''}</span>` : ''}
+        ${i.motivos?.length ? `<span class="geo-pistas">${i.motivos.slice(0, 3).map(m => `<i>${esc(m.fonte)}</i> ${esc(m.texto)}`).join('<br>')}</span>` : ''}
         ${i.produtores?.length ? `<span class="geo-vinc">Vinculado a ${esc(i.produtores.map(produtorNome).join(', '))}</span>` : ''}</div>
       <div class="geo-item-acoes">${badgeRisco(i)}${i.relacao ? `<span class="badge ${REL[i.relacao][1]}" title="${esc(REL[i.relacao][2])}">${esc(REL[i.relacao][0])}</span>` : ''}<button class="btn ghost small" type="button" data-geo-ver="${esc(i.id)}">Ver</button></div></li>`).join('')}</ul>
     ${G.itens.some(i => i.relacao === 'parecido') ? '<p class="hint">“Nome parecido”: todas as palavras aparecem, alguma com uma letra diferente (erro de digitação no cadastro ou no registro).</p>' : ''}
     ${G.itens.some(i => i.relacao === 'sobrenome') ? '<p class="hint">“Mesmo sobrenome”: o registro não traz o primeiro nome buscado. Pode ser parente ou área da família; confira antes de vincular.</p>' : ''}
+    ${htmlRastros()}
     ${G.busca?.sobrenomeCortado ? `<p class="hint">O sobrenome é comum: mostrando 80 de ${fmt(G.busca.sobrenomeCortado)} áreas com ele. Escreva o nome completo ou escolha o município.</p>` : ''}
     ${sel.length ? `<div class="geo-acoes">
       <p class="geo-soma"><b>${sel.length} selecionada${sel.length === 1 ? '' : 's'}</b> · lavoura ${fmt(somaSel.lavouraHa)} ha · ~${potTxt(somaSel.anoBom, '/ano')} (soja ${potTxt(somaSel.soja)} · milho ${potTxt(somaSel.milho)} · trigo ${potTxt(somaSel.trigo)})</p>
@@ -441,6 +460,8 @@ async function cliqueResultado(e) {
   if (abrir) { V.showDetail(abrir.dataset.geoAbrir); return }
   const ver = e.target.closest('[data-geo-ver]')
   if (ver) { const i = G.itens.find(x => x.id === ver.dataset.geoVer); if (i) mostrarImovel(i); return }
+  const rastro = e.target.closest('[data-geo-rastro]')
+  if (rastro) { verRastro(Number(rastro.dataset.geoRastro)); return }
   if (e.target.closest('[data-geo-vincular]')) {
     const producerId = document.getElementById('geo-produtor').value
     if (!producerId) return V.toast('Escolha o produtor.', true)
@@ -671,7 +692,7 @@ async function completarProdutores() {
   btn.disabled = true; btn.querySelector('.lbl').textContent = 'Procurando…'
   try {
     const r = await V.api('/api/geo/sugestoes')
-    G.itens = []; G.sel = new Set(); G.res.clearLayers(); G.pins.clearLayers(); G.ultimaBusca = ''; restilizar()
+    G.itens = []; G.pontos = []; G.rastros?.clearLayers(); G.sel = new Set(); G.res.clearLayers(); G.pins.clearLayers(); G.ultimaBusca = ''; restilizar()
     const itens = r.itens.slice().sort((a, b) => (a.areasVinculadas > 0) - (b.areasVinculadas > 0) || (b.nNomeForte > 0) - (a.nNomeForte > 0) || a.name.localeCompare(b.name, 'pt-BR'))
     const sem = itens.filter(x => !x.areasVinculadas).length
     const pista = x => {
@@ -702,7 +723,7 @@ async function mostrarVinculos(vinculos) {
 // usados pela camada de produtores da base e pela pesquisa com IA (geo-pesquisa.js)
 // áreas de um produtor da base: viram o resultado do painel, todas selecionadas, com o cadastro aberto
 function novoProdutorComAreas(itens, nome) {
-  G.itens = itens.slice(); G.sel = new Set(itens.map(i => i.id)); G.ultimoTipo = 'nome'; G.ultimaBusca = nome
+  G.itens = itens.slice(); G.pontos = []; G.rastros?.clearLayers(); G.sel = new Set(itens.map(i => i.id)); G.ultimoTipo = 'nome'; G.ultimaBusca = nome
   G.res.clearLayers(); marcarPins(itens); restilizar(); desenharResultado(); abrirNovoProdutor(nome)
   window.dispatchEvent(new CustomEvent('geo:painel', { detail: { abrir: true, alvo: 'geo-novo-form' } }))
 }

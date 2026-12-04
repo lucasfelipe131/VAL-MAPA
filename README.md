@@ -203,6 +203,47 @@ node --max-old-space-size=4096 scripts/geo-solos.mjs <pasta com pedo_area.shp/.s
 
 O relevo leva uns 4 minutos e os solos, 1 minuto. Os dois geram `data/geo/relevo-imoveis.tsv.gz` (26 MB) e `data/geo/solos-imoveis.tsv.gz` (17 MB), e o servidor carrega cada um numa tabela numérica de ~32 MB.
 
+### Busca por nome em tudo que deixa rastro (`server/geo-rastros.js`, `scripts/geo-rastros.mjs`)
+
+A busca por nome (a caixa de busca, o painel "Nome do produtor", as sugestões de áreas dos produtores do VAL e a ferramenta `buscar_nome` da VAL) acha a área a partir de um nome de fazenda, de um sobrenome ou do nome de uma pessoa. Ela junta estas pistas:
+
+| Pista | O que liga o nome ao imóvel |
+|---|---|
+| Registro do imóvel | nome da parcela SIGEF (ou da área) |
+| Censo 2022 (IBGE, CNEFE) | estabelecimento agropecuário com o nome anotado pelo recenseador (da fazenda, do dono ou da família) cujo ponto GPS cai dentro do imóvel |
+| OpenStreetMap | fazenda, granja, estância ou sítio com nome que cai dentro do imóvel |
+| Produtores da base | pessoa ou empresa ligada ao imóvel por armazém (CONAB), CNPJ ou outorga de água (ANA) |
+| Matrícula lida | proprietário numa matrícula lida no Geomap |
+| Estrada ou localidade (Censo) | estrada ou localidade rural com o nome ("Estrada dos Schwingel"), mostrada como ponto |
+
+Como cada imóvel aparece:
+- vem com as pistas que o trouxeram;
+- a ordem segue a força da relação (nome completo, parecido, parcial, mesmo sobrenome) e, depois, quantas fontes diferentes apontam para ele;
+- os rastros que não caem em imóvel nenhum aparecem como pontos roxos no mapa.
+
+A comparação de nomes:
+- **Mesmo som:** Schmidt = Smidt = Schmitt, Schneider = Snaider, Wagner = Vagner, Souza = Sousa, Hoffmann = Hofman, Manoel = Manuel, Ceolin = Ceolim.
+- **Abreviações:** "Faz. Sta. Maria", "N. Sra.".
+- **Erros de uma letra.**
+- **Nome de fazenda:** uma busca que começa por Fazenda, Sítio, Granja ou Estância é tratada como nome de fazenda, mesmo com palavra comum.
+
+O Censo dá 85,5 mil estabelecimentos com nome próprio no RS, de 359 mil estabelecimentos rurais. Descrições de atividade como "cultivo de milho", "aviário" e "sem nome" não identificam ninguém e ficam de fora. Também entram:
+- 1,7 mil fazendas do OpenStreetMap;
+- 34,8 mil estradas e 13 mil localidades com nome próprio.
+
+80% dos pontos caem dentro de um CAR ou SIGEF. Número do endereço, CPF e telefone não são guardados.
+
+Para gerar:
+1. Baixe `43_RS.zip` (247 MB) de `ftp.ibge.gov.br/Cadastro_Nacional_de_Enderecos_para_Fins_Estatisticos/Censo_Demografico_2022/Arquivos_CNEFE/CSV/UF/`.
+2. Gere as fazendas do OpenStreetMap com uma consulta Overpass. Os elementos `place=farm`, `landuse=farmyard` e `building=farm` com nome, e os nomes que começam por Fazenda, Granja, Estância, Sítio etc. no RS, vão em `fazendas-rs.json`.
+3. Rode:
+
+```bash
+node --max-old-space-size=4096 scripts/geo-rastros.mjs --cnefe 43_RS.zip --osm fazendas-rs.json
+```
+
+Leva cerca de 1 minuto e grava `data/geo/rastros-nomes.tsv.gz` (13 MB). O servidor carrega o arquivo na partida, junto com os produtores da base. O cadastro de barragens da ANA (SNISB) não tem um arquivo aberto com o empreendedor; as barragens com dono já entram pelas outorgas de água.
+
 ### Leitura de matrícula com IA (`server/geo-matricula.js`, `public/geo-matricula.js`)
 
 Envie a certidão da matrícula (PDF ou fotos das páginas, até 20 MB somados) e o Geomap devolve um laudo pronto:

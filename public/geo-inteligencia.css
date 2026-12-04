@@ -17,6 +17,14 @@
 .geo-item b{font-size:13px;overflow-wrap:anywhere}
 .geo-item span{font-size:12px;color:var(--val-muted);overflow-wrap:anywhere}
 .geo-item .geo-vinc{color:#1b6fd6;font-weight:700}
+/* de onde veio cada pista do nome (registro, Censo 2022, OpenStreetMap, produtores da base, matrícula lida) */
+.geo-item .geo-pistas{display:block;margin-top:3px;padding-left:8px;border-left:2px solid #c9b8f5;font-size:11.5px;line-height:1.35;color:var(--val-muted)}
+.geo-item .geo-pistas i{font-style:normal;font-weight:800;color:#5b21b6}
+.geo-rastros{margin:10px 0;padding:10px 12px;border:1px solid #e4dcfb;border-radius:12px;background:#faf8ff;display:flex;flex-direction:column;gap:4px}
+.geo-rastros > b{font-size:12.5px;color:#4c1d95}.geo-rastros > span{font-size:11.5px;color:var(--val-muted)}
+.geo-rastros ul{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;gap:2px}
+.geo-rastros button{display:flex;flex-direction:column;align-items:flex-start;width:100%;padding:5px 6px;border:0;border-radius:8px;background:transparent;font:inherit;font-size:12.5px;text-align:left;cursor:pointer}
+.geo-rastros button:hover{background:#f0ebff}.geo-rastros small{font-size:11px;color:var(--val-muted)}
 .geo-item-acoes{display:flex;gap:4px;align-items:center}
 .geo-acoes{display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--val-line);padding-top:10px}
 .geo-detail{margin-top:10px;padding-top:10px;border-top:1px solid var(--val-line)}
