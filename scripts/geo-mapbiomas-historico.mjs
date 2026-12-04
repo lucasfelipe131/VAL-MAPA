@@ -30,12 +30,17 @@ if (!tif2008 || !fs.existsSync(tif2008) || (tif2020 && !fs.existsSync(tif2020)))
 const t0 = Date.now(), seg = () => `${Math.round((Date.now() - t0) / 1000)} s`
 
 // marcas de cada pixel (classes do Geomap: 1 mata, 2 campo, 3–6 lavouras, 7 pastagem, 8 silvicultura, 9 mosaico)
-// ABERTURA_HOJE = lavoura ou silvicultura hoje (abertura de fato); AGRO_HOJE inclui também pastagem plantada e mosaico
-const MATA08 = 1, NATIVA08 = 2, LAVOURA08 = 4, AGRO08 = 8, AGRO_HOJE = 16, MATA20 = 32, NATIVA20 = 64, ABERTURA_HOJE = 128
+// O uso de hoje ocupa 2 bits (H_A e H_B): nenhum = não agropecuário, só H_A = mosaico de usos, só H_B = pastagem
+// plantada, os dois = lavoura ou silvicultura (abertura de fato).
+const MATA08 = 1, NATIVA08 = 2, LAVOURA08 = 4, AGRO08 = 8, H_A = 16, MATA20 = 32, NATIVA20 = 64, H_B = 128
+const HOJE_BITS = H_A | H_B
+const agroHoje = c => (c & HOJE_BITS) !== 0                        // lavoura, silvicultura, pastagem plantada ou mosaico
+const aberturaHoje = c => (c & HOJE_BITS) === HOJE_BITS            // lavoura ou silvicultura
+const semMosaicoHoje = c => agroHoje(c) && (c & HOJE_BITS) !== H_A // lavoura, silvicultura ou pastagem plantada
 const lut = marcas => { const t = new Uint8Array(256); for (let v = 0; v < 256; v++) t[v] = marcas[LUT_MB[v]] || 0; return t }
 const LUT_2008 = lut({ 1: MATA08 | NATIVA08, 2: NATIVA08, 3: LAVOURA08 | AGRO08, 4: LAVOURA08 | AGRO08, 5: LAVOURA08 | AGRO08, 6: LAVOURA08 | AGRO08, 7: AGRO08, 8: AGRO08, 9: AGRO08 })
 const LUT_2020 = lut({ 1: MATA20 | NATIVA20, 2: NATIVA20 })
-const HOJE = new Uint8Array(13); for (let c = 3; c <= 9; c++) HOJE[c] = AGRO_HOJE | (c <= 6 || c === 8 ? ABERTURA_HOJE : 0)
+const HOJE = new Uint8Array(13); for (let c = 3; c <= 9; c++) HOJE[c] = c === 7 ? H_B : c === 9 ? H_A : HOJE_BITS
 
 // grade do mapa atual (classes do Geomap em blocos de 512 × 512)
 const m = JSON.parse(fs.readFileSync(path.join(dirGeo, 'mapbiomas-rs.json'), 'utf8'))
@@ -71,27 +76,32 @@ async function marcar(arquivo, ano, tabela) {
 await marcar(tif2008, 2008, LUT_2008)
 if (tif2020) await marcar(tif2020, 2020, LUT_2020)
 
-// Filtro de vizinhança: o pixel convertido (nativo em 2008 ou 2020 e agropecuário hoje) só conta se ao menos 4 dos 8
-// vizinhos também forem convertidos. Tira o ruído dos mapas anuais (faixas de 1 pixel na borda entre classes e pixels
-// soltos) e mantém as aberturas de verdade (a borda reta de uma área aberta tem 5 vizinhos convertidos).
+// Filtro de vizinhança, um por período: o pixel convertido (nativo no ano de referência e agropecuário hoje) só conta se
+// ao menos 4 dos 8 vizinhos também forem convertidos no mesmo período. Tira o ruído dos mapas anuais (faixas de 1 pixel
+// na borda entre classes e pixels soltos) e mantém as aberturas de verdade (a borda reta de uma área aberta tem 5
+// vizinhos convertidos). Primeiro 2008, que apaga o uso de hoje do pixel descartado (igual à versão só com 2008); depois
+// 2020, que apaga só as marcas de 2020: a borda de uma abertura antiga não vira abertura recente.
 const MIN_VIZINHOS = 4
-const conv = new Uint8Array(256)
-for (let c = 0; c < 256; c++) conv[c] = (c & (NATIVA08 | NATIVA20)) && (c & AGRO_HOJE) ? 1 : 0
-const filtrados = filtrarVizinhanca(R, G, conv, MIN_VIZINHOS, ~(AGRO_HOJE | ABERTURA_HOJE) & 255)
-console.log(`filtro de vizinhança: ${(filtrados / 1e6).toFixed(1)} milhões de pixels convertidos descartados como ruído (${seg()})`)
+const marcados = teste => { const t = new Uint8Array(256); for (let c = 0; c < 256; c++) t[c] = teste(c) ? 1 : 0; return t }
+const filtrados08 = filtrarVizinhanca(R, G, marcados(c => (c & NATIVA08) && agroHoje(c)), MIN_VIZINHOS, ~HOJE_BITS & 255)
+const filtrados20 = tif2020 ? filtrarVizinhanca(R, G, marcados(c => (c & NATIVA20) && agroHoje(c)), MIN_VIZINHOS, ~(MATA20 | NATIVA20) & 255) : 0
+console.log(`filtro de vizinhança: ${(filtrados08 / 1e6).toFixed(1)} milhões de pixels convertidos depois de 2008${tif2020 ? ` e ${(filtrados20 / 1e6).toFixed(1)} milhões depois de 2020` : ''} descartados como ruído (${seg()})`)
 
 // Campos gravados por imóvel/município, em hectares de pixels (o servidor ajusta à área declarada pelo campo "total"):
 //   agro2008 / lavoura2008 / nativa2008  uso em 2008 (agro = lavoura, pastagem plantada, silvicultura ou mosaico)
-//   mataConv*        mata nativa no ano de referência que hoje tem uso agropecuário (qualquer um)
+//   mataConv2008     mata nativa em 2008 que hoje tem uso agropecuário (qualquer um)
+//   mataConv2020     mata nativa em 2020 que hoje é lavoura, silvicultura ou pastagem plantada. Fica de fora o mosaico de
+//                    usos: em 5 anos, mata → mosaico é quase sempre a borda do fragmento oscilando entre os mapas anuais
+//                    (no RS foi 62% da mata "convertida" depois de 2020)
 //   nativaConv*      vegetação nativa (mata ou campo) no ano de referência que hoje é lavoura ou silvicultura
 //   nativaPastagem2008  nativa em 2008 que hoje aparece como pastagem plantada ou mosaico: no Pampa muitas vezes é o
 //                    mesmo campo pastejado classificado de outro jeito, por isso fica só como informação
 const CAMPOS_HIST = ['agro2008', 'lavoura2008', 'nativa2008', 'mataConv2008', 'nativaConv2008', 'mataConv2020', 'nativaConv2020', 'nativaPastagem2008', 'total']
 const regra = [
   c => c & AGRO08, c => c & LAVOURA08, c => c & NATIVA08,
-  c => (c & MATA08) && (c & AGRO_HOJE), c => (c & NATIVA08) && (c & ABERTURA_HOJE),
-  c => (c & MATA20) && (c & AGRO_HOJE), c => (c & NATIVA20) && (c & ABERTURA_HOJE),
-  c => (c & NATIVA08) && (c & AGRO_HOJE) && !(c & ABERTURA_HOJE), () => true
+  c => (c & MATA08) && agroHoje(c), c => (c & NATIVA08) && aberturaHoje(c),
+  c => (c & MATA20) && semMosaicoHoje(c), c => (c & NATIVA20) && aberturaHoje(c),
+  c => (c & NATIVA08) && agroHoje(c) && !aberturaHoje(c), () => true
 ]
 const resumir = soma => {
   const v = new Float64Array(CAMPOS_HIST.length)
@@ -109,5 +119,5 @@ const municipios = {}
 for (const f of malha.features) municipios[f.properties.code] = [...resumir(contarNaGrade(R, G, f.geometry, 256, peso))].map((x, k) => (sem2020(k) ? null : Math.round(x)))
 const anos = { base: 2008, corte: tif2020 ? 2020 : null, atual: m.ano }
 const fonte = `MapBiomas, Coleção ${m.colecao}, cobertura e uso da terra ${[2008, tif2020 && 2020, m.ano].filter(Boolean).join(', ')} (30 m), comparação dos mapas anuais`
-const tam = gravarTsv(path.join(dirGeo, 'mapbiomas-historico.tsv.gz'), { fonte, anos, colecao: m.colecao, campos: CAMPOS_HIST, filtro: `pixel convertido com ao menos ${MIN_VIZINHOS} dos 8 vizinhos convertidos`, municipios, geradoEm: new Date().toISOString() }, linhas)
+const tam = gravarTsv(path.join(dirGeo, 'mapbiomas-historico.tsv.gz'), { fonte, anos, colecao: m.colecao, campos: CAMPOS_HIST, filtro: `pixel convertido com ao menos ${MIN_VIZINHOS} dos 8 vizinhos convertidos no mesmo período`, mata2020: 'lavoura, silvicultura ou pastagem plantada hoje (sem mosaico de usos)', municipios, geradoEm: new Date().toISOString() }, linhas)
 console.log(`gravado data/geo/mapbiomas-historico.tsv.gz (${(tam / 1048576).toFixed(1)} MB, ${seg()})`)
