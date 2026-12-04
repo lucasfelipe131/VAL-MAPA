@@ -145,21 +145,25 @@ async function sugerir(texto) {
   }
   if (window.valPesquisa && (/\?\s*$/.test(texto) || texto.trim().split(/\s+/).length >= 5)) itens.unshift({ tipo: 'ia', grupo: 'VAL', ico: ICO.ia, titulo: `Perguntar à VAL:“${texto.trim().slice(0, 90)}”`, sub: 'Cruza imóveis, produtores, empresas e municípios e marca no mapa (Q)', q: texto.trim() })
   const nomeNaBase = !/\d/.test(texto) && n.replace(/[^a-z]/g, '').length >= 3
-  if (nomeNaBase) itens.push({ tipo: 'carregando', grupo: 'Nome no registro do imóvel (CAR/SIGEF)', ico: ICO.terra, titulo: 'Procurando na base do RS…', sub: '' })
+  const GRUPO_NOME = 'Áreas com o nome (registro, Censo 2022, mapas)'
+  if (nomeNaBase) itens.push({ tipo: 'carregando', grupo: GRUPO_NOME, ico: ICO.terra, titulo: 'Procurando o nome em todos os rastros…', sub: '' })
   mostrarSug(itens)
   if (!nomeNaBase) return
   try {
     const r = await V.api(`/api/geo/nome?q=${encodeURIComponent(texto.trim())}&municipio=`)
     if (id !== I.seq || q.value.trim() !== texto.trim()) return
     const base = itens.filter(i => i.tipo !== 'carregando')
-    const grupo = 'Nome no registro do imóvel (CAR/SIGEF)'
-    if (!r.itens.length) base.push({ tipo: 'vazio', grupo, ico: ICO.terra, titulo: 'Nenhuma área com esse nome', sub: 'Nem todo imóvel tem o nome do dono no registro' })
-    for (const it of r.itens.slice(0, 5)) base.push({ tipo: 'imovel', grupo, ico: ICO.terra, titulo: window.valGeo.rotulo(it), sub: `${it.fonte} · ${it.municipio} · ${fmt(it.areaHa)} ha${it.potencialT?.anoBom ? ` · ~${fmt(it.potencialT.anoBom)} t/ano` : ''}`, tag: REL[it.relacao] || '', risco: it.socioambiental?.nivel, item: it })
-    if (r.itens.length > 1) base.push({ tipo: 'nome-todos', grupo, ico: ICO.lista, titulo: `Ver as ${fmt(r.total)} áreas no painel`, sub: 'Com pins, seleção, soma do potencial e vínculo', q: texto.trim() })
+    const grupo = GRUPO_NOME, pontos = r.pontos || []
+    if (!r.itens.length && !pontos.length) base.push({ tipo: 'vazio', grupo, ico: ICO.terra, titulo: 'Nenhuma área com esse nome', sub: 'Procurei no registro, no Censo 2022, no OpenStreetMap e nos cadastros: tente o sobrenome ou outra grafia' })
+    // a pista que trouxe a área (o nome no Censo, no mapa, na matrícula…), curta
+    const pista = it => { const m = it.motivos?.find(x => x.fonte !== 'SIGEF' && x.fonte !== 'CAR') || it.motivos?.[0]; return m ? ` · ${m.fonte}: ${m.texto.split(' · ')[0]}` : '' }
+    for (const it of r.itens.slice(0, 5)) base.push({ tipo: 'imovel', grupo, ico: ICO.terra, titulo: window.valGeo.rotulo(it), sub: `${it.fonte} · ${it.municipio} · ${fmt(it.areaHa)} ha${pista(it)}`.slice(0, 140), tag: REL[it.relacao] || '', risco: it.socioambiental?.nivel, item: it })
+    for (const p of pontos.slice(0, r.itens.length >= 4 ? 1 : 3)) base.push({ tipo: 'coord', grupo, ico: ICO.alvo, titulo: p.nome, sub: `${p.fonte} · ${p.municipio}${p.detalhe ? ` · ${p.detalhe}` : ''} · fora dos imóveis`.slice(0, 140), lat: p.ponto[1], lng: p.ponto[0] })
+    if (r.itens.length + pontos.length > 1) base.push({ tipo: 'nome-todos', grupo, ico: ICO.lista, titulo: `Ver ${r.itens.length ? `as ${fmt(r.total)} áreas` : 'tudo'}${pontos.length ? ` e ${fmt(pontos.length)} rastros` : ''} no painel`, sub: 'Com a pista de cada área, pins, seleção, soma do potencial e vínculo', q: texto.trim() })
     mostrarSug(base)
   } catch (e) {
     if (id !== I.seq) return
-    mostrarSug(itens.filter(i => i.tipo !== 'carregando').concat([{ tipo: 'vazio', grupo: 'Nome no registro do imóvel (CAR/SIGEF)', ico: ICO.terra, titulo: 'Base de imóveis indisponível agora', sub: e.message }]))
+    mostrarSug(itens.filter(i => i.tipo !== 'carregando').concat([{ tipo: 'vazio', grupo: GRUPO_NOME, ico: ICO.terra, titulo: 'Base de imóveis indisponível agora', sub: e.message }]))
   }
 }
 function mostrarSug(itens) {

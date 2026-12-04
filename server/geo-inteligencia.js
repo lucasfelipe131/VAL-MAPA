@@ -17,6 +17,7 @@ import { createGeoIA } from './geo-ia.js'
 import { perimetro, memorial, usoDoSolo, kml, geojson, gpx, csvVertices, memorialHtml, zip, shapefileZip } from './geo-exportar.js'
 import { createRasterMB, usoMapBiomas, resumoCobertura, CLASSES_MB, GRUPOS_MB } from './geo-mapbiomas.js'
 import { createLeitorMatricula, analisarMatricula, juntarEnroscos, TIPOS_ARQ_MATRICULA, MAX_MATRICULA, MAX_ARQUIVOS } from './geo-matricula.js'
+import { createRastros } from './geo-rastros.js'
 
 // ---------------------------------------------------------------------------------------------
 // Funções puras (testadas em test/geo-inteligencia.test.js)
@@ -45,7 +46,26 @@ export function normMats(value) {
 const GENERICOS = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'a', 'o', 'em', 'fazenda', 'faz', 'fda', 'sitio', 'estancia', 'granja', 'chacara', 'parte', 'gleba', 'lote', 'area', 'parcela', 'remanescente', 'imovel', 'rural', 'agropecuaria', 'ltda', 'me', 'epp', 'sa', 'outros', 'outro', 'espolio', 'e/ou', 'matricula', 'mat', 'n',
   'familia', 'grupo', 'irmaos', 'irmao', 'herdeiros', 'herdeiro', 'sucessao', 'sucessores', 'condominio', 'cia', 'filho', 'filha', 'neto', 'neta', 'junior', 'jr', 'sobrinho'])
 export const slugNome = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-export const tokensNome = s => slugNome(s).split(' ').filter(t => t.length >= 2 && !GENERICOS.has(t) && !/^\d+$/.test(t))
+// abreviações comuns nos cadastros ("Faz. Sta. Maria", "N. Sra. Aparecida", "Fco.")
+const ABREV = { sta: 'santa', sto: 'santo', sra: 'senhora', sr: 'senhor', fco: 'francisco', gja: 'granja', est: 'estancia' }
+export const tokensNome = s => slugNome(s).split(' ').map(t => ABREV[t] || t).filter(t => t.length >= 2 && !GENERICOS.has(t) && !/^\d+$/.test(t))
+// Som do nome: grafias que soam igual no RS (sobrenomes alemães e italianos, nomes com h, y, w, z…) viram a mesma
+// chave: Schmidt = Smidt = Schmitt, Schneider = Snaider, Wagner = Vagner, Souza = Sousa, Hoffmann = Hofman,
+// Mueller = Müller, Becker = Beker, Ceolin = Ceolim, Manoel = Manuel, Thomaz = Tomas.
+const SONS = new Map()
+export function somNome(t) {
+  let s = SONS.get(t); if (s !== undefined) return s
+  s = somCalc(String(t)); if (SONS.size > 400000) SONS.clear(); SONS.set(t, s); return s
+}
+function somCalc(t) {
+  return t.replace(/^h/, '').replace(/oel(?=$|[^a-z])/g, 'uel')
+    .replace(/ph/g, 'f').replace(/th/g, 't').replace(/sch/g, 's').replace(/sh/g, 's').replace(/ch/g, 'x')
+    .replace(/ck/g, 'k').replace(/qu/g, 'k').replace(/q/g, 'k').replace(/c(?=[eiy])/g, 's').replace(/c/g, 'k')
+    .replace(/g(?=[ei])/g, 'j').replace(/w/g, 'v').replace(/y/g, 'i').replace(/z/g, 's').replace(/dt/g, 't').replace(/ts/g, 's')
+    .replace(/ei/g, 'ai').replace(/ie/g, 'i').replace(/oe/g, 'o').replace(/ue/g, 'u').replace(/ae/g, 'e')
+    .replace(/lh/g, 'li').replace(/nh/g, 'ni').replace(/h/g, '')
+    .replace(/m(?=[bp])/g, 'n').replace(/([a-z])\1+/g, '$1').replace(/m$/, 'n')
+}
 
 // Distância de edição (com troca de letras vizinhas), parando cedo acima de `max`.
 function distancia(a, b, max) {
@@ -74,6 +94,8 @@ export function casarPalavra(w, x) {
     const max = Math.min(w.length, x.length) >= 8 ? 2 : 1
     if (distancia(w, x, max) <= max) return 0.9
   }
+  // mesmo som (Smidt ≈ Schmidt, Vagner ≈ Wagner): 4+ letras e a chave com 3+ letras
+  if (w.length >= 4 && x.length >= 4) { const s = somNome(w); if (s.length >= 3 && s === somNome(x)) return 0.9 }
   return 0
 }
 // Compara a busca com o nome do registro: quais palavras casaram, se alguma só pela grafia parecida, e a pontuação
@@ -111,6 +133,8 @@ export function lerBinario(request, max) {
   })
 }
 const ORDEM_REL = { nome: 0, parecido: 1, parcial: 2, sobrenome: 3 }
+// busca que começa por tipo de imóvel ("Fazenda do Coqueiro", "Sítio Paraíso"): é nome de fazenda, não sobrenome
+export const ehFazenda = s => /^(fazenda|faz|sitio|granja|gja|estancia|chacara|cabanha|agropecuaria|haras|rancho|recanto)\b/.test(slugNome(s))
 const SOBRENOME_RARO = 40   // registros na base com a palavra; acima disso um sobrenome sozinho não identifica
 
 // Ponto dentro de Polygon/MultiPolygon GeoJSON (furos descontados).
@@ -467,7 +491,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     return carregando
   }
   // no servidor: carrega a base logo depois de subir e, em seguida, monta os produtores da base (empresas incluídas)
-  if (aquecer) setTimeout(() => carregarAsync().then(() => setTimeout(() => { try { prospectos() } catch (e) { console.error('Produtores da base:', e.message) } }, 500)).catch(e => console.error('Motor geo:', e.message)), 1500)
+  if (aquecer) setTimeout(() => carregarAsync().then(() => setTimeout(() => { try { prospectos(); const t = Date.now(), i = rastros.info(); if (i) console.log(`Rastros de nomes: ${i.total} (Censo 2022, OpenStreetMap, estradas e localidades) em ${Date.now() - t} ms`) } catch (e) { console.error('Produtores da base:', e.message) } }, 500)).catch(e => console.error('Motor geo:', e.message)), 1500)
 
   function* montar(acc, t0) {
     const cab = juntarCabecalhos(acc.cabs), imoveis = acc.imoveis, geom = acc.geom
@@ -492,10 +516,13 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
           const k = `${x}|${y}`; if (!grade.has(k)) grade.set(k, []); grade.get(k).push(r)
         }
     }
+    // som de cada palavra → palavras (acha "Vagner" em "Wagner", "Elena" em "Helena", que mudam a inicial)
+    const porSom = new Map()
+    for (const w of porToken.keys()) { const s = somNome(w); if (s.length < 3) continue; let l = porSom.get(s); if (!l) porSom.set(s, (l = [])); l.push(w) }
     // parcelas de cada CAR (para expandir vínculos e mostrar)
     for (const r of imoveis) if (r.lk && porId.has(r.lk)) (porId.get(r.lk).parcelas ||= []).push(r.id)
     const moduloHa = modulosPorMunicipio(imoveis)   // tamanho do módulo fiscal (ha) em cada município
-    const b = { cab, mercado, mercadoPorCodigo, imoveis, porId, porMat, grade, freq, porToken, geom, moduloHa, carregadoEm: new Date().toISOString(), ms: Date.now() - t0 }
+    const b = { cab, mercado, mercadoPorCodigo, imoveis, porId, porMat, grade, freq, porToken, porSom, geom, moduloHa, carregadoEm: new Date().toISOString(), ms: Date.now() - t0 }
     console.log(`Motor geo: ${imoveis.length} imóveis de ${acc.cabs.length} arquivo(s) carregados em ${b.ms} ms`)
     return b
   }
@@ -552,7 +579,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   //   só o último sobrenome casando (igual) entra quando ele é raro na base (até SOBRENOME_RARO registros): o do
   //   meio ("de Souza") e os comuns ("Machado") trazem gente de outras famílias. Uma palavra só ("Família Seibt"
   //   vira "seibt") é tratada como sobrenome quando é comum, para entrar no limite.
-  function buscarNome(texto, municipio, minimo = 0.66, { estrito = false } = {}) {
+  function buscarNome(texto, municipio, minimo = 0.66, { estrito = false, fazenda = ehFazenda(texto) } = {}) {
     const b = carregar(), cod = codigoDe(b, municipio), q = tokensNome(texto)
     if (!q.length) return { tokens: q, itens: [], municipio: cod }
     const ultimo = q[q.length - 1], ultimoRaro = (b.freq.get(ultimo) || 0) <= SOBRENOME_RARO
@@ -560,7 +587,10 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     // candidatos: só os registros com alguma palavra que casa com uma palavra buscada (mesma inicial, então dá para
     // filtrar o vocabulário antes de comparar); evita percorrer a base inteira a cada busca
     const candidatos = new Set()
-    for (const w of q) for (const [x, lista] of b.porToken) if (x[0] === w[0] && casarPalavra(w, x)) for (const r of lista) candidatos.add(r)
+    for (const w of q) {
+      for (const [x, lista] of b.porToken) if (x[0] === w[0] && casarPalavra(w, x)) for (const r of lista) candidatos.add(r)
+      if (w.length >= 4) for (const x of b.porSom?.get(somNome(w)) || []) if (x.length >= 4) for (const r of b.porToken.get(x)) candidatos.add(r)
+    }
     for (const r of candidatos) {
       if (estrito && cod && r.mun !== cod) continue
       if (!r.tok.length) continue
@@ -569,7 +599,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       if (!c.s || !c.casou.some(v => v === 1)) continue
       const n = c.casou.filter(Boolean).length, primeiro = c.casou[0] > 0
       let relacao = null
-      if (n === q.length) relacao = q.length === 1 && !ultimoRaro ? 'sobrenome' : c.aproximado ? 'parecido' : 'nome'
+      if (n === q.length) relacao = q.length === 1 && !ultimoRaro && !fazenda ? 'sobrenome' : c.aproximado ? 'parecido' : 'nome'
       else if (c.s >= minimo && n >= 2) relacao = primeiro ? 'parcial' : 'sobrenome'
       else if (q.length >= 2 && !primeiro && ultimoRaro && r.tok.includes(ultimo)) relacao = 'sobrenome'
       if (relacao) achados.push({ r, s: c.s, relacao, noMunicipio: !cod || r.mun === cod })
@@ -603,12 +633,73 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     }
   }
 
+  // --- busca por nome em tudo que deixa rastro ---------------------------------------------------------------------
+  const rastros = createRastros({ dataDir, tokensNome, compararNome, casarPalavra, somNome })
+  const FONTES_PROSP = { conab: 'armazém (CONAB)', cnpj: 'empresa ou sócio (CNPJ)', outorga: 'outorga de água (ANA)' }
+  // Junta as pistas de um nome (de fazenda, sobrenome ou nome) e devolve os imóveis com o motivo de cada um:
+  //   SIGEF           o nome está no registro da parcela
+  //   Censo 2022      um estabelecimento rural com o nome cai dentro do imóvel (IBGE, CNEFE)
+  //   OpenStreetMap   uma fazenda com o nome cai dentro do imóvel
+  //   Produtores da base  pessoa ou empresa com o nome ligada ao imóvel por armazém, CNPJ ou outorga
+  //   Matrícula lida  o nome é de um proprietário numa matrícula lida no Geomap
+  // Rastros que não caem em imóvel (e estradas/localidades com o nome) voltam como pontos. O município só ordena.
+  async function buscarTudo(texto, municipio, { minimo = 0.66, estrito = false } = {}) {
+    const b = carregar(), base = buscarNome(texto, municipio, minimo, { estrito }), cod = base.municipio, codOk = cod && cod !== '__nenhum__' ? cod : ''
+    const q = base.tokens, porImovel = new Map(), pontos = []
+    if (!q.length) return { ...base, itens: [], pontos }
+    const pegar = (r, relacao, s, motivo) => {
+      if (!r || (estrito && codOk && r.mun !== codOk)) return
+      let x = porImovel.get(r.id)
+      if (!x) porImovel.set(r.id, (x = { r, relacao, s, noMunicipio: !codOk || r.mun === codOk, motivos: [] }))
+      else if (ORDEM_REL[relacao] < ORDEM_REL[x.relacao] || (relacao === x.relacao && s > x.s)) Object.assign(x, { relacao, s })
+      if (motivo && x.motivos.length < 6 && !x.motivos.some(m => m.fonte === motivo.fonte && m.texto === motivo.texto)) x.motivos.push(motivo)
+    }
+    const ponto = (p) => { if (pontos.length < 80 && !(estrito && codOk && p.codigoIbge !== codOk)) pontos.push({ ...p, municipio: b.cab.municipios[p.codigoIbge] || '' }) }
+    // 1) nome no registro do imóvel
+    for (const a of base.itens) pegar(a.r, a.relacao, a.s, { fonte: a.r.f === 'CAR' ? 'CAR' : 'SIGEF', texto: `nome da ${a.r.f === 'CAR' ? 'área' : 'parcela'}: “${a.r.nome}”` })
+    // 2) Censo 2022 e OpenStreetMap (ponto dentro do imóvel); estradas e localidades viram pontos
+    for (const t of rastros.buscar(texto, { cod: codOk, fazenda: ehFazenda(texto) }).itens) {
+      const motivo = { fonte: t.fonte, texto: `“${t.nome}”${t.detalhe ? ` · ${t.detalhe}` : ''}` }
+      const rs = t.tipo === 'v' || t.tipo === 'l' ? [] : t.imoveis.map(id => b.porId.get(id)).filter(Boolean)
+      if (rs.length) for (const r of rs) pegar(r, t.relacao, t.s, motivo)
+      else ponto({ tipo: t.tipo, fonte: t.fonte, nome: t.nome, detalhe: t.detalhe, codigoIbge: t.mun, ponto: t.ponto, relacao: t.relacao, imoveisPerto: t.imoveis.length })
+    }
+    // 3) produtores da base com fonte além do SIGEF (armazém, CNPJ, outorga): as áreas ligadas a eles
+    const pros = prospectos(); pros.tok ||= pros.lista.map(p => tokensNome(p.nome))
+    pros.lista.forEach((p, k) => {
+      const extra = Object.entries(FONTES_PROSP).filter(([f]) => p.fontes[f] > 0).map(([, rot]) => rot); if (!extra.length) return
+      const c = compararNome(q, pros.tok[k]); if (!c.s || !c.casou.some(v => v === 1)) return
+      const n = c.casou.filter(Boolean).length, relacao = n === q.length ? (q.length === 1 ? 'sobrenome' : c.aproximado ? 'parecido' : 'nome') : (c.s >= minimo && n >= 2 && c.casou[0] > 0 ? 'parcial' : null)
+      if (!relacao) return
+      const motivo = { fonte: 'Produtores da base', texto: `${p.nome} · ${extra.join(', ')}` }
+      if (p.areas.length) for (const id of p.areas.slice(0, 8)) pegar(b.porId.get(id), relacao, c.s, motivo)
+      else if (p.ponto) ponto({ tipo: 'p', fonte: 'Produtores da base', nome: p.nome, detalhe: extra.join(', '), codigoIbge: p.mun, ponto: p.ponto, relacao, produtorBase: p.id })
+    })
+    // 4) proprietários de matrículas lidas no Geomap
+    for (const m of await store.all('matriculas').catch(() => [])) {
+      if (m.status !== 'pronto') continue
+      for (const dono of m.laudo?.proprietarios || []) {
+        const c = compararNome(q, tokensNome(dono.nome)); if (!c.s || c.casou.filter(Boolean).length < q.length || !c.casou.some(v => v === 1)) continue
+        const motivo = { fonte: 'Matrícula lida', texto: `proprietário ${dono.nome}${m.laudo?.imovel?.matricula ? ` · matrícula ${m.laudo.imovel.matricula}` : ''}` }
+        for (const id of new Set([m.imovelId, ...(m.imoveis || []).map(x => x.id)].filter(Boolean))) pegar(b.porId.get(id), c.aproximado ? 'parecido' : 'nome', c.s, motivo)
+      }
+    }
+    // a parcela SIGEF cujo CAR também veio fica junto do CAR (os motivos dela passam para ele)
+    for (const x of porImovel.values()) { const car = x.r.dup && porImovel.get(x.r.lk); if (car) { for (const mo of x.motivos) if (car.motivos.length < 6 && !car.motivos.some(m => m.fonte === mo.fonte && m.texto === mo.texto)) car.motivos.push(mo); x.fora = true } }
+    const fontesDe = x => new Set(x.motivos.map(m => m.fonte)).size
+    const itens = [...porImovel.values()].filter(x => !x.fora)
+      .sort((x, y) => ORDEM_REL[x.relacao] - ORDEM_REL[y.relacao] || fontesDe(y) - fontesDe(x) || (y.noMunicipio - x.noMunicipio) || y.s - x.s || (y.r.lav || y.r.a) - (x.r.lav || x.r.a))
+    let nSob = 0
+    const limitados = itens.filter(a => a.relacao !== 'sobrenome' || ++nSob <= 80)
+    return { tokens: q, itens: limitados.slice(0, 300), pontos, municipio: cod, sobrenomeCortado: nSob > 80 ? nSob : 0 }
+  }
+
   // Sugestões de áreas para um produtor do VAL: pelo nome (região toda, o município dele primeiro) e pelo ponto do
   // cadastro (quando o ponto foi marcado no mapa). Nunca vincula sozinho: o ponto pode estar na sede, num silo ou
   // na área de outro dono, e o nome pode ser de parente.
   async function sugestoes(producer, jaVinculados = new Set()) {
     const fora = x => !jaVinculados.has(x.r.id)
-    const nome = buscarNome(producer.name, producer.municipality).itens.filter(fora)
+    const nome = (await buscarTudo(producer.name, producer.municipality)).itens.filter(fora)
     const lat = producer.lat === null || producer.lat === '' ? NaN : Number(producer.lat), lng = producer.lng === null || producer.lng === '' ? NaN : Number(producer.lng)
     // ponto aproximado (centro do município) não diz nada sobre a terra
     const temPonto = Number.isFinite(lat) && Number.isFinite(lng) && producer.locationPrecision !== 'municipality'
@@ -1058,14 +1149,16 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
   async function buscarNomeGeral({ nome, municipio = '' }) {
     const b = carregar(), ctx = await clientes(), cod = municipio ? codigoDe(b, municipio) : ''
-    const imoveis = buscarNome(nome, municipio).itens.slice(0, 15).map(x => ({ ...compacto(x.r, ctx.vinc, ctx.nomes), relacaoComONome: x.relacao }))
+    const tudo = await buscarTudo(nome, municipio)
+    const imoveis = tudo.itens.slice(0, 15).map(x => ({ ...compacto(x.r, ctx.vinc, ctx.nomes), relacaoComONome: x.relacao, pistas: x.motivos.map(m => `${m.fonte}: ${m.texto}`) }))
+    const rastrosSemImovel = tudo.pontos.slice(0, 15).map(p => ({ fonte: p.fonte, nome: p.nome, detalhe: p.detalhe, municipio: p.municipio, lat: p.ponto[1], lng: p.ponto[0], relacaoComONome: p.relacao }))
     const q = tokensNome(nome)
     const val = ctx.produtores.filter(p => { const c = compararNome(q, tokensNome(p.name)); return c.casou.length && c.casou.every(v => v > 0) }).slice(0, 10).map(p => ({ id: p.id, nome: p.name, municipio: p.municipality }))
     const pros = prospectos().lista.filter(p => (!cod || p.mun === cod) && compararNome(q, tokensNome(p.nome)).casou.every(v => v === 1)).slice(0, 15).map(p => resumoProspecto(p, ctx.clienteDe(p)))
     const emp = empresas.buscar({ q: nome, municipios: cod ? [cod] : [], limite: 10 })
     const emb = Object.entries(responsaveis?.itens || {}).filter(([, e]) => (!cod || e.municipio === cod) && compararNome(q, tokensNome(e.nome)).casou.every(v => v === 1)).slice(0, 10)
       .map(([k, e]) => ({ termo: k.split('|')[1], nome: e.nome, municipio: b.cab.municipios[e.municipio] || e.municipio, data: e.data, descricao: e.descricao.slice(0, 200) }))
-    return { imoveisPeloNomeDaArea: imoveis, produtoresDaBase: pros, empresas: emp ? emp.itens.map(e => ({ ...e, socios: (e.socios || []).slice(0, 8) })) : 'base de empresas não carregada', produtoresVal: val, embargosIbama: emb }
+    return { imoveisComPistaDoNome: imoveis, rastrosSemImovel, produtoresDaBase: pros, empresas: emp ? emp.itens.map(e => ({ ...e, socios: (e.socios || []).slice(0, 8) })) : 'base de empresas não carregada', produtoresVal: val, embargosIbama: emb }
   }
   function mercadoCompacto(nome) {
     const m = base.mercado[nome]; if (!m) return null
@@ -1406,12 +1499,12 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     if ((rota === 'matricula' || rota === 'nome') && method === 'GET') {
       const municipio = String(url.searchParams.get('municipio') || '')
       const res = rota === 'matricula' ? buscarMatricula(url.searchParams.get('numero') || '', municipio)
-        : buscarNome(url.searchParams.get('q') || '', municipio, Number(url.searchParams.get('minimo') || 0.66), { estrito: url.searchParams.get('estrito') === '1' })
+        : await buscarTudo(String(url.searchParams.get('q') || '').slice(0, 120), municipio, { minimo: Number(url.searchParams.get('minimo') || 0.66), estrito: url.searchParams.get('estrito') === '1' })
       const vinc = await mapaVinculos()
       const comGeo = url.searchParams.get('geometria') === '1'
-      const itens = res.itens.map(x => (x.r ? { ...resumo(x.r, vinc), pontuacao: x.s, confianca: confianca(x.s), relacao: x.relacao, noMunicipio: x.noMunicipio } : resumo(x, vinc)))
+      const itens = res.itens.map(x => (x.r ? { ...resumo(x.r, vinc), pontuacao: x.s, confianca: confianca(x.s), relacao: x.relacao, noMunicipio: x.noMunicipio, motivos: x.motivos || [] } : resumo(x, vinc)))
       const soma = itens.reduce((s, i) => ({ areaHa: s.areaHa + (i.areaHa || 0), lavouraHa: s.lavouraHa + i.lavouraHa, anoBom: s.anoBom + i.potencialT.anoBom }), { areaHa: 0, lavouraHa: 0, anoBom: 0 })
-      const corpo = { busca: rota === 'matricula' ? { numeros: res.numeros, municipio } : { palavras: res.tokens, municipio, sobrenomeCortado: res.sobrenomeCortado || 0 }, total: itens.length, soma: { areaHa: Math.round(soma.areaHa), lavouraHa: Math.round(soma.lavouraHa), potencialAnoBomT: arred(soma.anoBom) }, itens }
+      const corpo = { busca: rota === 'matricula' ? { numeros: res.numeros, municipio } : { palavras: res.tokens, municipio, sobrenomeCortado: res.sobrenomeCortado || 0 }, total: itens.length, ...(res.pontos ? { pontos: res.pontos } : {}), soma: { areaHa: Math.round(soma.areaHa), lavouraHa: Math.round(soma.lavouraHa), potencialAnoBomT: arred(soma.anoBom) }, itens }
       if (!comGeo) return json(response, 200, corpo)
       response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
       const feats = itens.slice(0, 300).map(i => `{"type":"Feature","id":${JSON.stringify(i.id)},"properties":${JSON.stringify(i)},"geometry":${base.geom.get(i.id)}}`)
@@ -1606,6 +1699,6 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     throw domainError('Rota não encontrada.', 404)
   }
 
-  return { handle, aguardarMatricula: idm => leituras.get(idm) || Promise.resolve(), carregar, carregarAsync, buscarMatricula, buscarNome, buscarPonto, sugestoes, naJanela, potencialProdutor, prospectos, detalheImovel, ia,
+  return { handle, aguardarMatricula: idm => leituras.get(idm) || Promise.resolve(), carregar, carregarAsync, buscarMatricula, buscarNome, buscarTudo, buscarPonto, sugestoes, naJanela, potencialProdutor, prospectos, detalheImovel, ia,
     consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, referencias } }
 }
