@@ -1,6 +1,8 @@
 // VAL Geomap — relatórios para imprimir ou salvar em PDF.
 //   /relatorio.html?produtor=<id>     ficha do produtor: áreas, potencial, porte, socioambiental, histórico, documentos
 //   /relatorio.html?municipio=<nome>  município: potencial, mercado, porte dos imóveis, carteira, oportunidades, alertas
+//   /relatorio.html?eudr=<produtor>   dossiê EUDR: parecer por área e o arquivo GeoJSON para o TRACES
+//   /relatorio.html?eudr=areas&ids=a,b  dossiê EUDR de áreas avulsas (card do imóvel, seleção no mapa)
 const $ = s => document.querySelector(s)
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const fmt = (v, d = 0) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? '—' : Number(v).toLocaleString('pt-BR', { maximumFractionDigits: d }))
@@ -31,7 +33,8 @@ async function iniciar() {
     if (s.protected && !s.authenticated) return aviso('Entre no <a href="/">VAL Geomap</a> com a senha e abra o relatório de novo.', true)
     const boot = await api('/api/bootstrap')
     for (const g of ['commodities', 'relationships', 'intentStatuses', 'interactionKinds', 'priceUnits']) rot[g] = Object.fromEntries((boot.catalog?.[g] || []).map(i => [i.value, i.label]))
-    if (params.get('produtor')) await relatorioProdutor(params.get('produtor'), boot)
+    if (params.get('eudr')) await dossieEudr(params.get('eudr'), params.get('ids'))
+    else if (params.get('produtor')) await relatorioProdutor(params.get('produtor'), boot)
     else if (params.get('municipio')) await relatorioMunicipio(params.get('municipio'))
     else aviso('Abra o relatório pelo cadastro do produtor ou pelo painel do mapa do VAL Geomap.')
   } catch (e) { aviso(esc(e.message), true) }
@@ -254,6 +257,94 @@ async function mapaMunicipio(d, oport) {
   for (const x of d.socioambiental.imoveis.filter(x => x.socioambiental?.nivel === 'critico')) L.circleMarker([x.ponto[1], x.ponto[0]], { radius: 4, color: '#fff', weight: 1, fillColor: COR_NIVEL.critico, fillOpacity: 1 }).addTo(grupo)
   for (const x of oport) L.marker([x.ponto[1], x.ponto[0]], { icon: numero(x.n, 'oport') }).addTo(grupo)
   if (grupo.getLayers().length) mapa.fitBounds(grupo.getBounds(), { padding: [16, 16] })
+  await aguardarMapa(fundo)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dossiê EUDR: parecer por área (art. 3º e 9º do Regulamento (UE) 2023/1115) e o GeoJSON para o TRACES
+// ---------------------------------------------------------------------------------------------
+const NIVEL_EUDR = { bloqueio: 'Bloqueio', conferir: 'Conferir', ok: 'Sem impedimento' }
+const CLASSE_EUDR = { bloqueio: 'critico', conferir: 'atencao', ok: 'ok' }
+const COR_EUDR = { bloqueio: COR_NIVEL.critico, conferir: COR_NIVEL.atencao, ok: COR_NIVEL.ok }
+const seloEudr = n => `<span class="selo ${CLASSE_EUDR[n] || 'ok'}">${NIVEL_EUDR[n] || n}</span>`
+const plural = (n, um, varios) => `${fmt(n)} ${n === 1 ? um : varios}`
+async function dossieEudr(alvo, ids) {
+  const q = alvo === 'areas' ? `ids=${encodeURIComponent(ids || '')}` : `producerId=${encodeURIComponent(alvo)}`
+  let d
+  try { d = await api(`/api/geo/eudr?${q}`) } catch (e) { return aviso(esc(e.message), true) }
+  const t = d.totais, ref = d.referencia, arq = d.arquivo
+  const titulo = d.produtor ? d.produtor.nome : t.areas === 1 ? d.areas[0].titulo : `${t.areas} áreas selecionadas`
+  document.title = `${titulo} · Dossiê EUDR · VAL Geomap`
+  const areas = d.areas.map((a, i) => ({ ...a, n: i + 1 }))
+  const kb = b => (b < 1048576 ? `${fmt(b / 1024)} KB` : `${fmt(b / 1048576, 1)} MB`)
+  const baixar = (incluir, nome) => `/api/geo/eudr?${q}&formato=geojson${incluir ? '&incluir=todas' : ''}${nome ? '' : '&nome=0'}`
+  $('#relatorio').innerHTML = `
+    ${cabecalho('Dossiê EUDR · diligência devida', titulo, [d.produtor?.municipio ? `${d.produtor.municipio}${d.produtor.uf ? '/' + d.produtor.uf : ''}` : '', `Data de corte: ${dataBr(ref.corte + 'T12:00')}`, `Emitido em ${dataHora(d.geradoEm)}`])}
+    <section class="kpis">
+      ${kpi('Áreas analisadas', fmt(t.areas), `${fmt(t.areaHa)} ha no registro`)}
+      ${kpi('Sem impedimento', fmt(t.ok), 'nas bases públicas', false, t.ok ? 'nivel-ok' : '')}
+      ${kpi('Conferir', fmt(t.conferir), 'pedem documento ou imagem', false, t.conferir ? 'nivel-atencao' : '')}
+      ${kpi('Bloqueio', fmt(t.bloqueio), 'resolver antes de declarar', false, t.bloqueio ? 'nivel-critico' : '')}
+      ${kpi('Arquivo TRACES', plural(arq.areas, 'área', 'áreas'), `${fmt(arq.areaHa)} ha · ${kb(arq.bytes)}`)}
+    </section>
+    <section><p class="resumo">${resumoEudr(d, titulo)}</p></section>
+    <section class="eudr-arquivo"><h2>Arquivo para o sistema da UE (TRACES)</h2>
+      <p>GeoJSON no formato do sistema de informação da EUDR: polígono de cada área de produção em WGS 84, com 6 casas decimais, sem buracos e com as propriedades <code>ProducerName</code>, <code>ProducerCountry</code> (BR), <code>ProductionPlace</code> e <code>Area</code> (ha). Na declaração de diligência devida (DDS), envie o arquivo no campo de geolocalização.</p>
+      <div class="eudr-botoes">
+        <a class="botao" id="eudr-baixar" href="${esc(baixar(false, true))}" download>Baixar GeoJSON · ${plural(arq.areas, 'área sem bloqueio', 'áreas sem bloqueio')}</a>
+        ${t.bloqueio ? `<a class="botao sec" id="eudr-todas" href="${esc(baixar(true, true))}" download>Baixar com todas as ${fmt(t.areas)} áreas</a>` : ''}
+        ${d.produtor ? '<label class="eudr-nome"><input type="checkbox" id="eudr-com-nome" checked> levar o nome do produtor no arquivo</label>' : ''}
+      </div>
+      ${arq.acimaDoLimite ? `<p class="aviso-linha critico">O arquivo tem ${kb(arq.bytes)}, acima do limite de 25 MB por declaração: divida as áreas em mais de uma declaração.</p>` : ''}
+      <p class="nota">Por padrão o arquivo leva as áreas sem bloqueio; as que pedem conferência entram e devem ser checadas antes do envio. ${esc(ref.arquivo)}.</p>
+    </section>
+    <section><h2>Áreas no mapa</h2><div class="mapa" id="mapa"></div>
+      <p class="nota eudr-legenda"><i style="background:${COR_EUDR.ok}"></i>sem impedimento <i style="background:${COR_EUDR.conferir}"></i>conferir <i style="background:${COR_EUDR.bloqueio}"></i>bloqueio</p></section>
+    <section><h2>Parecer por área</h2>${areas.map(blocoAreaEudr).join('')}</section>
+    <section><h2>Referência e limites</h2>
+      <dl class="ficha">
+        <dt>Regulamento</dt><dd>${esc(ref.regulamento)}</dd>
+        <dt>Data de corte</dt><dd>${dataBr(ref.corte + 'T12:00')}: produto de área desmatada depois dessa data não pode entrar no mercado da UE (art. 3º, a)</dd>
+        <dt>Aplicação</dt><dd>${dataBr(ref.aplicacao.grandesEMedias + 'T12:00')} para empresas grandes e médias; ${dataBr(ref.aplicacao.microEPequenas + 'T12:00')} para micro e pequenas</dd>
+        <dt>Risco do país</dt><dd>${esc(ref.riscoPais.pais)}: risco ${esc(ref.riscoPais.nivel)} (${esc(ref.riscoPais.fonte)})</dd>
+        <dt>Desmatamento</dt><dd>INPE PRODES (supressão por ano, Mata Atlântica e Pampa) e comparação dos mapas do MapBiomas${d.fontes.historico ? ` (${esc(d.fontes.historico)})` : ''}</dd>
+        <dt>Legislação</dt><dd>Embargos do IBAMA e do ICMBio, terras indígenas (FUNAI), unidades de conservação (CNUC), situação do CAR (SICAR) e supressão depois de 22/07/2008, que pede autorização (Lei 12.651/2012)</dd>
+      </dl>
+      <p class="nota">É triagem com bases públicas, não certificação: a diligência devida e a declaração continuam sendo do operador. Não cobre direitos trabalhistas, tributários e contratuais, nem a consulta a povos e comunidades tradicionais; confira com documentos. Imagem de satélite recente e a autorização de supressão resolvem a maior parte dos itens "conferir".</p>
+    </section>
+    ${rodape({ fontes: d.fontes.imoveis, camadas: d.fontes.camadas, geradoEm: d.fontes.base, regiao: 'Rio Grande do Sul' })}`
+  const nome = $('#eudr-com-nome')
+  if (nome) nome.onchange = () => { $('#eudr-baixar').href = baixar(false, nome.checked); if ($('#eudr-todas')) $('#eudr-todas').href = baixar(true, nome.checked) }
+  await mapaEudr(areas)
+  pronto()
+}
+function resumoEudr(d, titulo) {
+  const t = d.totais, arq = d.arquivo
+  const partes = [t.ok && `<b>${plural(t.ok, 'sem impedimento', 'sem impedimento')}</b> nas bases públicas`, t.conferir && `<b>${fmt(t.conferir)} pede${t.conferir === 1 ? '' : 'm'} conferência</b>`, t.bloqueio && `<b>${fmt(t.bloqueio)} com bloqueio</b>`].filter(Boolean)
+  const bloq = d.areas.find(a => a.nivel === 'bloqueio')
+  const motivo = bloq ? bloq.criterios.flatMap(c => c.itens).find(i => i.status === 'bloqueio') : null
+  const um = { ok: '<b>não tem impedimento</b> nas bases públicas', conferir: '<b>pede conferência</b>', bloqueio: '<b>tem bloqueio</b>' }
+  const inicio = d.produtor ? `<b>${esc(titulo)}</b>: ` : ''
+  return (t.areas === 1 ? `${inicio}${d.produtor ? 'a' : 'A'} área analisada (${fmt(t.areaHa)} ha) ${um[d.areas[0].nivel]}.`
+    : `${inicio}${d.produtor ? 'd' : 'D'}as ${plural(t.areas, 'área analisada', 'áreas analisadas')} (${fmt(t.areaHa)} ha), ${partes.join(', ')}.`)
+    + (motivo ? ` Principal bloqueio, em ${esc(bloq.titulo)}: ${esc(motivo.texto.charAt(0).toLowerCase() + motivo.texto.slice(1))}.` : '')
+    + ` O arquivo para o TRACES leva ${plural(arq.areas, 'área', 'áreas')} (${fmt(arq.areaHa)} ha).`
+}
+function blocoAreaEudr(a) {
+  return `<article class="eudr-area ${CLASSE_EUDR[a.nivel]}">
+    <header><span class="num">${a.n}</span><div><b>${esc(a.titulo)}</b><small>${esc(a.fonte)} · ${esc(a.municipio)} · ${fmt(a.areaHa, 1)} ha${a.car ? ` · CAR ${esc(a.car)}${a.situacaoCar ? ` (${esc(a.situacaoCar.toLowerCase())})` : ''}` : ''}${a.matricula ? ` · mat. ${esc(matriculas(a.matricula))}` : ''}</small></div>${seloEudr(a.nivel)}</header>
+    ${a.criterios.map(c => `<div class="eudr-crit"><div class="eudr-crit-tit">${seloEudr(c.status)}<b>${esc(c.titulo)}</b><small>${esc(c.artigo)}</small></div>
+      <ul>${c.itens.map(i => `<li class="${CLASSE_EUDR[i.status]}">${esc(i.texto)}<small>fonte: ${esc(i.fonte)}</small></li>`).join('')}</ul></div>`).join('')}
+  </article>`
+}
+async function mapaEudr(areas) {
+  const { mapa, fundo } = novoMapa()
+  const grupo = L.featureGroup().addTo(mapa)
+  for (const a of areas) {
+    if (a.geometria) L.geoJSON(a.geometria, { style: { color: COR_EUDR[a.nivel], weight: 2.5, fillColor: COR_EUDR[a.nivel], fillOpacity: 0.2 } }).addTo(grupo)
+    if (a.ponto) L.marker([a.ponto[1], a.ponto[0]], { icon: numero(a.n) }).addTo(grupo)
+  }
+  if (grupo.getLayers().length) mapa.fitBounds(grupo.getBounds(), { padding: [24, 24], maxZoom: 15 })
   await aguardarMapa(fundo)
 }
 
