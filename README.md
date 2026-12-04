@@ -137,17 +137,19 @@ O script (uns 4 minutos) gera `data/geo/mapbiomas-imoveis.tsv.gz` (hectares por 
 | Nativa aberta para lavoura ou silvicultura | mata ou campo nativo em 2008 que hoje é lavoura ou silvicultura |
 | Mata nativa convertida | mata em 2008 que hoje tem qualquer uso agropecuário |
 | Nativa que hoje aparece como pastagem ou mosaico | só informativo: no Pampa costuma ser o mesmo campo pastejado, classificado de outro jeito |
-| Depois de 2020 (com o mapa de 2020) | as mesmas conversões depois da data de corte do regulamento europeu contra o desmatamento (EUDR, 31/12/2020) |
+| Depois de 2020 | nativa em 2020 que hoje é lavoura ou silvicultura, e mata em 2020 que hoje é lavoura, silvicultura ou pastagem plantada: conversão depois da data de corte do regulamento europeu contra o desmatamento (EUDR, 31/12/2020). Mata que virou mosaico de usos fica de fora: em 5 anos é quase sempre a borda do fragmento oscilando entre os mapas (62% da mata "convertida" no RS) |
 
-Os mapas anuais trocam de classe na borda entre usos. Por isso um **filtro de vizinhança** descarta o pixel convertido que não tenha ao menos 4 dos 8 vizinhos também convertidos. Isso tira faixas de 1 pixel e pixels soltos (4,9 milhões no RS) e mantém as aberturas de verdade.
+Os mapas anuais trocam de classe na borda entre usos. Por isso um **filtro de vizinhança** descarta o pixel convertido que não tenha ao menos 4 dos 8 vizinhos também convertidos no mesmo período. Isso tira faixas de 1 pixel e pixels soltos (4,9 milhões depois de 2008 e 2,3 milhões depois de 2020, no RS) e mantém as aberturas de verdade. O filtro de 2020 é separado: a borda de uma abertura antiga não vira abertura recente.
 
 **Alerta:**
 - dispara com mata convertida ≥ 2 ha e ≥ 2% do imóvel, ou com abertura para lavoura ou silvicultura ≥ 5 ha e ≥ 5% (cerca de 6% dos imóveis em cada caso);
 - é indício de satélite, não prova: o texto sempre pede para conferir a autorização de supressão e o CAR.
 
-No RS, com 2008 × 2025:
+No RS, com 2008 × 2020 × 2025:
 - São Luiz Gonzaga tinha 55% do território em uso agropecuário em 2008;
-- teve 8,9 mil ha de nativa aberta para lavoura ou silvicultura e 644 ha de mata convertida.
+- teve 8,9 mil ha de nativa aberta para lavoura ou silvicultura e 644 ha de mata convertida depois de 2008; depois de 2020, 204 ha e 50 ha;
+- no estado, depois de 2020: 144 mil ha de nativa aberta e 43 mil ha de mata convertida. O alerta de 2020 pega 0,7% dos imóveis (5,9 mil);
+- é mais conservador que o PRODES: dos CARs com alerta do MapBiomas depois de 2020, 37% também têm supressão do PRODES de 2021 em diante, e o PRODES aponta 29 mil CARs (conta a conversão de campo no Pampa). O PRODES segue como o alerta crítico da triagem socioambiental.
 
 Onde aparece:
 - **Cartão do imóvel:** linha "2008", por exemplo "80% já era uso agropecuário · nativa aberta depois: 0,5 ha p/ lavoura ou silvicultura". Fica em âmbar quando passa do limite.
@@ -157,7 +159,7 @@ Onde aparece:
   - filtros `consolidado_2008_min_pct`, `abertura_pos2008_max_ha`, `abertura_pos2008_min_ha` e `com_alerta_historico`, e a ordem `abertura`;
   - cada imóvel volta com `historicoMapBiomas`;
   - o ranking ganhou `uso_agropecuario_2008_pct`, `abertura_nativa_pos2008_ha`, `mata_convertida_pos2008_ha`, `nativa_para_pastagem_pos2008_ha`, `abertura_nativa_pos2020_ha` e `mata_convertida_pos2020_ha`.
-- Sem o mapa de 2020, a conversão recente continua vindo da supressão do PRODES (INPE), no risco socioambiental.
+- A supressão do PRODES (INPE) continua no risco socioambiental; o MapBiomas depois de 2020 é um segundo indício, não substitui.
 
 Para gerar, baixe os mapas de **um ano só** do RS na plataforma: Downloads → Gerar mapa personalizado → Estado Rio Grande do Sul → Cobertura 30 m → ano 2008 (e outro com 2020). Os mapas precisam estar na mesma grade do mapa atual; o script confere isso. Depois rode:
 
@@ -165,7 +167,7 @@ Para gerar, baixe os mapas de **um ano só** do RS na plataforma: Downloads → 
 node --max-old-space-size=4096 scripts/geo-mapbiomas-historico.mjs --2008 <mapa-2008.tif> --2020 <mapa-2020.tif>
 ```
 
-O `--2020` é opcional. Leva cerca de 1 minuto e gera `data/geo/mapbiomas-historico.tsv.gz` (21 MB).
+O `--2020` é opcional: sem ele os campos de 2020 ficam vazios. Leva cerca de 1,5 minuto e gera `data/geo/mapbiomas-historico.tsv.gz` (22 MB).
 
 ### Relevo e solos por imóvel
 

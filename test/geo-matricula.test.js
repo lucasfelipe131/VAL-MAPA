@@ -126,8 +126,8 @@ test('matrícula: rota envia, lê em segundo plano, cruza com a base e guarda o 
     `${JSON.stringify({ id: 'SIGEF:1', f: 'SIGEF', parcela: 'p1', a: 110, mat: '16213', cns: '09.961-4', nome: 'Fazenda Teste', lk: 'CAR:A', mun: '4317509', c: [-54.265, -28.305], b: [-54.27, -28.31, -54.26, -28.30] })}\t${q(-54.27, -28.31, 0.01)}`,
     `${JSON.stringify({ id: 'SIGEF:2', f: 'SIGEF', parcela: 'p2', a: 50, mat: '16213', cns: '11.111-1', nome: 'Outro cartório', mun: '4317509', c: [-54.2, -28.2], b: [-54.21, -28.21, -54.19, -28.19] })}\t${q(-54.21, -28.21, 0.02)}`
   ].join('\n')))
-  // histórico do MapBiomas: a parcela teve mata e campo abertos depois de 2008
-  fs.writeFileSync(path.join(dir, 'mapbiomas-historico.tsv.gz'), zlib.gzipSync([JSON.stringify({ fonte: 'MapBiomas teste', anos: { base: 2008, corte: null, atual: 2025 }, municipios: {} }), 'SIGEF:1\t20,10,90,30,60,,,0,110'].join('\n')))
+  // histórico do MapBiomas: a parcela teve mata e campo abertos depois de 2008, e parte deles depois de 2020
+  fs.writeFileSync(path.join(dir, 'mapbiomas-historico.tsv.gz'), zlib.gzipSync([JSON.stringify({ fonte: 'MapBiomas teste', anos: { base: 2008, corte: 2020, atual: 2025 }, municipios: {} }), 'SIGEF:1\t20,10,90,30,60,4,7,0,110'].join('\n')))
   const store = createStore({ dataDir: path.join(dir, 'dados') }); await store.migrate()
   const prod = await store.insert('producers', { name: 'Pedro Outro Nome', municipality: 'Santo Ângelo' })
   const geo = createGeoIntel({ dataDir: dir, store, domainError, clienteIA: clienteFalso(ok(EXTRAIDO)) })
@@ -150,6 +150,7 @@ test('matrícula: rota envia, lê em segundo plano, cruza com a base e guarda o 
   assert.match(base, /Área da matrícula \(120 ha\) diferente da parcela SIGEF p1 \(110 ha\), 8% de diferença/)
   assert.match(base, /Nenhum proprietário tem o nome de Pedro Outro Nome/)
   assert.match(base, /MapBiomas \(2008 × 2025\): no imóvel SIGEF Fazenda Teste, 30 ha de mata nativa viraram uso agropecuário e 60 ha de vegetação nativa viraram lavoura ou silvicultura depois de 2008\. Abertura depois de 22\/07\/2008 não conta como área rural consolidada/)
+  assert.match(base, /MapBiomas \(2020 × 2025\): no imóvel SIGEF Fazenda Teste, 4 ha de mata nativa viraram lavoura, silvicultura ou pastagem plantada e 7 ha de vegetação nativa viraram lavoura ou silvicultura depois de 2020\. Pela data de corte do regulamento europeu/)
   assert.equal(m.imoveis[0].historico.alerta, true); assert.equal(m.imoveis[0].historico.agro2008Pct, 18.2)
   // o PDF ficou nos documentos do produtor, como matrícula
   const docs = await store.files.list(prod.id)
