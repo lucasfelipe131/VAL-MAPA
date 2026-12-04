@@ -169,6 +169,34 @@ node --max-old-space-size=4096 scripts/geo-mapbiomas-historico.mjs --2008 <mapa-
 
 O `--2020` é opcional: sem ele os campos de 2020 ficam vazios. Leva cerca de 1,5 minuto e gera `data/geo/mapbiomas-historico.tsv.gz` (22 MB).
 
+### Dossiê EUDR (regulamento europeu contra o desmatamento)
+
+O Regulamento (UE) 2023/1115 vale a partir de **30/12/2026** para empresas grandes e médias (30/06/2027 para micro e pequenas). Soja, carne e madeira só entram na UE com a geolocalização de cada área de produção e a diligência devida: livre de desmatamento depois de **31/12/2020** (art. 3º, a) e produzido conforme a lei do país (art. 3º, b).
+
+`server/geo-eudr.js` monta, para cada área:
+
+- **Arquivo para o TRACES:** GeoJSON no formato do sistema de informação da EUDR, com WGS 84, 6 casas decimais e anel externo anti-horário (RFC 7946). As propriedades são só as que o sistema reconhece: `ProducerName`, `ProducerCountry` (BR), `ProductionPlace` e `Area`.
+  - Buracos não são aceitos: o anel externo fica, e o aviso diz quantos hectares a área ganha.
+  - Bordas que se cruzam ou lados dobrados viram bloqueio, porque o TRACES rejeita.
+- **Parecer** em três critérios, cada item com fonte:
+  - **desmatamento depois de 2020:** PRODES na Mata Atlântica ≥ 1 ha bloqueia; no Pampa pede conferência, porque o PRODES inclui campo nativo, que não é floresta pela definição do EUDR; mata convertida no MapBiomas acima do limite pede conferência;
+  - **legislação:** embargo IBAMA/ICMBio ativo, terra indígena e UC de proteção integral bloqueiam; embargo já desembargado, UC de uso sustentável e supressão depois de 2008 (pede ASV, Lei 12.651/2012) pedem conferência; CAR cancelado bloqueia, e suspenso ou pendente pede conferência;
+  - **geolocalização:** polígono válido.
+- **Nível da área:** bloqueio, conferir ou sem impedimento, o pior dos três critérios.
+
+Rota `GET /api/geo/eudr`:
+- `?producerId=…` usa as áreas vinculadas, sem contar duas vezes a parcela SIGEF dentro do CAR vinculado; `?ids=a,b` usa áreas avulsas (até 300);
+- `formato=geojson` baixa o arquivo, por padrão só com as áreas sem bloqueio; `incluir=todas` leva todas e `nome=0` tira o nome do produtor.
+
+Na tela:
+- botão **Dossiê EUDR** no cadastro do produtor;
+- **EUDR** no cartão da área (junto com as selecionadas);
+- **Dossiê EUDR das selecionadas** na lista de resultados.
+
+Todos abrem `/relatorio.html?eudr=…`: a folha A4 com indicadores, resumo, botões de download, mapa colorido pelo nível, parecer por área e referência (data de corte, aplicação, Brasil como risco padrão pelo Regulamento de Execução (UE) 2025/1093).
+
+É triagem com bases públicas, não certificação. Não cobre direitos trabalhistas, tributários e contratuais, nem a consulta a povos e comunidades tradicionais.
+
 ### Relevo e solos por imóvel
 
 **Relevo** (`scripts/geo-relevo.mjs`, fonte Copernicus DEM GLO-30, ESA, dados abertos na AWS):

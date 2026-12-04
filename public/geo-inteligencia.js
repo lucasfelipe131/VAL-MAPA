@@ -204,6 +204,7 @@ function abrirFicha(p, latlng, outros = []) {
     const emp = e.target.closest('[data-gf-emp]'); if (emp) { window.valPesquisa?.abrirEmpresa(emp.dataset.gfEmp); return }
     if (e.target.closest('[data-gf-zoom]')) { map.closePopup(); map.flyToBounds([[p.bbox[1], p.bbox[0]], [p.bbox[3], p.bbox[2]]], { ...folga(70), maxZoom: 16, duration: .9 }); return }
     if (e.target.closest('[data-gf-rel]')) { window.open(`/relatorio.html?municipio=${encodeURIComponent(p.municipio)}`, '_blank', 'noopener'); return }
+    if (e.target.closest('[data-gf-eudr]')) { abrirEudr([...new Set([p.id, ...G.sel])]); return }
     if (e.target.closest('[data-gf-exportar]')) { window.valPesquisa?.exportarImovel(p); return }
     if (e.target.closest('[data-gf-matricula]')) { map.closePopup(); window.valMatricula?.abrir({ imovel: p }); return }
     if (e.target.closest('[data-gf-vinc]')) {
@@ -260,6 +261,7 @@ function htmlFicha(p, outros) {
       <button type="button" class="btn small ghost" data-gf-zoom>Aproximar</button>
       <button type="button" class="btn small ghost" data-gf-rel>${ICO.relatorio}Município</button>
       <button type="button" class="btn small ghost" data-gf-matricula title="Envie a certidão: a IA mostra o dono, os ônus com valores e os enroscos">Ler matrícula</button>
+      <button type="button" class="btn small ghost" data-gf-eudr title="Regulamento europeu contra o desmatamento: parecer da área e o arquivo GeoJSON para o TRACES${G.sel.size && !(G.sel.size === 1 && selecionado) ? ' (junto com as áreas selecionadas)' : ''}">EUDR</button>
       <button type="button" class="btn small gf-exportar" data-gf-exportar title="Google Earth (KMZ/KML), Shapefile, GeoJSON, GPX, vértices e memorial descritivo">Baixar arquivos</button>
     </div>`
 }
@@ -446,6 +448,7 @@ function desenharResultado() {
       <p class="geo-soma"><b>${sel.length} selecionada${sel.length === 1 ? '' : 's'}</b> · lavoura ${fmt(somaSel.lavouraHa)} ha · ~${potTxt(somaSel.anoBom, '/ano')} (soja ${potTxt(somaSel.soja)} · milho ${potTxt(somaSel.milho)} · trigo ${potTxt(somaSel.trigo)})</p>
       <label class="field"><span>Vincular a produtor do VAL</span><select id="geo-produtor"><option value="">Escolha…</option>${produtores.map(p => `<option value="${esc(p.id)}">${esc(p.name)} — ${esc(p.municipality)}</option>`).join('')}</select></label>
       <div class="row between"><button class="btn small primary" type="button" data-geo-vincular>Vincular</button><button class="btn small" type="button" data-geo-novo>Cadastrar novo produtor</button></div>
+      <button class="btn small ghost" type="button" data-geo-eudr-sel title="Parecer das áreas selecionadas e o arquivo GeoJSON para o TRACES">Dossiê EUDR das selecionadas</button>
       <div id="geo-novo-form" hidden></div>
     </div>` : '<p class="hint">Marque as áreas que são do produtor para vincular ou cadastrar.</p>'}`
 }
@@ -469,6 +472,12 @@ async function cliqueResultado(e) {
   }
   if (e.target.closest('[data-geo-novo]')) return abrirNovoProdutor()
   if (e.target.closest('[data-geo-criar]')) return criarProdutor()
+  if (e.target.closest('[data-geo-eudr-sel]')) return abrirEudr([...G.sel])
+}
+// dossiê EUDR (relatório para imprimir + GeoJSON do TRACES) de um produtor ou de áreas avulsas
+function abrirEudr(alvo) {
+  const url = Array.isArray(alvo) ? `/relatorio.html?eudr=areas&ids=${encodeURIComponent(alvo.slice(0, 300).join(','))}` : `/relatorio.html?eudr=${encodeURIComponent(alvo)}`
+  window.open(url, '_blank', 'noopener')
 }
 async function vincular(producerId, ids, origem = G.ultimoTipo === 'nome' ? 'busca-nome' : 'busca-matricula', busca = G.ultimaBusca) {
   try {
@@ -556,7 +565,7 @@ async function secaoDetalhe(producerId) {
       ${sa?.motivos?.length ? `<ul class="geo-motivos">${sa.motivos.slice(0, 3).map(m => `<li class="${m.nivel}"><span>${esc(m.texto)}</span><small>${esc(m.imovel)} · ${esc(m.fonte)}</small></li>`).join('')}${sa.motivos.length > 3 ? `<li class="mais"><small>e mais ${sa.motivos.length - 3} no relatório</small></li>` : ''}</ul>` : ''}
       <ul class="geo-lista compacta">${r.vinculos.map(l => `<li><div class="geo-item"><b>${esc(l.imovel ? rotulo(l.imovel) : l.nome || l.imovelId)}</b><span>${esc(l.fonte)} · ${esc(l.municipio)} · ${fmt(l.areaHa, 1)} ha${l.matricula ? ` · mat. ${esc(l.matricula)}` : ''}</span></div>
         <div class="geo-item-acoes">${l.imovel ? badgeRisco(l.imovel) : ''}${l.imovel ? `<button class="btn ghost small" type="button" data-geo-ir="${esc(l.imovelId)}">Ver</button>` : ''}<button class="btn ghost small danger" type="button" data-geo-desvincular="${esc(l.id)}" aria-label="Remover vínculo">×</button></div></li>`).join('')}</ul>
-      <div class="detail-actions geo-acoes-prod"><button class="btn small primary" type="button" data-geo-relatorio>${ICO.relatorio}Relatório do produtor</button><button class="btn small" type="button" data-geo-mostrar>Mostrar no mapa</button><button class="btn small" type="button" data-geo-buscar-prod>Buscar mais áreas</button>${pot.anoBom ? `<button class="btn small ghost" type="button" data-geo-usar title="Grava a lavoura estimada como área e o potencial em ano bom como volume estimado">Usar no cadastro</button>` : ''}</div>`
+      <div class="detail-actions geo-acoes-prod"><button class="btn small primary" type="button" data-geo-relatorio>${ICO.relatorio}Relatório do produtor</button><button class="btn small" type="button" data-geo-eudr title="Regulamento europeu contra o desmatamento: parecer de cada área e o arquivo GeoJSON para o TRACES">${ICO.escudo}Dossiê EUDR</button><button class="btn small" type="button" data-geo-mostrar>Mostrar no mapa</button><button class="btn small" type="button" data-geo-buscar-prod>Buscar mais áreas</button>${pot.anoBom ? `<button class="btn small ghost" type="button" data-geo-usar title="Grava a lavoura estimada como área e o potencial em ano bom como volume estimado">Usar no cadastro</button>` : ''}</div>`
         : `<p class="meta">Nenhuma área vinculada. Confira as sugestões abaixo ou busque pelo nome no painel do mapa.</p><div class="detail-actions geo-acoes-prod"><button class="btn small" type="button" data-geo-buscar-prod>${ICO.busca}Buscar áreas pelo nome</button><button class="btn small" type="button" data-geo-relatorio>${ICO.relatorio}Relatório do produtor</button></div>`}
       <details class="geo-dobra"${r.vinculos.length ? '' : ' open'}><summary><span class="geo-ico">${ICO.lupa}</span>Sugestões de áreas<span class="geo-contagem" id="geo-sug-n">…</span></summary>
         <div class="geo-sug" id="geo-sug"><p class="meta">Procurando sugestões…</p></div></details>
@@ -566,6 +575,7 @@ async function secaoDetalhe(producerId) {
     carregarDocumentos(producerId)
     sec.onclick = async e => {
       if (e.target.closest('[data-geo-relatorio]')) return window.open(`/relatorio.html?produtor=${encodeURIComponent(producerId)}`, '_blank', 'noopener')
+      if (e.target.closest('[data-geo-eudr]')) return abrirEudr(producerId)
       if (e.target.closest('[data-geo-doc-enviar]')) return enviarDocumento(producerId)
       const ler = e.target.closest('[data-geo-doc-ler]')
       if (ler) return window.valMatricula?.abrir({ producerId, documentoId: ler.dataset.geoDocLer, nome: ler.dataset.nome })

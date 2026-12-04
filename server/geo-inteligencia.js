@@ -18,6 +18,7 @@ import { perimetro, memorial, usoDoSolo, kml, geojson, gpx, csvVertices, memoria
 import { createRasterMB, usoMapBiomas, resumoCobertura, CLASSES_MB, GRUPOS_MB } from './geo-mapbiomas.js'
 import { createLeitorMatricula, analisarMatricula, juntarEnroscos, TIPOS_ARQ_MATRICULA, MAX_MATRICULA, MAX_ARQUIVOS } from './geo-matricula.js'
 import { createRastros } from './geo-rastros.js'
+import { EUDR, NIVEIS_EUDR, geometriaEudr, parecerEudr, geojsonTraces } from './geo-eudr.js'
 
 // ---------------------------------------------------------------------------------------------
 // Funções puras (testadas em test/geo-inteligencia.test.js)
@@ -1028,6 +1029,51 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Dossiê EUDR: áreas do produtor (vínculos, sem contar duas vezes a parcela SIGEF dentro do CAR vinculado) ou uma
+  // lista de áreas; para cada uma, o polígono no formato do TRACES e o parecer pelos requisitos do art. 3º.
+  // ---------------------------------------------------------------------------------------------
+  async function dossieEudr(sp) {
+    const b = carregar()
+    const producerId = String(sp.get('producerId') || '').trim()
+    const pedidos = String(sp.get('ids') || '').split(',').map(s => s.trim()).filter(Boolean)
+    if (pedidos.length > 300) throw domainError('Até 300 áreas por dossiê.', 422)
+    let produtor = null, ids = []
+    if (producerId) {
+      produtor = await store.get('producers', producerId); if (!produtor) throw domainError('Produtor não encontrado.', 404)
+      if (!pedidos.length) ids = contaveis((await vinculos()).filter(l => l.producerId === producerId).map(l => l.imovelId))
+    }
+    if (pedidos.length) { ids = contaveis(pedidos); if (!ids.length) throw domainError('Área não encontrada na base.', 404) }
+    if (!ids.length) throw domainError(producerId ? 'O produtor ainda não tem áreas vinculadas: vincule as áreas no mapa para montar o dossiê.' : 'Informe o produtor ou as áreas.', 422)
+    const areas = ids.map(id => {
+      const r = b.porId.get(id), carRel = r.f === 'CAR' ? r : (r.lk ? b.porId.get(r.lk) : null)
+      const g = geometriaEudr(JSON.parse(b.geom.get(id)))
+      const p = parecerEudr({ fonte: r.f, situacaoCar: carRel?.st ?? null, temCar: Boolean(carRel), sa: r.sa, historico: historicoDe(r), geometria: g })
+      const titulo = r.nome || (r.f === 'CAR' ? `CAR ${r.car}` : `Parcela SIGEF ${r.parcela || r.id}`)
+      const lugar = `${r.nome ? `${r.nome} · ` : ''}${carRel?.car ? `CAR ${carRel.car}` : `SIGEF ${r.parcela || r.id}`} · ${r.municipio}/RS`
+      return { id, fonte: r.f, titulo, lugar, car: carRel?.car || '', situacaoCar: carRel?.st || '', parcela: r.parcela || '', matricula: r.mat || '', municipio: r.municipio, codigoIbge: r.mun,
+        areaHa: r.a, areaArquivoHa: g.areaHa, vertices: g.vertices, nivel: p.nivel, criterios: p.criterios, ponto: r.c, bbox: r.b, geometria: g.geometria }
+    }).sort((x, y) => NIVEIS_EUDR[y.nivel] - NIVEIS_EUDR[x.nivel] || y.areaHa - x.areaHa)
+    // o arquivo leva, por padrão, as áreas sem bloqueio; com incluir=todas, todas as que têm polígono
+    const todas = sp.get('incluir') === 'todas'
+    const noArquivo = areas.filter(a => a.geometria && (todas || a.nivel !== 'bloqueio'))
+    const nomeArquivo = sp.get('nome') === '0' ? '' : produtor?.name || ''
+    const arquivo = geojsonTraces(noArquivo, { produtor: nomeArquivo })
+    const conta = n => areas.filter(a => a.nivel === n).length
+    const soma = (lista, f) => Math.round(lista.reduce((s, a) => s + (f(a) || 0), 0) * 100) / 100
+    return {
+      arquivo, nomeArq: `eudr-${slugArq(produtor?.name || (areas.length === 1 ? areas[0].titulo : `${areas.length} areas`))}-${new Date().toISOString().slice(0, 10)}.geojson`,
+      resumo: {
+        geradoEm: new Date().toISOString(), referencia: EUDR,
+        produtor: produtor ? { id: produtor.id, nome: produtor.name, municipio: produtor.municipality || '', uf: produtor.uf || '' } : null,
+        totais: { areas: areas.length, ok: conta('ok'), conferir: conta('conferir'), bloqueio: conta('bloqueio'), areaHa: soma(areas, a => a.areaHa), areaLivreHa: soma(areas.filter(a => a.nivel !== 'bloqueio'), a => a.areaHa) },
+        arquivo: { incluir: todas ? 'todas' : 'sem-bloqueio', areas: noArquivo.length, areaHa: soma(noArquivo, a => a.areaArquivoHa), bytes: Buffer.byteLength(arquivo), acimaDoLimite: Buffer.byteLength(arquivo) > EUDR.limiteBytes, comNome: Boolean(nomeArquivo) },
+        fontes: { imoveis: b.cab.fontes, base: b.cab.geradoEm, camadas: b.cab.camadas || null, historico: historicoBase()?.fonte || null },
+        areas
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Consultas da pesquisa com IA (só leitura). Saída compacta: vai para o modelo como resultado de ferramenta.
   // ---------------------------------------------------------------------------------------------
   const r1 = v => Math.round(v * 10) / 10
@@ -1370,6 +1416,13 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       const resumoExp = await enviarExportacao(response, id, url.searchParams)
       if (resumoExp) return json(response, 200, resumoExp)
       return
+    }
+    // dossiê EUDR: ?producerId=… ou ?ids=a,b; formato=geojson baixa o arquivo do TRACES (incluir=todas, nome=0)
+    if (rota === 'eudr' && method === 'GET') {
+      const x = await dossieEudr(url.searchParams)
+      if (url.searchParams.get('formato') !== 'geojson') return json(response, 200, x.resumo)
+      response.writeHead(200, { 'Content-Type': 'application/geo+json; charset=utf-8', 'Content-Disposition': `attachment; filename="${x.nomeArq}"; filename*=UTF-8''${encodeURIComponent(x.nomeArq)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
+      return response.end(x.arquivo)
     }
     // camadas por janela do mapa: glebas financiadas (crédito rural, BCB) e outorgas de água (ANA)
     if ((rota === 'glebas' || rota === 'outorgas') && method === 'GET') {
