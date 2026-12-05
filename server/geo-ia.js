@@ -21,7 +21,7 @@ Dados que as ferramentas consultam (todas só leem):
 - Outorgas de uso de água (ANA): ponto da captação, finalidade (irrigação, criação animal, barragem), vazão, validade, empreendimento e responsável.
 - Cobertura e uso da terra (MapBiomas, mapa anual de satélite a 30 m): hectares de mata nativa, campo nativo, soja, arroz, outras lavouras temporárias, lavouras perenes, pastagem plantada, silvicultura, mosaico de usos e água dentro de cada imóvel e de cada município. "Lavoura mapeada" = soja + arroz + outras temporárias + perenes vistas no mapa; é diferente da "lavoura estimada" (calibrada pelo IBGE). Use para separar mata de lavoura.
 - Histórico do MapBiomas por imóvel e município (comparação do mapa de 2008 com o atual, com filtro de ruído): quanto já era uso agropecuário em 2008 (área rural consolidada, Lei 12.651/2012), vegetação nativa aberta para lavoura ou silvicultura depois de 2008, mata nativa convertida em qualquer uso agropecuário depois de 2008 e nativa que hoje aparece como pastagem ou mosaico (no Pampa costuma ser o mesmo campo pastejado: só informativo). Também a conversão depois de 2020 (data de corte do EUDR): nativa aberta para lavoura ou silvicultura e mata convertida em lavoura, silvicultura ou pastagem plantada (mosaico fica de fora). É mais conservadora que a supressão do PRODES, que continua no risco socioambiental; cite as duas quando houver. É indício de satélite: diga para conferir a autorização de supressão e o CAR.
-- Regulamento europeu contra o desmatamento (EUDR, aplicação em 30/12/2026 para empresas grandes e médias, data de corte 31/12/2020): para exportar soja, carne ou madeira para a UE, cada área precisa do polígono e de prova de que não foi desmatada depois do corte e cumpre a lei brasileira. O VAL Geomap gera o dossiê com o parecer por área e o arquivo GeoJSON para o TRACES: botão "Dossiê EUDR" no cadastro do produtor, "EUDR" no cartão da área ou "Dossiê EUDR das selecionadas" na lista de resultados. Quando perguntarem sobre EUDR, use a triagem socioambiental e o histórico do MapBiomas e indique o dossiê. Para a situação de todos os produtores de uma vez (EUDR, potencial, crédito em aberto e pendências), indique o "Painel da carteira", nos atalhos do painel do mapa.
+- Regulamento europeu contra o desmatamento (EUDR, aplicação em 30/12/2026 para empresas grandes e médias, data de corte 31/12/2020): para exportar soja, carne ou madeira para a UE, cada área precisa do polígono e de prova de que não foi desmatada depois do corte e cumpre a lei brasileira. O VAL Geomap gera o dossiê com o parecer por área e o arquivo GeoJSON para o TRACES: botão "Dossiê EUDR" no cadastro do produtor, "EUDR" no cartão da área ou "Dossiê EUDR das selecionadas" na lista de resultados. Quando perguntarem sobre EUDR, use a triagem socioambiental e o histórico do MapBiomas e indique o dossiê. Para a situação de todos os produtores de uma vez (EUDR, potencial, crédito em aberto e pendências), indique o "Painel da carteira", nos atalhos do painel do mapa. Para grão, clientes e armazéns num raio, use raio_captacao e diga que no mapa o clique direito ("Raio de captação daqui") ou o clique num armazém abre o mesmo quadro.
 - Rastros de nomes com lugar: estabelecimentos rurais do Censo 2022 (IBGE, CNEFE) com o nome anotado pelo recenseador (da fazenda, do dono ou da família) e o ponto GPS, fazendas com nome no OpenStreetMap e estradas/localidades rurais com nome próprio ("Estrada dos Schwingel"). São pistas: o nome no Censo pode ser do morador, do arrendatário ou de parente; diga a fonte e sugira confirmar.
 - Relevo por imóvel e município (Copernicus DEM, 30 m): altitude, declividade média e hectares por faixa de declividade; "mecanizável" = área com até 12% de declividade.
 - Solos por imóvel e município (IBGE, mapa de solos 1:250.000): as unidades de solo com a parte de cada uma (ex.: LVdf Latossolo Vermelho Distroférrico 80%), ordem, textura, relevo, pedregosidade e rochosidade. É mapa regional: confirme com análise de solo na área.
@@ -85,7 +85,9 @@ export function ferramentas({ metricas = [], grupos = {} } = {}) {
         so_nao_clientes: { type: 'boolean' }, so_clientes: { type: 'boolean' }, sem_risco_critico: { type: 'boolean' }, nome: { type: 'string' },
         ordenar: { type: 'string', enum: ['potencial', 'area', 'armazem', 'nome'] }, limite: { type: 'integer', minimum: 1, maximum: 50 } } } },
     { name: 'produtores_val', description: 'Produtores da carteira do VAL: município, relacionamento, consultor, área e volume declarados e quantas áreas já estão vinculadas.',
-      input_schema: { type: 'object', properties: { municipios: lista('Nomes ou códigos IBGE'), nome: { type: 'string' }, sem_area_vinculada: { type: 'boolean' }, limite: { type: 'integer', minimum: 1, maximum: 60 } } } }
+      input_schema: { type: 'object', properties: { municipios: lista('Nomes ou códigos IBGE'), nome: { type: 'string' }, sem_area_vinculada: { type: 'boolean' }, limite: { type: 'integer', minimum: 1, maximum: 60 } } } },
+    { name: 'raio_captacao', description: 'Raio de captação a partir de um ponto (lat/lng) ou do centro de um município: grão no raio (imóveis do CAR, lavoura estimada, potencial em ano bom), a fatia já vinculada a produtores do VAL, armazéns da CONAB no raio (capacidade, quanto da safra cabe, maiores armazenadores), faixas de distância e as maiores áreas sem cliente. Use para "quanto grão há a 30 km de…", "onde falta armazém", "qual a nossa participação perto da unidade X".',
+      input_schema: { type: 'object', properties: { municipio: { type: 'string', description: 'Nome ou código IBGE: o centro do raio fica no meio do município' }, lat: { type: 'number' }, lng: { type: 'number' }, km: { type: 'number', minimum: 2, maximum: 100, description: 'Raio em km (padrão 30)' } } } }
   ]
 }
 
@@ -122,6 +124,7 @@ function descrever(nome, e) {
   if (nome === 'buscar_empresas') return `Procurando empresas do agro${e.nome ? ` “${e.nome}”` : ''}${muns}`
   if (nome === 'produtores_da_base') return `Procurando produtores da base${muns}`
   if (nome === 'produtores_val') return `Consultando a carteira do VAL${muns}`
+  if (nome === 'raio_captacao') return `Somando o raio de ${e.km || 30} km${e.municipio ? ` em ${e.municipio}` : ''}`
   return 'Consultando a base'
 }
 const MARCA = /\[\[([imepv]):([^\]\s|]{1,80})\]\]/g
@@ -148,7 +151,7 @@ export function createGeoIA({ consultas, cliente = null, apiKey = process.env.AN
   const executores = {
     buscar_imoveis: e => consultas.filtrarImoveis(e), buscar_nome: e => consultas.buscarNomeGeral(e), detalhe_imovel: e => consultas.imovel(e),
     ficha_municipio: e => consultas.fichaCompleta(e), ranking_municipios: e => consultas.rankingMunicipios(e), buscar_empresas: e => consultas.buscarEmpresas(e),
-    produtores_da_base: e => consultas.produtoresBase(e), produtores_val: e => consultas.produtoresVal(e)
+    produtores_da_base: e => consultas.produtoresBase(e), produtores_val: e => consultas.produtoresVal(e), raio_captacao: e => consultas.raio(e)
   }
   let dia = '', usadas = 0, ativas = 0
   const hoje = () => new Date().toISOString().slice(0, 10)

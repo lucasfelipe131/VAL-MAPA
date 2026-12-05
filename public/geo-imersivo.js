@@ -366,7 +366,8 @@ async function armazens(on, { salvar = true } = {}) {
       if (!map.getPane('imArmazens')) { map.createPane('imArmazens'); map.getPane('imArmazens').style.zIndex = 395 }
       const rend = L.svg({ pane: 'imArmazens', padding: 0.3 })
       I.armCamada = L.layerGroup(r.pontos.map(([lat, lng, t, esp, dono, nome]) => L.circleMarker([lat, lng], { pane: 'imArmazens', renderer: rend, radius: Math.max(3, Math.min(13, Math.sqrt(t) / 24)), color: '#fff', weight: 1.2, fillColor: COR_DONO[dono] || COR_DONO.priv, fillOpacity: 0.88 })
-        .bindTooltip(`<b>${esc(nome)}</b><span>${ROT_DONO[dono] || 'Empresa'} · ${esp === 'g' ? 'granel' : 'convencional'}</span><span class="im-tip-v">Capacidade estática: <b>${tCurto(t)}</b></span>`, { className: 'im-tip', direction: 'top', offset: [0, -6] })))
+        .bindTooltip(`<b>${esc(nome)}</b><span>${ROT_DONO[dono] || 'Empresa'} · ${esp === 'g' ? 'granel' : 'convencional'}</span><span class="im-tip-v">Capacidade estática: <b>${tCurto(t)}</b></span><span class="im-tip-v">Clique para o raio de captação</span>`, { className: 'im-tip', direction: 'top', offset: [0, -6] })
+        .on('click', () => window.valRaio?.abrir({ lat, lng, nome })))) 
       I.armFonte = r.fonte
     }
     if (I.armOn) I.armCamada.addTo(map)
@@ -906,6 +907,7 @@ function abrirMenu(e) {
   const itens = [
     ['aqui', ICO.terra, 'O que tem aqui?', 'Imóvel do CAR/SIGEF neste ponto'],
     f && ['mun', ICO.cidade, `Ficha de ${f.name}`, 'Potencial, imóveis, alertas e carteira'],
+    ['raio', ICO.alvo, 'Raio de captação daqui', 'Grão, clientes e armazéns num raio'],
     ['rota', ICO.rota, 'Planejar rota daqui', 'Produtores num raio a partir do ponto'],
     ['novo', ICO.mais, 'Cadastrar produtor aqui', 'Com o ponto já marcado'],
     ['copiar', ICO.copiar, 'Copiar coordenadas', `${lat.toFixed(6)}, ${lng.toFixed(6)}`],
@@ -922,6 +924,7 @@ function abrirMenu(e) {
     const acao = b.dataset.menu
     if (acao === 'aqui') { pulso(e.latlng); return oQueTemAqui(e.latlng) }
     if (acao === 'mun') return voarMunicipio(f.code, { ficha: true })
+    if (acao === 'raio') return window.valRaio?.abrir({ lat, lng })
     if (acao === 'rota') {
       const t = document.getElementById('plan-toggle')
       if (!t.checked) { t.checked = true; t.dispatchEvent(new Event('change')) }

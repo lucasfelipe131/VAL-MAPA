@@ -1181,6 +1181,114 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Raio de captação: o que cai num raio a partir de um ponto (um armazém, uma unidade, um ponto do mapa). Grão dos
+  // imóveis com o centro no raio (lavoura e potencial calibrados pelo IBGE, sem contar duas vezes a parcela dentro do CAR
+  // nem o CAR repetido), a fatia já vinculada a produtores do VAL, a armazenagem da CONAB no raio, faixas de distância,
+  // municípios e as maiores áreas ainda sem cliente.
+  // ---------------------------------------------------------------------------------------------
+  let armazensLista = null
+  const armazensTodos = () => {
+    if (armazensLista === null) { try { armazensLista = armazensPontos ? JSON.parse(armazensPontos).pontos : [] } catch { armazensLista = [] } }
+    return armazensLista
+  }
+  const ROT_DONO = { coop: 'Cooperativa', priv: 'Empresa', ofic: 'Oficial' }
+  const passoFaixa = km => (km <= 15 ? 5 : km <= 40 ? 10 : 20)
+  async function raioCaptacao(lng, lat, km) {
+    const b = carregar(), vinc = await mapaVinculos()
+    const kx = 111.32 * Math.cos(lat * Math.PI / 180), ky = 110.57, dLng = km / kx, dLat = km / ky
+    const dist = (x, y) => Math.hypot((x - lng) * kx, (y - lat) * ky)
+    const passo = passoFaixa(km), faixas = []
+    for (let a = 0; a < km; a += passo) faixas.push({ deKm: a, ateKm: Math.min(km, a + passo), imoveis: 0, lavouraHa: 0, potencialT: 0, valPotencialT: 0, armazemT: 0, armazens: 0 })
+    const faixa = d => faixas[Math.min(faixas.length - 1, Math.floor(d / passo))]
+    // imóveis pelo centro, na grade de ~5 km
+    const vistos = new Set(), dentro = []
+    for (let x = Math.floor((lng - dLng) / CELULA); x <= Math.floor((lng + dLng) / CELULA); x++)
+      for (let y = Math.floor((lat - dLat) / CELULA); y <= Math.floor((lat + dLat) / CELULA); y++)
+        for (const r of b.grade.get(`${x}|${y}`) || []) {
+          if (vistos.has(r.id)) continue; vistos.add(r.id)
+          if (r.dup || !r.c) continue   // parcela dentro de CAR e CAR repetido já estão no imóvel principal
+          const d = dist(r.c[0], r.c[1]); if (d <= km) dentro.push({ r, d })
+        }
+    const r1 = v => Math.round(v * 10) / 10
+    const t = { car: 0, sigefSemCar: 0, areaHa: 0, lavouraHa: 0, potencial: { anoBom: 0, media: 0, soja: 0, milho: 0, trigo: 0 }, mapeado: { lavouraHa: 0, sojaHa: 0, arrozHa: 0, mataHa: 0, ano: mapbiomas?.ano || null }, portes: {}, alertas: { critico: 0, atencao: 0 } }
+    const val = { imoveis: 0, lavouraHa: 0, potencialT: 0, produtores: new Map() }, porMun = new Map()
+    for (const { r, d } of dentro) {
+      if (r.f === 'CAR') t.car++; else t.sigefSemCar++
+      t.areaHa += r.a || 0; t.lavouraHa += r.lav || 0
+      for (const k of Object.keys(t.potencial)) t.potencial[k] += (k === 'anoBom' ? r.pot.bom : k === 'media' ? r.pot.med : r.pot[k]) || 0
+      const v = haIm(r)
+      if (v) { t.mapeado.lavouraHa += lavouraMB(v); t.mapeado.sojaHa += v[IDX_MB.soja] || 0; t.mapeado.arrozHa += v[IDX_MB.arroz] || 0; t.mapeado.mataHa += mataMB(v) }
+      const pc = porte(modulosDe(r))?.classe || 'sem'; t.portes[pc] = (t.portes[pc] || 0) + 1
+      if (r.risco?.nivel === 'critico') t.alertas.critico++; else if (r.risco?.nivel === 'atencao') t.alertas.atencao++
+      const f = faixa(d); f.imoveis++; f.lavouraHa += r.lav || 0; f.potencialT += r.pot.bom || 0
+      const ps = vinc.get(r.id)
+      const m = porMun.get(r.mun) || { codigoIbge: r.mun, municipio: r.municipio, imoveis: 0, potencialT: 0, valPotencialT: 0 }
+      m.imoveis++; m.potencialT += r.pot.bom || 0
+      if (ps?.length) {
+        val.imoveis++; val.lavouraHa += r.lav || 0; val.potencialT += r.pot.bom || 0; f.valPotencialT += r.pot.bom || 0; m.valPotencialT += r.pot.bom || 0
+        for (const p of ps) { const x = val.produtores.get(p) || { id: p, potencialT: 0, areas: 0, km: d }; x.potencialT += r.pot.bom || 0; x.areas++; x.km = Math.min(x.km, d); val.produtores.set(p, x) }
+      }
+      porMun.set(r.mun, m)
+    }
+    // armazéns da CONAB no raio (unidades de pessoa física não vêm com ponto: ficam só nos totais do município)
+    const arm = { unidades: 0, capacidadeT: 0, granelT: 0, porDono: { coop: 0, priv: 0, ofic: 0 } }, porEmpresa = new Map()
+    for (const [la, ln, cap, esp, dono, nome] of armazensTodos()) {
+      const d = dist(ln, la); if (d > km) continue
+      arm.unidades++; arm.capacidadeT += cap; if (esp === 'g') arm.granelT += cap; arm.porDono[dono] = (arm.porDono[dono] || 0) + cap
+      const f = faixa(d); f.armazemT += cap; f.armazens++
+      const k = slugNome(nome), e = porEmpresa.get(k) || { nome: nomeHumano(nome) || nome, dono: ROT_DONO[dono] || 'Empresa', unidades: 0, capacidadeT: 0, km: d, ponto: [ln, la] }
+      e.unidades++; e.capacidadeT += cap; if (d < e.km) { e.km = d; e.ponto = [ln, la] }
+      porEmpresa.set(k, e)
+    }
+    // produtores do VAL com pino no raio (mesmo sem área vinculada)
+    const produtores = await store.all('producers'), nomes = new Map(produtores.map(p => [p.id, p.name]))
+    const comPino = produtores.filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lng) && dist(p.lng, p.lat) <= km)
+    const semCliente = dentro.filter(x => !vinc.get(x.r.id)?.length).sort((a, c) => (c.r.pot.bom || 0) - (a.r.pot.bom || 0))
+    const pot = t.potencial.anoBom
+    const arred1 = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v) : v]))
+    return {
+      centro: { lat, lng }, km, passoKm: passo, geradoEm: new Date().toISOString(),
+      base: { regiao: b.cab.regiao, geradoEm: b.cab.geradoEm, fontes: b.cab.fontes, armazens: armazensPontos ? JSON.parse(armazensPontos).fonte : null },
+      imoveis: { car: t.car, sigefSemCar: t.sigefSemCar, areaHa: Math.round(t.areaHa), lavouraHa: Math.round(t.lavouraHa), portes: t.portes, alertas: t.alertas },
+      potencialT: arred1(t.potencial), mapeado: { ...arred1(t.mapeado), ano: t.mapeado.ano },
+      val: { imoveis: val.imoveis, lavouraHa: Math.round(val.lavouraHa), potencialT: Math.round(val.potencialT), fatiaPct: pot > 0 ? r1(val.potencialT / pot * 100) : 0, produtoresComArea: val.produtores.size, produtoresComPino: comPino.length,
+        produtores: [...val.produtores.values()].sort((a, c) => c.potencialT - a.potencialT).slice(0, 30).map(x => ({ ...x, nome: nomes.get(x.id) || x.id, potencialT: Math.round(x.potencialT), km: r1(x.km) })) },
+      armazens: { ...arred1(arm), porDono: arred1(arm.porDono), coberturaPct: pot > 0 ? Math.round(arm.capacidadeT / pot * 100) : null,
+        empresas: [...porEmpresa.values()].sort((a, c) => c.capacidadeT - a.capacidadeT).slice(0, 15).map(e => ({ ...e, capacidadeT: Math.round(e.capacidadeT), km: r1(e.km) })) },
+      faixas: faixas.map(arred1),
+      municipios: [...porMun.values()].sort((a, c) => c.potencialT - a.potencialT).slice(0, 20).map(m => ({ ...m, potencialT: Math.round(m.potencialT), valPotencialT: Math.round(m.valPotencialT) })),
+      oportunidades: { total: semCliente.length, potencialT: Math.round(semCliente.reduce((s, x) => s + (x.r.pot.bom || 0), 0)),
+        itens: semCliente.slice(0, 30).map(({ r, d }) => ({ id: r.id, fonte: r.f, nome: r.nome || '', municipio: r.municipio, areaHa: r1(r.a || 0), lavouraHa: r1(r.lav || 0), potencialT: Math.round(r.pot.bom || 0), km: r1(d), porte: porte(modulosDe(r))?.rotulo || '', risco: r.risco?.nivel || 'ok', car: r.car || '', ponto: r.c })) }
+    }
+  }
+
+  // raio para a IA: centro no ponto ou no meio do município (o ponto dentro do limite do IBGE; sem a malha, a média dos
+  // centros dos imóveis); saída enxuta, com os IDs para marcar no mapa
+  async function raioIA(e) {
+    const b = carregar(), km = Math.min(100, Math.max(2, Number(e.km) || 30))
+    let lat = Number(e.lat), lng = Number(e.lng), onde = ''
+    if (!(Number.isFinite(lat) && Number.isFinite(lng)) && e.municipio) {
+      const cod = codigoDe(b, String(e.municipio)); if (!b.cab.municipios[cod]) throw domainError(`Município fora da base: ${e.municipio}.`, 404)
+      onde = b.cab.municipios[cod]
+      let c = null
+      try { const g = await geometriaMunicipio(cod); if (g) c = pontoCentral(g) } catch { /* sem malha */ }
+      if (!c) { const rs = b.imoveis.filter(r => r.mun === cod && r.c); c = [rs.reduce((s, r) => s + r.c[0], 0) / rs.length, rs.reduce((s, r) => s + r.c[1], 0) / rs.length] }
+      ;[lng, lat] = c
+    }
+    if (!(lat >= -34.5 && lat <= -26.5 && lng >= -58.5 && lng <= -48.5)) throw domainError('Informe o município ou um ponto (lat/lng) no RS.', 422)
+    const d = await raioCaptacao(lng, lat, km)
+    return {
+      centro: { lat: Math.round(lat * 1e5) / 1e5, lng: Math.round(lng * 1e5) / 1e5, ...(onde ? { meioDoMunicipio: onde } : {}) }, km,
+      imoveisCar: d.imoveis.car, lavouraEstimadaHa: d.imoveis.lavouraHa, potencialAnoBomT: d.potencialT.anoBom, potencialMediaT: d.potencialT.media,
+      val: { fatiaDoPotencialPct: d.val.fatiaPct, potencialT: d.val.potencialT, produtoresComArea: d.val.produtoresComArea, produtores: d.val.produtores.slice(0, 8).map(p => ({ id: p.id, nome: p.nome, potencialT: p.potencialT, km: p.km })) },
+      armazens: { capacidadeT: d.armazens.capacidadeT, safraQueCabePct: d.armazens.coberturaPct, unidades: d.armazens.unidades, porDonoT: d.armazens.porDono, maiores: d.armazens.empresas.slice(0, 6).map(x => ({ nome: x.nome, tipo: x.dono, capacidadeT: x.capacidadeT, km: x.km })) },
+      faixas: d.faixas.map(f => ({ km: `${f.deKm}-${f.ateKm}`, potencialT: f.potencialT, comValPct: f.potencialT ? Math.round(f.valPotencialT / f.potencialT * 100) : 0, armazemT: f.armazemT })),
+      maioresSemCliente: d.oportunidades.itens.slice(0, 10).map(x => ({ id: x.id, nome: x.nome, municipio: x.municipio, potencialT: x.potencialT, areaHa: x.areaHa, km: x.km, risco: x.risco })),
+      municipios: d.municipios.slice(0, 6).map(m => ({ municipio: m.municipio, potencialT: m.potencialT, comValPct: m.potencialT ? Math.round(m.valPotencialT / m.potencialT * 100) : 0 }))
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Consultas da pesquisa com IA (só leitura). Saída compacta: vai para o modelo como resultado de ferramenta.
   // ---------------------------------------------------------------------------------------------
   const r1 = v => Math.round(v * 10) / 10
@@ -1432,7 +1540,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       v: Object.fromEntries(produtores.filter(x => v.includes(x.id)).map(x => [x.id, { id: x.id, nome: x.name, municipio: x.municipality, lat: x.lat ?? null, lng: x.lng ?? null }]))
     }
   }
-  const ia = createGeoIA({ cliente: clienteIA, consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, referencias, metricas: Object.keys(METRICAS_MUN), grupos: GRUPOS } })
+  const ia = createGeoIA({ cliente: clienteIA, consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, raio: raioIA, referencias, metricas: Object.keys(METRICAS_MUN), grupos: GRUPOS } })
 
   // ---------------------------------------------------------------------------------------------
   // Leitura de matrícula (server/geo-matricula.js) e cruzamento com a base
@@ -1526,6 +1634,13 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     }
     // dossiê EUDR: ?producerId=… ou ?ids=a,b; formato=geojson baixa o arquivo do TRACES (incluir=todas, nome=0)
     if (rota === 'carteira' && method === 'GET') return json(response, 200, await painelCarteira())
+    if (rota === 'raio' && method === 'GET') {
+      const lat = Number(url.searchParams.get('lat')), lng = Number(url.searchParams.get('lng')), km = Number(url.searchParams.get('km') || 30)
+      if (!(lat >= -34.5 && lat <= -26.5 && lng >= -58.5 && lng <= -48.5)) throw domainError('Escolha um ponto dentro do Rio Grande do Sul.', 422)
+      if (!(km >= 2 && km <= 100)) throw domainError('O raio vai de 2 a 100 km.', 422)
+      const nome = String(url.searchParams.get('nome') || '').slice(0, 120)
+      return json(response, 200, { ...await raioCaptacao(lng, lat, km), nome: nome ? nomeHumano(nome) || nome : '' })
+    }
     if (rota === 'eudr' && method === 'GET') {
       const x = await dossieEudr(url.searchParams)
       if (url.searchParams.get('formato') !== 'geojson') return json(response, 200, x.resumo)

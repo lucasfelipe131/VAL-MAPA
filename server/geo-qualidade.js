@@ -19,18 +19,21 @@ const ACENTOS = Object.fromEntries(('sao:são rincao:rincão capao:capão joao:j
   'agua:água aguas:águas colonia:colônia antonio:antônio sebastiao:sebastião tres:três lourenco:lourenço angelo:ângelo esperanca:esperança uniao:união ' +
   'pinhao:pinhão varzea:várzea missoes:missões imovel:imóvel area:área assuncao:assunção gloria:glória vitoria:vitória ines:inês ' +
   'familia:família agropecuaria:agropecuária marcia:márcia patricia:patrícia lucia:lúcia cecilia:cecília irmaos:irmãos tome:tomé ' +
-  'lazaro:lázaro barbara:bárbara monica:mônica veronica:verônica mae:mãe ceu:céu paraiso:paraíso jacui:jacuí ijui:ijuí camaqua:camaquã').split(' ').map(p => p.split(':')))
+  'lazaro:lázaro barbara:bárbara monica:mônica veronica:verônica mae:mãe ceu:céu paraiso:paraíso jacui:jacuí ijui:ijuí camaqua:camaquã ' +
+  // nomes de empresa (armazéns da CONAB, CNPJ)
+  'armazem:armazém armazens:armazéns industria:indústria comercio:comércio agricola:agrícola agricolas:agrícolas triticola:tritícola graos:grãos ' +
+  'servicos:serviços exportacao:exportação importacao:importação producao:produção logistica:logística alimenticios:alimentícios agroindustria:agroindústria').split(' ').map(p => p.split(':')))
 // "SÍTIO DOS BARTH" → "Sítio dos Barth"; "RINCAO DOS PINTOS" → "Rincão dos Pintos"; "d'ávila" → "D'Ávila";
 // numerais romanos e siglas ficam em maiúsculas
 export function caixaTitulo(s) {
   let primeira = true
-  return String(s ?? '').toLowerCase().replace(/[\p{L}\p{N}ºª°'’]+/gu, w => {
+  return String(s ?? '').toLowerCase().replace(/[\p{L}\p{N}ºª°'’]+/gu, (w, pos, str) => {
     const era = primeira; primeira = false
-    if (ROMANOS.test(w) || SIGLAS.has(w)) return w.toUpperCase()
+    if (ROMANOS.test(w) || SIGLAS.has(w) || (w.length === 1 && str[pos + 1] === '.')) return w.toUpperCase()   // inicial: "S."
     w = ACENTOS[w] || w
     if (!era && MINUSCULAS.has(w)) return w
     return w.replace(/(^|['’])(\p{L})/gu, (m, a, l) => a + l.toUpperCase())
-  }).replace(/\bS\/a\b/g, 'S/A').replace(/ - (\p{Ll})/gu, (m, l) => ` - ${l.toUpperCase()}`)
+  }).replace(/\bS\/a\b/g, 'S/A').replace(/\bS\.\s?a\b\.?(?=$|\s-\s)/g, 'S.A.').replace(/ - (\p{Ll})/gu, (m, l) => ` - ${l.toUpperCase()}`)
 }
 // sufixo de parcela: "- Parte 1", "- PARCELA 03", "– Gleba B", "- Área Remanescente"
 const SUFIXO = /\s+-\s+(parte|parcela|gleba|lote|[aá]rea|fra[cç][aã]o|remanescente|quinh[aã]o)\b.*$/i
