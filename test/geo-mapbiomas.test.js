@@ -104,7 +104,8 @@ test('MapBiomas na base: cartão, detalhe, filtros da IA, ranking e arquivos do 
   assert.equal(pedidos, 0)
   const k = (await chamar('/api/geo/exportar/CAR%3AA?formato=kml')).raw
   assert.match(k, /<Folder><name>Uso do solo \(MapBiomas 2025\)<\/name>/); assert.match(k, /<Folder><name>Lavoura · /); assert.match(k, /<name>Arroz · /); assert.match(k, /<name>Mata nativa \(floresta\) · /)
-  assert.match((await chamar('/api/geo/exportar/CAR%3AA?formato=txt')).raw, /Resumo: (Mata nativa|Lavoura) [\d.,]+ ha/)
+  assert.match((await chamar('/api/geo/exportar/CAR%3AA?formato=txt')).raw, /USO DA TERRA \(MapBiomas 2025\)\r\n(Mata nativa|Lavoura) [\d.,]+ ha/)
+  assert.match((await chamar('/api/geo/exportar/CAR%3AA?formato=txt&estilo=tecnico')).raw, /Resumo: (Mata nativa|Lavoura) [\d.,]+ ha/)
   const shp = (await chamar('/api/geo/exportar/CAR%3AA?formato=shp')).raw
   assert.equal(shp.readUInt32LE(0), 0x04034b50)
   // pedido explícito do PRODES do INPE

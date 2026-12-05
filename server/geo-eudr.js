@@ -6,6 +6,8 @@
 // É triagem com dados públicos, não certificação: a diligência devida continua sendo do operador. Funções puras; quem
 // junta os dados de cada área é o motor (geo-inteligencia.js).
 
+import { repararPoligono } from './geo-qualidade.js'
+
 export const EUDR = {
   regulamento: 'Regulamento (UE) 2023/1115 (EUDR), com as alterações do Regulamento (UE) 2025/2650',
   corte: '2020-12-31',
@@ -69,7 +71,11 @@ const haMicro = pts => { if (pts.length < 3) return 0; const lat = pts.reduce((s
 // Geometria do imóvel → geometria aceita pelo TRACES. Buracos (áreas excluídas dentro do imóvel) não são aceitos: o
 // anel externo fica, e o aviso diz quantos hectares a área declarada ganha.
 export function geometriaEudr(geom) {
+  // desenho com defeito (ponta dobrada, bordas que se encostam ou se cruzam): tenta o polígono corrigido (geo-qualidade.js)
+  const conserto = repararPoligono(geom)
+  if (conserto.corrigido && conserto.geometria) geom = conserto.geometria
   const partes = [], avisos = []
+  if (conserto.corrigido && conserto.geometria) avisos.push(`O desenho do registro tinha ${conserto.texto}: o arquivo leva o polígono corrigido automaticamente${conserto.partes > 1 ? ` em ${conserto.partes} partes` : ''}${conserto.removidoHa >= 0.01 ? `, sem ${fmtHa(conserto.removidoHa)} de laços ou lascas do desenho` : ''}; confira o contorno antes de enviar`)
   let buracos = 0, buracosHa = 0, invalida = '', vertices = 0
   for (const p of poligonos(geom)) {
     // degenerado = sem largura ou sem altura (a área com sinal não serve: a "gravata" que se cruza tem área zero)
@@ -86,7 +92,7 @@ export function geometriaEudr(geom) {
   const areaHa = partes.reduce((s, p) => s + haMicro(anelMicro(p[0])), 0)
   return {
     geometria: partes.length === 1 ? { type: 'Polygon', coordinates: partes[0] } : { type: 'MultiPolygon', coordinates: partes },
-    invalida, avisos, vertices, areaHa: Math.round(areaHa * 10000) / 10000, buracos, buracosHa: Math.round(buracosHa * 100) / 100
+    invalida, avisos, vertices, areaHa: Math.round(areaHa * 10000) / 10000, buracos, buracosHa: Math.round(buracosHa * 100) / 100, corrigida: conserto.corrigido ? conserto.texto : ''
   }
 }
 

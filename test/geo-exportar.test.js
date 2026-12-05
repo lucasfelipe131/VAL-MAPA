@@ -8,7 +8,7 @@ import { Readable } from 'node:stream'
 import { createStore } from '../server/store.js'
 import { createGeoIntel } from '../server/geo-inteligencia.js'
 import { domainError } from '../server/rules.js'
-import { paraUTM, fusoUTM, azimuteTexto, perimetro, memorial, usoDoSolo, zip, shapefileZip, kml } from '../server/geo-exportar.js'
+import { paraUTM, fusoUTM, azimuteTexto, perimetro, memorial, memorialTecnico, memorialSimples, memorialHtml, divisas, fraseUso, usoDoSolo, zip, shapefileZip, kml } from '../server/geo-exportar.js'
 
 const q = (x, y, d) => ({ type: 'Polygon', coordinates: [[[x, y], [x, y + d], [x + d, y + d], [x + d, y], [x, y]]] })
 // hexágono achatado de ~111 ha em Santo Ângelo, com o vértice mais ao norte no meio do lado de cima
@@ -33,15 +33,46 @@ test('UTM SIRGAS 2000, azimute e perímetro horário com saída escolhida', () =
   assert.equal(perimetro(comRuido).vertices, 4)
 })
 
-test('memorial descritivo: cabeçalho, sequência de vértices, confrontantes e fechamento', () => {
+test('memorial técnico: cabeçalho, sequência de vértices, confrontantes e fechamento', () => {
   const per = perimetro(IMOVEL, { inicio: [-54.26, -28.31], tolerancia: 0 })
-  const conf = [per.glebas[0].lados.map((_, i) => (i === 0 ? 'o imóvel CAR RS-X' : ''))]
-  const t = memorial({ titulo: 'Fazenda Teste', nome: 'Fazenda Teste', fonte: 'CAR', municipio: 'Santo Ângelo', car: 'RS-1', matricula: '1234' }, per, { inicio: [-54.26, -28.31], confrontantes: conf })
+  const conf = [per.glebas[0].lados.map((_, i) => (i === 0 ? { f: 'CAR', id: 'CAR:X', car: 'RS-X' } : null))]
+  const t = memorialTecnico({ titulo: 'Fazenda Teste', nome: 'Fazenda Teste', fonte: 'CAR', municipio: 'Santo Ângelo', car: 'RS-1', matricula: '1234' }, per, { inicio: [-54.26, -28.31], confrontantes: conf })
   assert.match(t, /^MEMORIAL DESCRITIVO/); assert.match(t, /Matrícula: 1234/); assert.match(t, /fuso 21 Sul, meridiano central 57° W/)
   assert.match(t, /Inicia-se a descrição deste perímetro no vértice V-001, de coordenadas N 6\.865\.408,\d\d m e E 768\.685,\d\d m, o vértice mais próximo do ponto escolhido/)
   assert.match(t, /segue confrontando com o imóvel CAR RS-X, com azimute de 271°17'\d\d" e distância de 490,6\d m, até o vértice V-002/)
   assert.match(t, /até o vértice V-001, ponto inicial da descrição deste perímetro\./)
   assert.match(t, /não substitui o levantamento georreferenciado/)
+})
+
+test('memorial simples: o imóvel, divisas por vizinho e lado, uso da terra numa frase e os pontos', () => {
+  const per = perimetro(IMOVEL, { saida: 'norte', tolerancia: 0 })
+  // vizinho no lado leste (o último lado, do V-006 de volta ao V-001), o resto sem vizinho
+  const n = per.glebas[0].lados.length, viz = { f: 'SIGEF', id: 'SIGEF:9', nome: 'Fazenda Santa Rita', mat: '4567' }
+  const conf = [per.glebas[0].lados.map((l, i) => (l.az > 150 && l.az < 210 ? viz : null))]
+  const d = divisas(per, conf)[0]
+  // começa no pico do lado norte: o lado norte fica dividido entre o primeiro e o último trecho
+  assert.deepEqual(d.map(t => t.direcao), ['norte', 'leste', 'sul', 'oeste', 'norte'], 'cada lado vira um trecho, mesmo sem vizinho')
+  assert.equal(d[4].ateInicio, true)
+  assert.equal(d[1].vizinho, viz); assert.ok(Math.abs(d[0].metros + d[4].metros - 987.6) < 2, `${d[0].metros}`)
+  const uso = { titulo: 'MapBiomas 2025', fonte: 'teste', classes: [{ id: 'soja', rotulo: 'Soja', areaHa: 50, pct: 45 }, { id: 'temporaria', rotulo: 'Outras', areaHa: 3, pct: 3 }, { id: 'mata', rotulo: 'Mata nativa (floresta)', areaHa: 58.5, pct: 52 }],
+    grupos: [{ id: 'mata', rotulo: 'Mata nativa', areaHa: 58.5, pct: 52 }, { id: 'lavoura', rotulo: 'Lavoura', areaHa: 53, pct: 48 }] }
+  assert.equal(fraseUso(uso), 'mata nativa 58,5 ha (52%); lavoura 53,0 ha (48%), quase toda soja')
+  const im = { titulo: 'Fazenda Teste', nome: 'Fazenda Teste', fonte: 'CAR', municipio: 'Santo Ângelo', car: 'RS-1', matricula: '1234', situacaoCar: 'Ativo', dataCadastro: '2016-05-26', usoSolo: uso,
+    local: { regiao: 'nordeste', localidade: { nome: 'Rincão dos Pintos', km: 2.4, azimute: 130 }, estrada: { nome: 'Estrada dos Schwingel', km: 0.3 } }, notas: ['Nota de teste.'] }
+  const t = memorial(im, per, { confrontantes: conf })
+  assert.match(t, /^MEMORIAL DESCRITIVO\nFazenda Teste · Santo Ângelo\/RS/)
+  assert.match(t, /Área de 111,5 ha, com perímetro de 4,1\d km, descrita por 6 pontos \(vértices\)\. Fica na região nordeste de Santo Ângelo\/RS, a 2,4 km da localidade Rincão dos Pintos \(que fica a sudeste\) e perto da Estrada dos Schwingel\./)
+  assert.match(t, /CAR: RS-1 \(ativo, cadastrado em 26\/05\/2016\)/)
+  assert.match(t, /2\. A leste, do V-00\d ao V-00\d, 1,11 km: Fazenda Santa Rita \(parcela SIGEF, matrícula 4567\)\./)
+  assert.match(t, /1\. Ao norte, do V-001 ao V-00\d, \d+ m: sem vizinho cadastrado\./)
+  assert.match(t, /USO DA TERRA \(MapBiomas 2025\)\nMata nativa 58,5 ha \(52%\); lavoura 53,0 ha \(48%\), quase toda soja\./)
+  assert.match(t, /V-001 · -28\.299500, -54\.265000 · N 6\.866\.583,33 \/ E 768\.221,40 · [\d.,]+ m para o leste/)
+  assert.match(t, /- Nota de teste\./); assert.match(t, /profissional habilitado, com ART ou TRT/)
+  // página: croqui com os trechos numerados e a tabela dos pontos
+  const h = memorialHtml(im, per, memorialSimples(im, per, { confrontantes: conf }))
+  assert.match(h, /<svg viewBox="0 0 380 300" role="img"/); assert.equal((h.match(/<polyline /g) || []).length, 5)
+  assert.match(h, /<ol class="divisas">/); assert.match(h, /<th>Latitude, longitude<\/th>/)
+  assert.doesNotMatch(h, /<script/)
 })
 
 test('uso do solo: aberta, nativa e água somam a área do perímetro', () => {
@@ -104,8 +135,11 @@ test('rota de exportação: resumo, formatos e uso do solo pelo INPE (fetch fals
   assert.equal(k.headers['Content-Type'], 'application/vnd.google-earth.kmz'); assert.match(k.headers['Content-Disposition'], /attachment; filename="fazenda-teste\.kmz"/)
   assert.equal(k.raw.readUInt32LE(0), 0x04034b50); assert.equal(pedidos, n, 'uso do solo guardado: não consulta o INPE de novo')
   const t = await chamar('/api/geo/exportar/CAR%3AA?formato=txt&inicio=-28.31,-54.26')
-  assert.match(t.raw, /confrontando com o imóvel CAR RS-4317509-B \(“Vizinho”\)/, 'o lado leste confronta com o vizinho')
+  assert.match(t.raw, /A leste, do V-00\d ao V-001 \(volta ao início\), 1,11 km: Vizinho \(CAR RS-4317509-B\)/, 'o lado leste confronta com o vizinho')
   assert.match(t.raw, /Matrícula: 1234/)
+  const tec = await chamar('/api/geo/exportar/CAR%3AA?formato=txt&estilo=tecnico&inicio=-28.31,-54.26')
+  assert.match(tec.raw, /confrontando com o imóvel CAR RS-4317509-B \(“Vizinho”\)/)
+  assert.match((await chamar('/api/geo/exportar/CAR%3AA?formato=html&estilo=tecnico')).raw, /Inicia-se a descrição deste perímetro/)
   for (const f of ['kml', 'geojson', 'shp', 'gpx', 'csv', 'html']) assert.equal((await chamar(`/api/geo/exportar/CAR%3AA?formato=${f}&uso=0`)).status, 200, f)
   assert.match(JSON.parse((await chamar('/api/geo/exportar/CAR%3AA?formato=geojson')).raw).features[0].properties.camada, /perimetro/)
   await assert.rejects(chamar('/api/geo/exportar/CAR%3AZ'), /não encontrado/)

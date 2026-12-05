@@ -236,7 +236,8 @@ function htmlFicha(p, outros) {
   return `
     <div class="gf-topo"><span class="gf-fonte ${p.fonte === 'CAR' ? 'car' : 'sigef'}">${esc(p.fonte)}</span><span class="gf-mun">${esc(p.municipio)}</span>${seloRisco(nivel)}</div>
     <b class="gf-nome">${esc(rotulo(p))}</b>
-    ${p.dentroDoCar ? '<span class="gf-sub">Parcela SIGEF dentro de um imóvel do CAR</span>' : p.situacao ? `<span class="gf-sub">CAR ${esc(p.situacao.toLowerCase())}${p.car ? ` · …${esc(p.car.slice(-8))}` : ''}</span>` : ''}
+    ${p.dentroDoCar ? '<span class="gf-sub">Parcela SIGEF dentro de um imóvel do CAR</span>' : p.situacao ? `<span class="gf-sub">CAR ${esc(p.situacao.toLowerCase())}${p.car ? ` · …${esc(p.car.slice(-8))}` : ''}${p.dataCadastro ? ` · cadastrado em ${esc(p.dataCadastro.slice(0, 4))}` : ''}</span>` : ''}
+    ${p.repeteCar ? `<span class="gf-aviso-dado">CAR repetido: o mesmo polígono está no CAR …${esc(p.repeteCar.slice(-8))}, cadastrado depois. Não soma duas vezes.</span>` : p.repetidoEm?.length ? `<span class="gf-aviso-dado">O mesmo polígono também está em ${p.repetidoEm.length === 1 ? 'outro CAR, mais antigo' : `${p.repetidoEm.length} CAR mais antigos`} (provável cadastro sem cancelar).</span>` : ''}
     <div class="gf-kpis">
       <div><span>Área</span><b>${fmt(p.areaHa, 1)} ha</b></div>
       <div><span>Lavoura est.</span><b>${fmt(p.lavouraHa)} ha</b></div>
@@ -414,7 +415,7 @@ function limparResultado() { G.pontos = []; G.rastros?.clearLayers(); G.itens = 
 function somaSelecao(itens) {
   const ids = new Set(itens.map(i => i.id))
   // (parcela sozinha conta a parte dela na lavoura do CAR, como no servidor)
-  return itens.filter(i => !(i.dentroDoCar && ids.has(i.dentroDoCar))).reduce((s, i) => {
+  return itens.filter(i => !(i.dentroDoCar && ids.has(i.dentroDoCar)) && !(i.repeteCar && ids.has(i.repeteCar))).reduce((s, i) => {
     const p = i.potencialT
     return { areaHa: s.areaHa + (i.areaHa || 0), lavouraHa: s.lavouraHa + (i.lavouraHa || 0), anoBom: s.anoBom + (p?.anoBom || 0), media: s.media + (p?.media || 0), soja: s.soja + (p?.soja || 0), milho: s.milho + (p?.milho || 0), trigo: s.trigo + (p?.trigo || 0) }
   }, { areaHa: 0, lavouraHa: 0, anoBom: 0, media: 0, soja: 0, milho: 0, trigo: 0 })
@@ -508,7 +509,7 @@ function abrirNovoProdutor(nomeSugerido) {
 }
 async function criarProdutor() {
   const sel = G.itens.filter(i => G.sel.has(i.id)), soma = somaSelecao(sel)
-  const maior = sel.filter(i => !i.dentroDoCar).sort((a, b) => (b.lavouraHa || b.areaHa) - (a.lavouraHa || a.areaHa))[0] || sel[0]
+  const maior = sel.filter(i => !i.dentroDoCar && !i.repeteCar).sort((a, b) => (b.lavouraHa || b.areaHa) - (a.lavouraHa || a.areaHa))[0] || sel[0]
   const name = document.getElementById('geo-novo-nome').value.trim(), municipality = document.getElementById('geo-novo-mun').value.trim()
   if (!name || !municipality) return V.toast('Informe nome e município.', true)
   const cultures = ['soja', 'milho', 'trigo'].filter(c => soma[c] > 0)
