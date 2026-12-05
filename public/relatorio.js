@@ -33,7 +33,8 @@ async function iniciar() {
     if (s.protected && !s.authenticated) return aviso('Entre no <a href="/">VAL Geomap</a> com a senha e abra o relatório de novo.', true)
     const boot = await api('/api/bootstrap')
     for (const g of ['commodities', 'relationships', 'intentStatuses', 'interactionKinds', 'priceUnits']) rot[g] = Object.fromEntries((boot.catalog?.[g] || []).map(i => [i.value, i.label]))
-    if (params.has('carteira')) await painelCarteira()
+    if (params.get('raio')) await relatorioRaio(params.get('raio'), params.get('nome') || '')
+    else if (params.has('carteira')) await painelCarteira()
     else if (params.get('eudr')) await dossieEudr(params.get('eudr'), params.get('ids'))
     else if (params.get('produtor')) await relatorioProdutor(params.get('produtor'), boot)
     else if (params.get('municipio')) await relatorioMunicipio(params.get('municipio'))
@@ -500,6 +501,61 @@ function csvCarteira(lista) {
     x.areas ? NIVEL[x.socioambiental.nivel] : '', NIVEL_EUDR_PROD[x.eudr.nivel], x.eudr.ok, x.eudr.conferir, x.eudr.bloqueio, num(x.eudr.areaLivreHa), x.historico.areasComAlerta, x.carProblema,
     x.credito ? num(x.credito.valor, 0) : '', x.credito?.operacoes || '', x.credito ? x.credito.bancos.join(', ') : '', x.pendencias.map(p => p.texto).join(' | ')])
   return '﻿' + [cab, ...linhas].map(l => l.map(cel).join(';')).join('\r\n')
+}
+
+// ---------------------------------------------------------------------------------------------
+// Raio de captação (folha para imprimir): ?raio=lat,lng,km[&nome=…]
+// ---------------------------------------------------------------------------------------------
+const tCurtoR = t => (t >= 1e6 ? `${fmt(t / 1e6, 1)} mi t` : t >= 1e3 ? `${fmt(t / 1e3, t >= 1e4 ? 0 : 1)} mil t` : `${fmt(t)} t`)
+async function relatorioRaio(param, nome) {
+  const [lat, lng, km] = String(param || '').split(',').map(Number)
+  if (![lat, lng].every(Number.isFinite)) return aviso('Abra o raio de captação pelo mapa do VAL Geomap (clique direito no mapa ou clique num armazém).', true)
+  let d
+  try { d = await api(`/api/geo/raio?lat=${lat}&lng=${lng}&km=${km || 30}${nome ? `&nome=${encodeURIComponent(nome)}` : ''}`) } catch (e) { return aviso(esc(e.message), true) }
+  const titulo = d.nome || (d.municipios[0] ? `Perto de ${d.municipios[0].municipio}` : 'Ponto escolhido')
+  document.title = `${titulo} · Raio de captação · VAL Geomap`
+  const a = d.armazens, v = d.val, o = d.oportunidades, pot = d.potencialT.anoBom || 0
+  const op = o.itens.map((x, i) => ({ ...x, n: i + 1 }))
+  $('#relatorio').innerHTML = `
+    ${cabecalho(`Raio de captação · ${d.km} km`, titulo, [`Centro ${lat.toFixed(5)}, ${lng.toFixed(5)}`, `Emitido em ${dataHora(d.geradoEm)}`])}
+    <section class="kpis kpis-6">
+      ${kpi('Potencial de grãos', tCurtoR(pot), `ano bom · média ${tCurtoR(d.potencialT.media)}`)}
+      ${kpi('Lavoura estimada', `${fmt(d.imoveis.lavouraHa)} ha`, d.mapeado.lavouraHa ? `${fmt(d.mapeado.sojaHa)} ha de soja (MapBiomas)` : '')}
+      ${kpi('Imóveis no CAR', fmt(d.imoveis.car), `${fmt(d.imoveis.areaHa)} ha${d.imoveis.sigefSemCar ? ` · +${fmt(d.imoveis.sigefSemCar)} SIGEF` : ''}`)}
+      ${kpi('Fatia do VAL', `${fmt(v.fatiaPct, 1)}%`, `${tCurtoR(v.potencialT)} · ${plural(v.produtoresComArea, 'produtor', 'produtores')}`, false, v.fatiaPct >= 20 ? 'nivel-ok' : '')}
+      ${kpi('Armazéns (CONAB)', tCurtoR(a.capacidadeT), a.coberturaPct != null ? `${fmt(a.coberturaPct)}% da safra · ${fmt(a.unidades)} unidades` : `${fmt(a.unidades)} unidades`, false, a.coberturaPct != null && a.coberturaPct < 100 ? 'nivel-atencao' : '')}
+      ${kpi('Sem cliente', fmt(o.total), `imóveis · ${tCurtoR(o.potencialT)}`)}
+    </section>
+    <section><p class="resumo">${resumoRaio(d)}</p>
+      <div class="cart-barra" role="img" aria-label="Potencial no raio: ${fmt(v.fatiaPct, 1)}% com o VAL"><span style="flex:${v.potencialT || 0};background:#2d8cff"></span><span style="flex:${Math.max(0, pot - v.potencialT)};background:#cfdcd7"></span></div>
+      <p class="nota eudr-legenda"><i style="background:#2d8cff"></i>com o VAL ${tCurtoR(v.potencialT)} <i style="background:#cfdcd7"></i>sem cliente ${tCurtoR(Math.max(0, pot - v.potencialT))}</p></section>
+    <section><h2>Mapa</h2><div class="mapa" id="mapa"></div><p class="nota">Círculo: o raio de ${d.km} km, com anéis a cada ${d.passoKm} km. Números em laranja: as maiores áreas sem cliente (tabela abaixo). Pontos roxos: armazéns da CONAB.</p></section>
+    <section><h2>Por distância do centro</h2><table><thead><tr><th>Faixa</th><th class="n">Imóveis</th><th class="n">Lavoura (ha)</th><th class="n">Potencial (t)</th><th class="n">Com o VAL</th><th class="n">Armazéns (t)</th><th class="n">Armazém ÷ safra</th></tr></thead>
+      <tbody>${d.faixas.map(f => `<tr><td>${f.deKm}–${f.ateKm} km</td><td class="n">${fmt(f.imoveis)}</td><td class="n">${fmt(f.lavouraHa)}</td><td class="n">${fmt(f.potencialT)}</td><td class="n">${f.potencialT ? `${fmt(f.valPotencialT / f.potencialT * 100, 1)}%` : '—'}</td><td class="n">${f.armazemT ? fmt(f.armazemT) : '—'}</td><td class="n">${f.potencialT && f.armazemT ? `${fmt(f.armazemT / f.potencialT * 100)}%` : '—'}</td></tr>`).join('')}</tbody></table></section>
+    <section><h2>Maiores áreas sem cliente do VAL</h2><div class="tabela-rolavel">${op.length ? `<table><thead><tr><th>#</th><th>Imóvel</th><th>Município</th><th class="n">Distância</th><th class="n">Área (ha)</th><th class="n">Lavoura (ha)</th><th class="n">Potencial (t)</th><th>Porte</th><th>Socioamb.</th></tr></thead>
+      <tbody>${op.map(x => `<tr><td><span class="num" style="background:#e5a528;color:#2b1d00">${x.n}</span></td><td><b>${esc(x.nome || 'Sem nome no registro')}</b><small>${esc(x.car || x.fonte)}</small></td><td>${esc(x.municipio)}</td><td class="n">${fmt(x.km, 1)} km</td><td class="n">${fmt(x.areaHa)}</td><td class="n">${fmt(x.lavouraHa)}</td><td class="n">${fmt(x.potencialT)}</td><td>${esc(x.porte || '—')}</td><td>${selo(x.risco)}</td></tr>`).join('')}</tbody></table>` : '<p class="nota">Todas as áreas do raio já têm cliente do VAL.</p>'}</div></section>
+    <section><h2>Armazéns no raio (CONAB)</h2>${a.empresas.length ? `<table><thead><tr><th>Armazenador</th><th>Tipo</th><th class="n">Unidades</th><th class="n">Capacidade (t)</th><th class="n">Mais perto</th></tr></thead>
+      <tbody>${a.empresas.map(e => `<tr><td><b>${esc(e.nome)}</b></td><td>${esc(e.dono)}</td><td class="n">${fmt(e.unidades)}</td><td class="n">${fmt(e.capacidadeT)}</td><td class="n">${fmt(e.km, 1)} km</td></tr>`).join('')}</tbody></table>
+      <p class="nota">Cooperativas ${tCurtoR(a.porDono.coop || 0)} · empresas ${tCurtoR(a.porDono.priv || 0)} · oficiais ${tCurtoR(a.porDono.ofic || 0)} · granel ${tCurtoR(a.granelT)}. Armazém de pessoa física não tem endereço na CONAB e fica fora do raio.</p>` : '<p class="nota">Nenhum armazém da CONAB com endereço no raio.</p>'}</section>
+    ${v.produtores.length ? `<section><h2>Clientes do VAL no raio</h2><table><thead><tr><th>Produtor</th><th class="n">Áreas no raio</th><th class="n">Potencial (t)</th><th class="n">Distância</th></tr></thead><tbody>${v.produtores.map(p => `<tr><td><b>${esc(p.nome)}</b></td><td class="n">${fmt(p.areas)}</td><td class="n">${fmt(p.potencialT)}</td><td class="n">${fmt(p.km, 1)} km</td></tr>`).join('')}</tbody></table></section>` : ''}
+    <section><h2>Municípios</h2><table><thead><tr><th>Município</th><th class="n">Imóveis no raio</th><th class="n">Potencial (t)</th><th class="n">Com o VAL</th></tr></thead><tbody>${d.municipios.map(m => `<tr><td><b>${esc(m.municipio)}</b></td><td class="n">${fmt(m.imoveis)}</td><td class="n">${fmt(m.potencialT)}</td><td class="n">${m.potencialT ? `${fmt(m.valPotencialT / m.potencialT * 100, 1)}%` : '—'}</td></tr>`).join('')}</tbody></table></section>
+    ${rodape(d.base, ['Imóveis contados pelo centro do polígono; parcela SIGEF dentro de CAR e CAR repetido não somam duas vezes. Potencial em ano bom = lavoura estimada × rendimento dos 2 melhores anos do IBGE no município.', d.base.armazens ? `Armazéns: ${esc(d.base.armazens)}.` : ''].filter(Boolean))}`
+  const { mapa, fundo } = novoMapa(), c = L.latLng(lat, lng)
+  mapa.fitBounds(c.toBounds(d.km * 2000), { padding: [12, 12] })   // a caixa do círculo, sem depender do mapa já desenhado
+  L.circle(c, { radius: d.km * 1000, color: '#0b6247', weight: 2.5, dashArray: '8 6', fillColor: '#c8f25e', fillOpacity: 0.08 }).addTo(mapa)
+  for (const f of d.faixas.slice(0, -1)) L.circle(c, { radius: f.ateKm * 1000, color: '#ffffff', weight: 1.2, dashArray: '3 6', fill: false }).addTo(mapa)
+  L.circleMarker(c, { radius: 6, color: '#fff', weight: 2, fillColor: '#0b2b27', fillOpacity: 1 }).addTo(mapa)
+  for (const e of a.empresas) L.circleMarker([e.ponto[1], e.ponto[0]], { radius: 4 + Math.min(8, Math.sqrt(e.capacidadeT) / 40), color: '#fff', weight: 1, fillColor: '#7a57bf', fillOpacity: 0.9 }).addTo(mapa)
+  for (const x of op) if (x.ponto) L.marker([x.ponto[1], x.ponto[0]], { icon: numero(x.n, 'oport') }).addTo(mapa)
+  await aguardarMapa(fundo)
+  pronto()
+}
+function resumoRaio(d) {
+  const a = d.armazens, v = d.val, o = d.oportunidades
+  return `Num raio de <b>${d.km} km</b> há ${fmt(d.imoveis.car)} imóveis no CAR, com <b>${fmt(d.imoveis.lavouraHa)} ha</b> de lavoura estimada e <b>${tCurtoR(d.potencialT.anoBom)}</b> de potencial em ano bom. `
+    + (v.imoveis ? `O VAL tem <b>${fmt(v.fatiaPct, 1)}%</b> desse potencial, em ${plural(v.imoveis, 'imóvel vinculado', 'imóveis vinculados')} de ${plural(v.produtoresComArea, 'produtor', 'produtores')}. ` : 'Nenhuma área do raio está vinculada a produtor do VAL. ')
+    + (a.capacidadeT ? `Os armazéns da CONAB no raio guardam ${tCurtoR(a.capacidadeT)}, <b>${fmt(a.coberturaPct)}% da safra possível</b>${a.coberturaPct < 100 ? ' (falta armazém: quem tem onde guardar compra na colheita)' : ' (sobra armazém: a disputa pelo grão é maior)'}. ` : 'Não há armazém da CONAB com endereço no raio. ')
+    + (o.total ? `${plural(o.total, 'imóvel sem cliente soma', 'imóveis sem cliente somam')} ${tCurtoR(o.potencialT)}.` : '')
 }
 
 iniciar()

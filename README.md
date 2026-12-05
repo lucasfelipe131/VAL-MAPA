@@ -231,6 +231,18 @@ Para cada produtor, a partir das áreas vinculadas (sem contar duas vezes a parc
 
 A página tem indicadores, resumo, barra dos produtores por situação na EUDR, filtros (nome, município, EUDR, pendências, consultor), tabela ordenável com links para o dossiê EUDR e o relatório de cada um, mapa das áreas colorido pela EUDR (segue os filtros), quadro por município e a planilha CSV do que está filtrado (ponto e vírgula, vírgula decimal e BOM, para abrir direto no Excel). Na impressão sai em A4 deitado, sem filtros.
 
+### Raio de captação (`/api/geo/raio`, `public/geo-raio.js`)
+
+Quanto grão há perto de um ponto e quanto dele já é do VAL. Abre pelo clique direito no mapa ("Raio de captação daqui") ou pelo clique num armazém da camada de armazéns (tecla A), com raios de 10, 20, 30 ou 50 km e "Mudar o centro". Rota `GET /api/geo/raio?lat=&lng=&km=[&nome=]` (2 a 100 km, só no RS).
+
+- **Grão:** imóveis com o centro no raio (CAR, mais parcelas SIGEF fora de CAR; parcela dentro de CAR e CAR repetido não somam), área, lavoura e potencial calibrados pelo IBGE, soja e lavoura mapeadas no MapBiomas, portes e alertas.
+- **VAL:** imóveis vinculados no raio, potencial e **fatia** do potencial; produtores com área e com pino no raio.
+- **Armazéns (CONAB):** unidades, capacidade, granel, por tipo de dono (cooperativa, empresa, oficial), maiores armazenadores somando as unidades, e quanto da safra possível cabe nos armazéns do raio. Armazém de pessoa física não tem endereço na CONAB e fica de fora.
+- **Faixas de distância** (5, 10 ou 20 km conforme o raio): imóveis, lavoura, potencial, fatia do VAL e armazenagem de cada anel. Em São Luiz Gonzaga, por exemplo, os armazéns guardam 235% da safra até 10 km e 19% entre 20 e 30 km.
+- **Maiores áreas sem cliente** (numeradas no mapa; clicar abre o cartão do imóvel) e municípios do raio.
+
+A gaveta tem o botão "Relatório para imprimir" (`/relatorio.html?raio=lat,lng,km&nome=…`), com mapa, faixas, armazéns, áreas sem cliente, clientes e municípios. A pesquisa com IA tem a ferramenta `raio_captacao` (por ponto ou pelo meio de um município). Nome de armazém em caixa alta volta legível (`nomeHumano`).
+
 ### Relevo e solos por imóvel
 
 **Relevo** (`scripts/geo-relevo.mjs`, fonte Copernicus DEM GLO-30, ESA, dados abertos na AWS):
