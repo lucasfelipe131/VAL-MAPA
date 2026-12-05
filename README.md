@@ -75,7 +75,7 @@ Arquivos gerados por `scripts/geo-nomes.mjs`:
 
 ### Arquivos prontos do imóvel e memorial descritivo (`server/geo-exportar.js`)
 
-No cartão de qualquer imóvel (CAR ou SIGEF), **Baixar arquivos** abre a janela de exportação. A rota é `GET /api/geo/exportar/:id?formato=kmz|kml|shp|geojson|gpx|csv|txt|html|resumo&saida=norte|sul|leste|oeste&inicio=lat,lng[&uso=0|inpe][&confrontantes=0]`.
+No cartão de qualquer imóvel (CAR ou SIGEF), **Baixar arquivos** abre a janela de exportação. A rota é `GET /api/geo/exportar/:id?formato=kmz|kml|shp|geojson|gpx|csv|txt|html|resumo&saida=norte|sul|leste|oeste&inicio=lat,lng[&uso=0|inpe][&confrontantes=0][&estilo=tecnico]`.
 
 | Formato | Conteúdo |
 |---|---|
@@ -84,13 +84,16 @@ No cartão de qualquer imóvel (CAR ou SIGEF), **Baixar arquivos** abre a janela
 | GeoJSON | perímetro, classes de uso e vértices numa FeatureCollection |
 | GPX | trilha do perímetro e um waypoint por vértice, para o GPS de campo |
 | CSV | vértices com lat/long, N/E em UTM, fuso, azimute e distância até o próximo, e confrontante |
-| Memorial (TXT e página para imprimir/PDF) | cabeçalho (imóvel, município, matrícula, CAR/SIGEF, área, perímetro, SIRGAS 2000, fuso e meridiano central) e a descrição do perímetro em sentido horário: "Inicia-se no vértice V-001, de coordenadas N… e E…; deste, segue confrontando com…, com azimute de…° e distância de… m, até o vértice V-002…", o quadro de uso do solo e a ressalva de que não substitui levantamento com ART/TRT |
+| Memorial simples (padrão; TXT e página para imprimir/PDF) | em linguagem comum: **o imóvel** (área, perímetro, região do município, a localidade com nome mais perto e a estrada), **registros** (CAR com situação e data do cadastro, matrículas já normalizadas, parcela SIGEF), **divisas** agrupadas por vizinho e lado ("A leste, do V-002 ao V-003, 1,11 km: Fazenda Santa Rita (parcela SIGEF, matrícula 4567)"), **uso da terra** numa frase ("lavoura 189,5 ha (67%), quase toda soja; mata nativa 60,7 ha…"), a lista dos **pontos** (lat/long decimal, UTM, distância e rumo até o próximo) e **observações** simples. A página traz o croqui do perímetro com os trechos de divisa numerados, o norte e a escala |
+| Memorial técnico (`estilo=tecnico`) | o texto corrido tradicional, vértice a vértice: "Inicia-se no vértice V-001, de coordenadas N… e E…; deste, segue confrontando com…, com azimute de…° e distância de… m, até o vértice V-002…", com o quadro de uso do solo, no formato que os cartórios costumam ver |
 
 Detalhes:
 - **Saída do memorial:** o vértice V-001 é o mais ao norte (padrão), ao sul, a leste ou a oeste, ou o mais perto de um ponto escolhido, clicando no mapa ou digitando a coordenada.
 - **Cálculo:** azimutes e distâncias no plano UTM (SIRGAS 2000, fuso 21 ou 22).
 - **Vértices:** o SIGEF mantém todos, porque cada um é um marco. No CAR saem os alinhados com menos de 0,5 m de desvio.
 - **Confrontantes:** o imóvel (parcela SIGEF com nome, ou CAR) do lado de fora do meio de cada lado. Valem para perímetros de até 400 vértices.
+- **Divisas (memorial simples):** lados seguidos com o mesmo vizinho e voltados para o mesmo lado (norte, leste, sul, oeste) viram um trecho; trecho com menos de 3% do perímetro entra no vizinho com o mesmo confrontante (contorno sinuoso não vira dezenas de trechos).
+- **Polígono com defeito:** o desenho do registro com bordas que se cruzam, que se encostam ou ponta dobrada sai corrigido (veja "Qualidade dos dados"), e o memorial avisa.
 - **Uso do solo:** por padrão vem do **MapBiomas** (veja abaixo), recortado do raster embarcado na hora, sem consulta externa: mata nativa, campo nativo, soja, arroz, outras lavouras temporárias, perenes, pastagem plantada, silvicultura, mosaico, água e outros, cada classe com os seus polígonos (pixels de 30 m emendados em retângulos) e a área ajustada à do imóvel. O memorial traz o resumo por grupo e a lista por classe.
 - Com `uso=inpe` (ou na janela, "PRODES do INPE"), o uso vem do PRODES (Mata Atlântica e Pampa), consultado por janela no TerraBrasilis e guardado em memória.
   - Área convertida até 2000, mais o desmatamento anual e o resíduo, é a **área aberta / agricultável** (lavoura, pastagem plantada, silvicultura).
@@ -98,6 +101,22 @@ Detalhes:
   - O resto do perímetro é **vegetação nativa remanescente** (mata ou campo nativo).
   - O cálculo é feito numa grade de 10 m ou mais, e as áreas fecham com a área do perímetro.
   - Se o INPE não responder, os arquivos saem só com o perímetro. Sem o raster do MapBiomas no servidor, o PRODES é o padrão.
+
+### Qualidade dos dados (`server/geo-qualidade.js`)
+
+Levantamento de 05/12/2026 na base do RS (795.495 registros) e o que a carga da base faz com cada problema:
+
+| Problema | Quantos | O que o Geomap faz |
+|---|---|---|
+| Nome do SIGEF em caixa alta ("DECIO SCHNEIDER - PARCELA 03") | 15 mil | vira título ("Decio Schneider - Parcela 03"), com os acentos comuns que a caixa alta perdeu (São, João, Rincão, Capão, Conceição…) |
+| Nome que não identifica ("Sem Denominação", "Gleba A", "Chácara", "Imóvel Rural") | 21,9 mil | sai: o registro fica "sem nome" em vez de um nome falso |
+| Sufixo de parcela ("- Parte 1", "- Gleba 01") | 86 mil | fica na parcela SIGEF; sai do nome do CAR, que é o imóvel inteiro |
+| Trecho repetido ("CHAPADA - CHAPADA") | — | fica uma vez |
+| CAR com o mesmo polígono de outro (recadastro sem cancelar o antigo) | 805 (39 mil ha) | o mais recente fica como principal; o repetido não soma no município, no panorama nem no potencial, e o cartão e o memorial avisam |
+| Polígono com bordas que se cruzam, se encostam ou ponta dobrada | 1.368 | corrigido na hora para o arquivo da EUDR, as exportações e o memorial (1.362 consertados; os 5 que sobram não têm área). Laço torcido dentro do imóvel e lasca menor que 100 m² saem, com a área informada |
+| Área declarada × área do polígono | 99,9% batem em 5% | nada a fazer |
+
+A limpeza de nomes e a marcação dos repetidos custam cerca de 2,3 s na carga da base.
 
 ### Cobertura e uso da terra: MapBiomas (mata × lavoura)
 
@@ -177,7 +196,7 @@ O Regulamento (UE) 2023/1115 vale a partir de **30/12/2026** para empresas grand
 
 - **Arquivo para o TRACES:** GeoJSON no formato do sistema de informação da EUDR, com WGS 84, 6 casas decimais e anel externo anti-horário (RFC 7946). As propriedades são só as que o sistema reconhece: `ProducerName`, `ProducerCountry` (BR), `ProductionPlace` e `Area`.
   - Buracos não são aceitos: o anel externo fica, e o aviso diz quantos hectares a área ganha.
-  - Bordas que se cruzam ou lados dobrados viram bloqueio, porque o TRACES rejeita.
+  - Bordas que se cruzam, que se encostam ou lados dobrados: o arquivo leva o polígono corrigido automaticamente e a área pede conferência; só bloqueia (o TRACES rejeita) quando não há conserto.
 - **Parecer** em três critérios, cada item com fonte:
   - **desmatamento depois de 2020:** PRODES na Mata Atlântica ≥ 1 ha bloqueia; no Pampa pede conferência, porque o PRODES inclui campo nativo, que não é floresta pela definição do EUDR; mata convertida no MapBiomas acima do limite pede conferência;
   - **legislação:** embargo IBAMA/ICMBio ativo, terra indígena e UC de proteção integral bloqueiam; embargo já desembargado, UC de uso sustentável e supressão depois de 2008 (pede ASV, Lei 12.651/2012) pedem conferência; CAR cancelado bloqueia, e suspenso ou pendente pede conferência;

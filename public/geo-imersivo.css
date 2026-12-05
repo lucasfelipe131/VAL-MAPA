@@ -340,3 +340,5 @@
 @media (max-width:900px){.im-fm-barras > div{grid-template-columns:118px 1fr 84px}}
 @media (prefers-reduced-motion:reduce){.im-fm,.im-fm-esq i{animation:none}}
 .im-fm-solos > div{grid-template-columns:1fr 52px}
+/* aviso sobre a qualidade do dado do registro (CAR repetido, polígono corrigido) */
+.gf-aviso-dado{display:block;margin:4px 0 2px;padding:5px 8px;border-radius:8px;background:#fff4dc;color:#7a4f00;font-size:11.5px;line-height:1.4;border-left:3px solid #e5a528}

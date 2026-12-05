@@ -505,7 +505,8 @@ const FORMATOS_EXP = [
   ['txt', 'Memorial (texto)', 'Para colar no Word ou mandar por e-mail'],
   ['html', 'Memorial para imprimir', 'Abre pronto para imprimir ou salvar em PDF']
 ]
-const EXP = { item: null, saida: 'norte', inicio: null, uso: '', marca: null, seq: 0 }
+const EXP = { item: null, saida: 'norte', inicio: null, uso: '', estilo: '', marca: null, seq: 0 }
+const ESTILOS_MEMORIAL = [['', 'Simples, em linguagem comum'], ['tecnico', 'Técnico, vértice a vértice (cartório)']]
 const FONTES_USO = [['', 'MapBiomas: mata, lavoura (soja, arroz…), pastagem, silvicultura, água'], ['inpe', 'PRODES do INPE: área aberta × vegetação nativa'], ['0', 'Sem uso do solo (só o perímetro)']]
 function exportarImovel(item, { inicio } = {}) {
   EXP.item = item
@@ -519,6 +520,7 @@ function exportarImovel(item, { inicio } = {}) {
       <div class="im-exp-op">${[['norte', 'Mais ao norte'], ['sul', 'Mais ao sul'], ['leste', 'Mais a leste'], ['oeste', 'Mais a oeste'], ['ponto', 'Ponto escolhido']].map(([v, r]) => `<label><input type="radio" name="im-exp-saida" value="${v}" ${EXP.saida === v ? 'checked' : ''}><span>${r}</span></label>`).join('')}</div>
       <div class="im-exp-ponto"><button type="button" class="btn small" data-exp-mapa>Clicar no mapa</button><input type="text" data-exp-coord placeholder="ou digite: -28.3051, -54.2632" value="${EXP.inicio ? `${EXP.inicio[0].toFixed(6)}, ${EXP.inicio[1].toFixed(6)}` : ''}" aria-label="Coordenada do ponto de saída (latitude, longitude)"></div>
     </div>
+    <label class="im-exp-fonteuso"><span class="gf-mais-tit">Memorial descritivo</span><select data-exp-estilo>${ESTILOS_MEMORIAL.map(([v, r]) => `<option value="${v}" ${EXP.estilo === v ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
     <label class="im-exp-fonteuso"><span class="gf-mais-tit">Uso do solo nos arquivos</span><select data-exp-uso>${FONTES_USO.map(([v, r]) => `<option value="${v}" ${EXP.uso === v ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
     <div class="im-exp-resumo" data-exp-resumo><p class="im-fm-carregando">Calculando perímetro e uso do solo…</p></div>
     <div class="im-exp-formatos">${FORMATOS_EXP.map(([f, r, s], i) => `<a class="im-exp-f ${i === 0 ? 'principal' : ''}" data-exp-f="${f}" href="#"${f === 'html' ? ' target="_blank" rel="noopener"' : ' download'}><b>${r}</b><small>${s}</small></a>`).join('')}</div>
@@ -528,11 +530,13 @@ function exportarImovel(item, { inicio } = {}) {
     const sp = new URLSearchParams({ saida: EXP.saida === 'ponto' ? 'norte' : EXP.saida })
     if (EXP.saida === 'ponto' && EXP.inicio) sp.set('inicio', `${EXP.inicio[0]},${EXP.inicio[1]}`)
     if (EXP.uso) sp.set('uso', EXP.uso)
+    if (EXP.estilo) sp.set('estilo', EXP.estilo)
     el.querySelectorAll('[data-exp-f]').forEach(a => { a.href = `/api/geo/exportar/${encodeURIComponent(item.id)}?formato=${a.dataset.expF}&${sp}` })
     resumoExportacao(el, item, sp)
   }
   el.addEventListener('change', e => {
     const u = e.target.closest('[data-exp-uso]'); if (u) { EXP.uso = u.value; atualizar(); return }
+    const es = e.target.closest('[data-exp-estilo]'); if (es) { EXP.estilo = es.value; atualizar(); return }
     const r = e.target.closest('input[name="im-exp-saida"]')
     if (r) { EXP.saida = r.value; if (r.value === 'ponto' && !EXP.inicio) return pedirPontoNoMapa(item); atualizar() }
     const c = e.target.closest('[data-exp-coord]')
@@ -562,7 +566,7 @@ async function resumoExportacao(el, item, sp) {
     const gruposUso = r.uso?.grupos?.length ? `<p class="im-exp-grupos">${r.uso.grupos.slice(0, 4).map(g => `<span><b>${esc(g.rotulo)}</b> ${fmt(g.areaHa, 1)} ha (${fmt(g.pct, g.pct < 1 ? 1 : 0)}%)</span>`).join('')}</p>` : ''
     const usoHtml = EXP.uso === '0' ? '' : r.uso ? `<span class="gf-mais-tit">Uso do solo · ${esc(r.uso.titulo || 'INPE, PRODES')}</span>${gruposUso}${barraUso}<div class="im-exp-uso">${r.uso.classes.map(c => `<div><i style="background:${c.cor}"></i><span>${esc(c.rotulo)}</span><b>${fmt(c.areaHa, 1)} ha</b><small>${fmt(c.pct, 1)}%</small></div>`).join('')}<small class="im-exp-fonte">${esc(r.uso.fonte)}${r.uso.parcial ? ' · parte das camadas não respondeu' : ''}</small></div>` : `<p class="gf-mais-vazio">Uso do solo indisponível agora${r.usoErro ? ` (${esc(r.usoErro)})` : ''}: os arquivos saem só com o perímetro.</p>`
     box.innerHTML = `<div class="gf-kpis"><div><span>Área</span><b>${fmt(r.areaHa, 2)} ha</b></div><div><span>Perímetro</span><b>${fmt(r.perimetroM / 1000, 2)} km</b></div><div><span>Vértices</span><b>${fmt(r.vertices)}</b></div></div>
-      <p class="im-exp-v0">Saída no <b>${esc(r.saida.vertice)}</b> · UTM ${esc(r.fuso)} · ${r.glebas > 1 ? `${r.glebas} glebas · ` : ''}${r.confrontantes ? 'com confrontantes' : 'sem confrontantes (perímetro com muitos vértices)'}</p>${usoHtml}`
+      <p class="im-exp-v0">Saída no <b>${esc(r.saida.vertice)}</b> · UTM ${esc(r.fuso)} · ${r.glebas > 1 ? `${r.glebas} glebas · ` : ''}${r.confrontantes ? 'com confrontantes' : 'sem confrontantes (perímetro com muitos vértices)'}</p>${r.correcao ? `<p class="gf-aviso-dado">O desenho do registro tinha ${esc(r.correcao.texto)}: os arquivos saem com o polígono corrigido${r.correcao.partes > 1 ? ` em ${r.correcao.partes} partes` : ''}${r.correcao.removidoHa >= 0.01 ? `, sem ${fmt(r.correcao.removidoHa, 2)} ha de laços ou lascas` : ''}. Confira com o produtor.</p>` : ''}${usoHtml}`
     // marca o vértice de saída no mapa
     EXP.marca?.remove()
     EXP.marca = L.marker([r.saida.lat, r.saida.lng], { interactive: false, icon: L.divIcon({ className: 'im-exp-v0-wrap', html: '<span class="im-exp-v0-pin">V-001</span>', iconSize: [44, 20], iconAnchor: [22, 26] }) }).addTo(V.state.map)

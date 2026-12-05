@@ -14,7 +14,8 @@ import { municipalityMesh } from './malhas.js'
 import { createEmpresas, formatarCnpj, GRUPOS } from './geo-empresas.js'
 import { montarProspectos, filtrarProspectos, primeirosNomes, nomeProdutor } from './geo-prospeccao.js'
 import { createGeoIA } from './geo-ia.js'
-import { perimetro, memorial, usoDoSolo, kml, geojson, gpx, csvVertices, memorialHtml, zip, shapefileZip } from './geo-exportar.js'
+import { perimetro, memorial, memorialSimples, memorialTecnico, usoDoSolo, kml, geojson, gpx, csvVertices, memorialHtml, zip, shapefileZip, direcao } from './geo-exportar.js'
+import { nomeHumano, marcarRepetidos, repararPoligono } from './geo-qualidade.js'
 import { createRasterMB, usoMapBiomas, resumoCobertura, CLASSES_MB, GRUPOS_MB } from './geo-mapbiomas.js'
 import { createLeitorMatricula, analisarMatricula, juntarEnroscos, TIPOS_ARQ_MATRICULA, MAX_MATRICULA, MAX_ARQUIVOS } from './geo-matricula.js'
 import { createRastros } from './geo-rastros.js'
@@ -499,6 +500,15 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const cab = juntarCabecalhos(acc.cabs), imoveis = acc.imoveis, geom = acc.geom
     const mercado = Object.fromEntries(Object.entries(cab.mercado || {}).map(([nome, c]) => [nome, mercadoMunicipio(c)]))
     const mercadoPorCodigo = Object.fromEntries(Object.entries(cab.municipios).map(([cod, nome]) => [cod, mercado[nome]]))
+    // qualidade (geo-qualidade.js): nome legível, sem o "- Parte 1" no CAR e sem nome que não identifica ("Sem
+    // denominação", "Gleba A"); CAR com o mesmo polígono de outro passa a contar como o principal (não soma duas vezes)
+    let k = 0
+    for (const r of imoveis) {
+      if (r.nome) { const h = nomeHumano(r.nome, { tirarSufixo: r.f === 'CAR' }); if (h) r.nome = h; else delete r.nome }
+      if (++k % 20000 === 0) yield
+    }
+    const repetidos = marcarRepetidos(imoveis, geom)
+    yield
     calibrar(imoveis, mercadoPorCodigo)
     yield
     const porId = new Map(imoveis.map(r => [r.id, r]))
@@ -522,10 +532,10 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const porSom = new Map()
     for (const w of porToken.keys()) { const s = somNome(w); if (s.length < 3) continue; let l = porSom.get(s); if (!l) porSom.set(s, (l = [])); l.push(w) }
     // parcelas de cada CAR (para expandir vínculos e mostrar)
-    for (const r of imoveis) if (r.lk && porId.has(r.lk)) (porId.get(r.lk).parcelas ||= []).push(r.id)
+    for (const r of imoveis) if (r.lk && porId.has(r.lk)) (r.gem ? (porId.get(r.lk).rep ||= []) : (porId.get(r.lk).parcelas ||= [])).push(r.id)
     const moduloHa = modulosPorMunicipio(imoveis)   // tamanho do módulo fiscal (ha) em cada município
-    const b = { cab, mercado, mercadoPorCodigo, imoveis, porId, porMat, grade, freq, porToken, porSom, geom, moduloHa, carregadoEm: new Date().toISOString(), ms: Date.now() - t0 }
-    console.log(`Motor geo: ${imoveis.length} imóveis de ${acc.cabs.length} arquivo(s) carregados em ${b.ms} ms`)
+    const b = { cab, mercado, mercadoPorCodigo, imoveis, porId, porMat, grade, freq, porToken, porSom, geom, moduloHa, repetidos, carregadoEm: new Date().toISOString(), ms: Date.now() - t0 }
+    console.log(`Motor geo: ${imoveis.length} imóveis de ${acc.cabs.length} arquivo(s) carregados em ${b.ms} ms (${repetidos} CAR repetidos)`)
     return b
   }
 
@@ -544,7 +554,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       areaHa: r.a, areaConsolidadaHa: r.ac || 0, lavouraHa: Math.round(r.lav * 100) / 100, fator: Math.round(r.fator * 1000) / 1000,
       potencialT: { anoBom: arred(r.pot.bom), media: arred(r.pot.med), soja: arred(r.pot.soja), milho: arred(r.pot.milho), trigo: arred(r.pot.trigo) },
       car: r.car || (car ? car.car : ''), parcela: r.parcela || '', codigoIncra: r.incra || '', situacao: r.st || '', modulosFiscais: r.mf || null, tipo: r.tp || '',
-      dentroDoCar: r.dup ? r.lk : '', parcelas: r.parcelas || [], ponto: r.c, bbox: r.b,
+      dentroDoCar: r.dup && !r.gem ? r.lk : '', repeteCar: r.gem ? r.lk : '', repetidoEm: r.rep || [], dataCadastro: r.f === 'CAR' ? r.dc || '' : '', parcelas: r.parcelas || [], ponto: r.c, bbox: r.b,
       produtores: vinc ? (vinc.get(r.id) || []) : [],
       socioambiental: r.risco || null, moduloFiscalHa: b.moduloHa[r.mun] || null, porte: porte(modulosDe(r)),
       cobertura: coberturaCurta(r), relevo: relevoCurto(r), solo: soloCurto(r), historico: historicoCurto(r)
@@ -755,6 +765,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     for (const r of b.imoveis) {
       const x = m.get(r.mun); if (!x) continue
       if (r.f !== 'CAR') { x.sigef++; continue }
+      if (r.gem) continue   // CAR repetido: a terra já está no principal
       x.car++; x.areaCarHa += r.a || 0; x.lavouraHa += r.lav || 0
       if (r.risco?.nivel === 'critico') x.criticos++
       else if (r.risco?.nivel === 'atencao') x.atencao++
@@ -781,6 +792,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     for (const r of b.imoveis) {
       if (r.mun !== cod) continue
       if (r.f !== 'CAR') { t.sigef++; t.sigefHa += r.a || 0; continue }
+      if (r.gem) { t.carRepetidos = (t.carRepetidos || 0) + 1; continue }   // mesmo polígono de outro CAR: não soma
       t.car++; t.carHa += r.a || 0; t.consolidadaHa += r.ac || 0; t.lavouraHa += r.lav || 0
       if (r.tp === 'AST') t.assentamentos++
       situacao.set(r.st || 'Sem informação', (situacao.get(r.st || 'Sem informação') || 0) + 1)
@@ -806,7 +818,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const somaHa = (lista, f = x => x.ha) => r1(lista.reduce((s, x) => s + f(x), 0))
     const f = {
       codigoIbge: cod, municipio: nome, moduloFiscalHa: b.moduloHa[cod] || null,
-      territorio: { imoveisCar: t.car, areaCarHa: Math.round(t.carHa), areaConsolidadaHa: Math.round(t.consolidadaHa), lavouraEstimadaHa: Math.round(t.lavouraHa),
+      territorio: { imoveisCar: t.car, carRepetidos: t.carRepetidos || 0, areaCarHa: Math.round(t.carHa), areaConsolidadaHa: Math.round(t.consolidadaHa), lavouraEstimadaHa: Math.round(t.lavouraHa),
         parcelasSigef: t.sigef, areaSigefHa: Math.round(t.sigefHa), assentamentos: t.assentamentos, lavouraVeraoIbgeHa: Math.round(b.mercado[nome]?.verao || 0) },
       portes,
       situacaoCar: [...situacao].map(([situacao, imoveis]) => ({ situacao, imoveis })).sort((x, y) => y.imoveis - x.imoveis),
@@ -972,8 +984,9 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   // Confrontante de cada lado: o imóvel (CAR ou parcela SIGEF) logo do lado de fora do meio do lado
   function confrontantesDe(r, per) {
     if (per.vertices > 400) return null
-    const proprios = new Set([r.id, r.lk, ...(r.parcelas || [])].filter(Boolean))
-    const nome = x => (x.f === 'SIGEF' ? `a parcela SIGEF${x.nome ? ` “${x.nome}”` : ''}${x.mat ? ` (matrícula ${x.mat})` : ''}` : `o imóvel CAR ${x.car || x.id}${x.nome ? ` (“${x.nome}”)` : ''}`)
+    const proprios = new Set([r.id, r.lk, ...(r.parcelas || []), ...(r.rep || [])].filter(Boolean))
+    // o vizinho como dado (o texto sai em geo-exportar.js, no estilo do memorial); CAR repetido vira o principal
+    const nome = x => { const y = x.gem ? base.porId.get(x.lk) || x : x; return { f: y.f, id: y.id, nome: y.nome || '', car: y.car || '', mat: y.mat || '', mats: y.mats || [] } }
     return per.glebas.map(g => g.lados.map((l, i) => {
       const a = g.vertices[i], b = g.vertices[(i + 1) % g.vertices.length]
       const az = l.az * Math.PI / 180, mlat = (a.lat + b.lat) / 2, mlng = (a.lng + b.lng) / 2
@@ -981,8 +994,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       const dx = -Math.cos(az) * 5, dy = Math.sin(az) * 5
       const lng = mlng + dx / (111320 * Math.cos(mlat * Math.PI / 180)), lat = mlat + dy / 110540
       const achados = buscarPonto(lng, lat, 0.01).dentro.map(x => x.r).filter(x => !proprios.has(x.id) && !proprios.has(x.lk))
-      const x = achados.find(y => y.f === 'SIGEF' && y.nome) || achados.find(y => y.f === 'CAR') || achados[0]
-      return x ? nome(x) : ''
+      const x = achados.find(y => y.f === 'SIGEF' && y.nome) || achados.find(y => y.f === 'CAR' && !y.gem) || achados[0]
+      return x ? nome(x) : null
     }))
   }
   const FORMATOS = {
@@ -990,20 +1003,49 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     shp: ['application/zip', 'shp.zip'], gpx: ['application/gpx+xml; charset=utf-8', 'gpx'], csv: ['text/csv; charset=utf-8', 'vertices.csv'], txt: ['text/plain; charset=utf-8', 'memorial.txt'], html: ['text/html; charset=utf-8', 'memorial.html']
   }
   const slugArq = s => slugNome(s).replace(/ /g, '-').slice(0, 60) || 'imovel'
+  // onde fica: região do município (pela caixa do limite do IBGE) e a localidade e a estrada com nome mais perto
+  async function localDoImovel(r) {
+    const out = {}
+    try {
+      const g = await geometriaMunicipio(r.mun)
+      if (g) {
+        let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity
+        for (const p of g.type === 'Polygon' ? [g.coordinates] : g.coordinates) for (const [x, y] of p[0]) { if (x < w) w = x; if (x > e) e = x; if (y < s) s = y; if (y > n) n = y }
+        const dx = (r.c[0] - (w + e) / 2) / ((e - w) / 2 || 1), dy = (r.c[1] - (s + n) / 2) / ((n - s) / 2 || 1)
+        out.regiao = Math.hypot(dx, dy) < 0.35 ? 'centro' : direcao(Math.atan2(dx, dy) * 180 / Math.PI)
+      }
+    } catch { /* sem a malha: fica sem a região */ }
+    const loc = rastros.perto(r.c[0], r.c[1], { tipo: 'l', raioKm: 8 })
+    if (loc && loc.km >= 0.3) out.localidade = { nome: nomeHumano(loc.nome) || loc.nome, km: loc.km, azimute: loc.azimute }
+    const raioImovel = Math.max(1.5, Math.sqrt((r.a || 0) / 100) / 2 + 0.5)   // metade do lado de um quadrado com a área + 500 m
+    const est = rastros.perto(r.c[0], r.c[1], { tipo: 'v', raioKm: raioImovel })
+    if (est) out.estrada = { nome: nomeHumano(est.nome) || est.nome, km: est.km }
+    return out
+  }
   async function exportar(id, sp) {
     const b = carregar(), r = b.porId.get(id); if (!r) throw domainError('Imóvel não encontrado.', 404)
-    const geom = JSON.parse(b.geom.get(r.id))
+    const original = JSON.parse(b.geom.get(r.id))
+    // polígono com defeito no registro (bordas que se cruzam, ponta dobrada): sai corrigido, com o aviso no memorial
+    const conserto = repararPoligono(original), geom = conserto.geometria || original
     const saida = ['norte', 'sul', 'leste', 'oeste'].includes(sp.get('saida')) ? sp.get('saida') : 'norte'
     const pi = String(sp.get('inicio') || '').split(',').map(Number), inicio = pi.length === 2 && pi.every(Number.isFinite) && Math.abs(pi[0]) <= 90 ? [pi[1], pi[0]] : null
     // SIGEF: cada vértice é um marco do levantamento, fica todo; CAR (desenhado pelo possuidor): tira os alinhados (< 0,5 m)
     const per = perimetro(geom, { saida, inicio, tolerancia: r.f === 'SIGEF' ? 0 : 0.5 }); if (!per?.glebas.length) throw domainError('Perímetro inválido para exportar.', 422)
+    const estilo = sp.get('estilo') === 'tecnico' ? 'tecnico' : 'simples'
     let uso = null, usoErro = ''
     if (sp.get('uso') !== '0') { try { uso = await usoSoloDoImovel(r, sp.get('uso') === 'inpe' ? 'inpe' : '') } catch (e) { usoErro = e.message } }
     const conf = sp.get('confrontantes') === '0' ? null : confrontantesDe(r, per)
     const carDe = r.f === 'CAR' ? r.car : (r.lk ? b.porId.get(r.lk)?.car : '')
-    const im = { titulo: r.nome || (r.f === 'CAR' ? `CAR ${r.car}` : `Parcela SIGEF ${r.parcela || r.id}`), nome: r.nome || '', fonte: r.f, municipio: r.municipio, matricula: r.mat || '', cns: r.cns || '', car: carDe || '', parcela: r.parcela || '', codigoIncra: r.incra || '', usoSolo: uso }
-    const texto = memorial(im, per, { saida, inicio, confrontantes: conf })
-    return { r, im, per, geom, uso, usoErro, texto, conf, inicio, nomeArq: slugArq(im.titulo) }
+    const carRel = r.f === 'CAR' ? r : (r.lk ? b.porId.get(r.lk) : null)
+    const notas = []
+    if (conserto.corrigido) notas.push(`O desenho do registro tinha ${conserto.texto}. Este memorial e os arquivos usam o polígono corrigido automaticamente${conserto.partes > 1 ? `, em ${conserto.partes} partes` : ''}${conserto.removidoHa >= 0.01 ? `; ${conserto.removidoHa.toLocaleString('pt-BR')} ha de laços ou lascas do desenho ficaram de fora` : ''}. Confira com o produtor.`)
+    if (r.gem) notas.push(`Este CAR repete o mesmo polígono do CAR ${b.porId.get(r.lk)?.car || r.lk}, cadastrado depois: o antigo costuma ser um cadastro que não foi cancelado.`)
+    if (r.rep?.length) notas.push(`O mesmo polígono também está ${r.rep.length === 1 ? 'no CAR' : 'nos CAR'} ${r.rep.map(x => b.porId.get(x)?.car || x).join(', ')}, cadastrado${r.rep.length === 1 ? '' : 's'} antes deste: provável cadastro antigo sem cancelar.`)
+    const im = { titulo: r.nome || (r.f === 'CAR' ? `CAR ${r.car}` : `Parcela SIGEF ${r.parcela || r.id}`), nome: r.nome || '', fonte: r.f, municipio: r.municipio, matricula: r.mat || '', matriculas: r.mats || [], cns: r.cns || '', car: carDe || '', parcela: r.parcela || '', codigoIncra: r.incra || '', usoSolo: uso,
+      situacaoCar: carRel?.st || '', dataCadastro: carRel?.dc || '', situacaoSigef: r.f === 'SIGEF' ? r.st || '' : '', local: estilo === 'simples' ? await localDoImovel(r) : null, notas }
+    const opts = { saida, inicio, confrontantes: conf }
+    const texto = estilo === 'tecnico' ? memorialTecnico(im, per, opts) : memorial(im, per, opts)
+    return { r, im, per, geom, uso, usoErro, texto, conf, inicio, estilo, opts, conserto, nomeArq: slugArq(im.titulo) }
   }
   async function enviarExportacao(response, id, sp) {
     const formato = FORMATOS[sp.get('formato')] ? sp.get('formato') : sp.get('formato') === 'resumo' ? 'resumo' : 'kmz'
@@ -1011,7 +1053,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     if (formato === 'resumo') {
       const v0 = x.per.glebas[0].vertices[0]
       return { titulo: x.im.titulo, fonte: x.im.fonte, municipio: x.im.municipio, areaHa: Math.round(x.per.areaHa * 10000) / 10000, perimetroM: Math.round(x.per.perimetroM * 100) / 100, vertices: x.per.vertices, glebas: x.per.glebas.length, fuso: `${x.per.fuso}S`,
-        saida: { vertice: v0.nome, lat: v0.lat, lng: v0.lng }, uso: x.uso ? { classes: x.uso.classes.map(({ geom, ...c }) => c), grupos: x.uso.grupos || null, titulo: x.uso.titulo || 'INPE, PRODES', fonte: x.uso.fonte, parcial: x.uso.parcial } : null, usoErro: x.usoErro, confrontantes: Boolean(x.conf), memorial: x.texto.split('\n').slice(0, 14).join('\n') }
+        saida: { vertice: v0.nome, lat: v0.lat, lng: v0.lng }, uso: x.uso ? { classes: x.uso.classes.map(({ geom, ...c }) => c), grupos: x.uso.grupos || null, titulo: x.uso.titulo || 'INPE, PRODES', fonte: x.uso.fonte, parcial: x.uso.parcial } : null, usoErro: x.usoErro, confrontantes: Boolean(x.conf), estilo: x.estilo, correcao: x.conserto.corrigido ? { texto: x.conserto.texto, partes: x.conserto.partes, removidoHa: x.conserto.removidoHa } : null, memorial: x.texto.split('\n').slice(0, 14).join('\n') }
     }
     const [tipo, ext] = FORMATOS[formato]
     let corpo
@@ -1022,7 +1064,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     else if (formato === 'gpx') corpo = gpx(x.im, x.per)
     else if (formato === 'csv') corpo = csvVertices(x.per, x.conf)
     else if (formato === 'txt') corpo = `﻿${x.texto.replace(/\n/g, '\r\n')}`
-    else corpo = memorialHtml(x.im, x.per, x.texto)
+    else corpo = x.estilo === 'tecnico' ? memorialHtml(x.im, x.per, x.texto, { estilo: 'tecnico' }) : memorialHtml(x.im, x.per, memorialSimples(x.im, x.per, x.opts))
     const nome = `${x.nomeArq}.${ext}`
     response.writeHead(200, { 'Content-Type': tipo, 'Content-Disposition': `${formato === 'html' ? 'inline' : 'attachment'}; filename="${nome}"; filename*=UTF-8''${encodeURIComponent(nome)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
     response.end(corpo)
@@ -1146,7 +1188,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const pc = porte(modulosDe(r))
     return {
       id: r.id, fonte: r.f, nome: r.nome || '', municipio: r.municipio, areaHa: r1(r.a || 0), lavouraHa: r1(r.lav || 0), potencialAnoBomT: arred(r.pot?.bom || 0),
-      ...(r.f === 'CAR' ? { situacaoCar: r.st || '', tipo: r.tp || '' } : { dentroDeCar: r.dup ? r.lk : '' }), ...(r.mat ? { matricula: r.mat } : {}),
+      ...(r.f === 'CAR' ? { situacaoCar: r.st || '', tipo: r.tp || '', ...(r.gem ? { repeteOPoligonoDoCar: base.porId.get(r.lk)?.car || r.lk } : {}) } : { dentroDeCar: r.dup ? r.lk : '' }), ...(r.mat ? { matricula: r.mat } : {}),
       porte: pc ? `${pc.rotulo} (${pc.modulos} MF)` : '', risco: r.risco ? { nivel: r.risco.nivel, motivo: r.risco.motivos?.[0]?.texto || '' } : { nivel: 'ok' },
       produtoresVal: (vinc.get(r.id) || []).map(id => nomesVal.get(id) || id), ...creditoCurto(r), ...coberturaIA(r), ...relevoSoloIA(r), ...historicoIA(r)
     }
@@ -1686,7 +1728,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       const lavVinc = soma([...vinculados].map(x => b.porId.get(x)), r => r.lav), potVinc = soma([...vinculados].map(x => b.porId.get(x)), r => r.pot.bom)
       // porte dos imóveis do CAR (Lei 8.629/93)
       const portes = {}
-      for (const r of doMun) if (r.f === 'CAR') { const c = porte(modulosDe(r))?.classe || 'sem'; portes[c] ||= { imoveis: 0, areaHa: 0, lavouraHa: 0 }; portes[c].imoveis++; portes[c].areaHa += r.a || 0; portes[c].lavouraHa += r.lav || 0 }
+      for (const r of doMun) if (r.f === 'CAR' && !r.gem) { const c = porte(modulosDe(r))?.classe || 'sem'; portes[c] ||= { imoveis: 0, areaHa: 0, lavouraHa: 0 }; portes[c].imoveis++; portes[c].areaHa += r.a || 0; portes[c].lavouraHa += r.lav || 0 }
       for (const v of Object.values(portes)) { v.areaHa = Math.round(v.areaHa); v.lavouraHa = Math.round(v.lavouraHa) }
       // maiores imóveis sem produtor do VAL: onde está o potencial ainda não atendido
       const oportunidades = contam.filter(r => r.f === 'CAR' && !vinc.has(r.id)).sort((x, y) => y.lav - x.lav).slice(0, 25).map(r => resumo(r, vinc))
@@ -1699,8 +1741,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       return json(response, 200, {
         geradoEm: new Date().toISOString(), base: { regiao: b.cab.regiao, geradoEm: b.cab.geradoEm, fontes: b.cab.fontes, camadas: b.cab.camadas || null },
         municipio: { nome, codigoIbge: cod, mercado: b.mercado[nome] || null, moduloFiscalHa: b.moduloHa[cod] || null },
-        imoveis: { car: doMun.filter(r => r.f === 'CAR').length, sigef: doMun.filter(r => r.f === 'SIGEF').length, carComNome: doMun.filter(r => r.f === 'CAR' && r.nome).length,
-          areaCarHa: Math.round(soma(doMun.filter(r => r.f === 'CAR'), r => r.a)), lavouraHa: Math.round(lavouraHa), potencialAnoBomT: arred(potBom), potencialMediaT: arred(potMed) },
+        imoveis: { car: doMun.filter(r => r.f === 'CAR' && !r.gem).length, carRepetidos: doMun.filter(r => r.gem).length, sigef: doMun.filter(r => r.f === 'SIGEF').length, carComNome: doMun.filter(r => r.f === 'CAR' && !r.gem && r.nome).length,
+          areaCarHa: Math.round(soma(doMun.filter(r => r.f === 'CAR' && !r.gem), r => r.a)), lavouraHa: Math.round(lavouraHa), potencialAnoBomT: arred(potBom), potencialMediaT: arred(potMed) },
         cobertura: { imoveisVinculados: vinculados.size, lavouraHa: Math.round(lavVinc), potencialAnoBomT: arred(potVinc), percentual: potBom > 0 ? Math.round(potVinc / potBom * 1000) / 10 : 0 },
         portes, carteira, oportunidades,
         socioambiental: { critico: comAlerta.filter(r => r.risco.nivel === 'critico').length, atencao: comAlerta.filter(r => r.risco.nivel === 'atencao').length, imoveis: alertas }

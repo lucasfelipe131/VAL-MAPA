@@ -77,16 +77,151 @@ export function perimetro(geom, { saida = 'norte', inicio = null, tolerancia = 0
 // ---------------------------------------------------------------------------------------------
 // Memorial descritivo
 // ---------------------------------------------------------------------------------------------
-const TXT_SAIDA = { norte: 'o vértice mais ao norte do imóvel', sul: 'o vértice mais ao sul do imóvel', leste: 'o vértice mais a leste do imóvel', oeste: 'o vértice mais a oeste do imóvel' }
-export function memorial(im, per, { saida = 'norte', inicio = null, confrontantes = null, geradoEm = new Date() } = {}) {
+// Dois estilos: "simples" (padrão: o imóvel em linguagem comum, divisas agrupadas por vizinho com o lado e o
+// comprimento, uso da terra numa frase e a lista dos pontos) e "tecnico" (o texto corrido tradicional, vértice a
+// vértice, com azimute e coordenadas UTM, no formato que os cartórios costumam ver).
+export const DIRECOES = ['norte', 'nordeste', 'leste', 'sudeste', 'sul', 'sudoeste', 'oeste', 'noroeste']
+export const direcao = az => DIRECOES[Math.round((((az % 360) + 360) % 360) / 45) % 8]
+const aoLado = d => (d === 'norte' || d === 'sul' ? `ao ${d}` : `a ${d}`)
+const maiuscula = s => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s)
+const m = v => (v >= 1000 ? `${num(v / 1000, 2)} km` : `${num(v, v >= 100 ? 0 : 1)} m`)
+const ha = v => `${num(v, v >= 10 ? 1 : 2)} ha`
+const dataBr = s => (/^\d{4}-\d{2}-\d{2}/.test(String(s || '')) ? String(s).slice(0, 10).split('-').reverse().join('/') : '')
+
+// "matrícula 1770" / "matrículas 1770, 1387 e 10432": números já normalizados (sem "R.9-", "M-", pontos), até 4
+export function listaMatriculas(v) {
+  const l = [...new Set(Array.isArray(v) ? v : String(v || '').split(/\s*[;,]\s*/).filter(Boolean))]
+  if (!l.length) return ''
+  const mostra = l.slice(0, 4), resto = l.length - mostra.length   // só os dígitos, como se digita na busca
+  return l.length === 1 ? `matrícula ${mostra[0]}` : `matrículas ${resto ? `${mostra.join(', ')} e mais ${resto}` : `${mostra.slice(0, -1).join(', ')} e ${mostra[mostra.length - 1]}`}`
+}
+// confrontante: { f: 'CAR' | 'SIGEF', id, nome, car, mat, mats } (ou texto, ou nada)
+export function textoConfrontante(x, estilo = 'simples') {
+  if (!x) return estilo === 'tecnico' ? '' : 'sem vizinho cadastrado'
+  if (typeof x === 'string') return x
+  if (estilo === 'tecnico') return x.f === 'SIGEF' ? `a parcela SIGEF${x.nome ? ` “${x.nome}”` : ''}${x.mat ? ` (matrícula ${x.mat})` : ''}` : `o imóvel CAR ${x.car || x.id}${x.nome ? ` (“${x.nome}”)` : ''}`
+  const mats = listaMatriculas(x.mats?.length ? x.mats : x.mat)
+  if (x.f === 'SIGEF') return x.nome ? `${x.nome} (parcela SIGEF${mats ? `, ${mats}` : ''})` : `parcela SIGEF ${mats ? `da ${mats}` : 'sem nome no registro'}`
+  return x.nome ? `${x.nome} (CAR ${x.car || x.id})` : `imóvel do CAR ${x.car || x.id}`
+}
+
+// Divisas: lados seguidos com o mesmo vizinho e voltados para o mesmo lado (norte, leste, sul ou oeste: a direção para
+// fora do imóvel) viram um trecho. Trecho curto (menos de 3% do perímetro, mínimo `minimoM`) entra no vizinho de trecho
+// com o mesmo confrontante, ou no anterior: assim um contorno sinuoso (rio, estrada) não vira dezenas de trechos.
+export function divisas(per, confrontantes, { minimoM = 10 } = {}) {
+  if (!confrontantes) return null
+  return per.glebas.map((g, gi) => {
+    const lados = g.lados.map((l, i) => {
+      const x = confrontantes[gi]?.[i] || null, k = x ? (typeof x === 'string' ? x : x.id || textoConfrontante(x)) : ''
+      const fora = (l.az - 90) * Math.PI / 180   // à esquerda de quem anda no sentido horário
+      return { k, viz: x, de: i, ate: i + 1, m: l.dist, ex: Math.sin(fora) * l.dist, ny: Math.cos(fora) * l.dist, d4: Math.round((((l.az - 90) % 360 + 360) % 360) / 90) % 4 }
+    })
+    const juntar = (a, b, dono) => ({ k: dono.k, viz: dono.viz, d4: dono.d4, de: Math.min(a.de, b.de), ate: Math.max(a.ate, b.ate), m: a.m + b.m, ex: a.ex + b.ex, ny: a.ny + b.ny })
+    const agrupar = l => { const out = []; for (const t of l) { const u = out[out.length - 1]; if (u && u.k === t.k && u.d4 === t.d4) out[out.length - 1] = juntar(u, t, u); else out.push(t) } return out }
+    let tr = agrupar(lados)
+    const minimo = Math.max(minimoM, g.perimetroM * 0.03)
+    for (let passo = 0; passo < 5000 && tr.length > 1; passo++) {
+      let i = -1, menor = Infinity
+      tr.forEach((t, k) => { if (t.m < minimo && t.m < menor) { menor = t.m; i = k } })
+      if (i < 0) break
+      const ant = tr[i - 1], prox = tr[i + 1], t = tr[i]
+      // junta com quem tem o mesmo confrontante; senão com o mais comprido dos dois lados
+      const alvo = ant && ant.k === t.k ? i - 1 : prox && prox.k === t.k ? i + 1 : !prox || (ant && ant.m >= prox.m) ? i - 1 : i + 1
+      const [a, b] = alvo < i ? [tr[alvo], t] : [t, tr[alvo]]
+      tr.splice(Math.min(i, alvo), 2, juntar(a, b, tr[alvo]))
+      tr = agrupar(tr)
+    }
+    // depois do rótulo de 8 direções: trechos seguidos com o mesmo vizinho e a mesma direção viram um só
+    const dir = t => direcao(Math.atan2(t.ex, t.ny) * 180 / Math.PI)
+    for (let i = tr.length - 1; i > 0; i--) if (tr[i].k === tr[i - 1].k && dir(tr[i]) === dir(tr[i - 1])) tr.splice(i - 1, 2, juntar(tr[i - 1], tr[i], tr[i - 1]))
+    return tr.map(t => ({ iDe: t.de, iAte: t.ate, de: g.vertices[t.de].nome, ate: g.vertices[t.ate % g.vertices.length].nome, ateInicio: t.ate % g.vertices.length === 0, metros: t.m, direcao: direcao(Math.atan2(t.ex, t.ny) * 180 / Math.PI), vizinho: t.viz }))
+  })
+}
+
+const CULTURA = { soja: 'soja', arroz: 'arroz', temporaria: 'lavouras temporárias (milho, trigo, fumo…)', perene: 'lavouras perenes' }
+// uso da terra numa frase: "lavoura 98,2 ha (79%), quase toda soja; mata nativa 20 ha (16%); água 4,1 ha (3%)"
+export function fraseUso(uso) {
+  if (!uso?.classes?.length) return ''
+  if (uso.grupos?.length) {
+    return uso.grupos.map(g => {
+      let x = `${g.rotulo.toLowerCase()} ${ha(g.areaHa)} (${num(g.pct, g.pct < 1 ? 1 : 0)}%)`
+      if (g.id === 'lavoura') {
+        const cl = uso.classes.filter(c => ['soja', 'arroz', 'temporaria', 'perene'].includes(c.id)).sort((a, b) => b.areaHa - a.areaHa)[0]
+        if (cl && cl.areaHa >= g.areaHa * 0.5) x += cl.areaHa >= g.areaHa * 0.9 ? `, quase toda ${CULTURA[cl.id]}` : `, sobretudo ${CULTURA[cl.id]} (${ha(cl.areaHa)})`
+      }
+      return x
+    }).join('; ')
+  }
+  return uso.classes.map(c => `${c.rotulo.toLowerCase()} ${ha(c.areaHa)} (${num(c.pct, c.pct < 1 ? 1 : 0)}%)`).join('; ')
+}
+
+// as partes do memorial simples, usadas pelo texto e pela página
+export function memorialSimples(im, per, { saida = 'norte', inicio = null, confrontantes = null, geradoEm = new Date() } = {}) {
+  const dv = divisas(per, confrontantes)
+  const sedeTxt = im.local?.regiao ? (im.local.regiao === 'centro' ? `na região central de ${im.municipio}` : `na região ${im.local.regiao} de ${im.municipio}`) : `em ${im.municipio}`
+  const refs = []
+  if (im.local?.localidade) refs.push(`a ${num(im.local.localidade.km, 1)} km da localidade ${im.local.localidade.nome} (que fica ${aoLado(direcao(im.local.localidade.azimute))})`)
+  if (im.local?.estrada) refs.push(`perto da ${im.local.estrada.nome}`)
+  const imovel = `Área de ${ha(per.areaHa)}, com perímetro de ${m(per.perimetroM)}${per.glebas.length > 1 ? ` em ${per.glebas.length} glebas separadas` : ''}, descrita por ${per.vertices} pontos (vértices). Fica ${sedeTxt}/RS${refs.length ? `, ${refs.join(' e ')}` : ''}.`
+  const registros = []
+  if (im.car) registros.push(['CAR', `${im.car}${im.situacaoCar ? ` (${im.situacaoCar.toLowerCase()}${im.dataCadastro ? `, cadastrado em ${dataBr(im.dataCadastro)}` : ''})` : ''}`])
+  if (im.matricula) { const lm = listaMatriculas(im.matriculas?.length ? im.matriculas : im.matricula); registros.push([lm.startsWith('matrículas') ? 'Matrículas' : 'Matrícula', `${lm.replace(/^matrículas? /, '')}${im.cns ? ` · cartório CNS ${im.cns}` : ''}`]) }
+  if (im.parcela) registros.push(['Parcela SIGEF', `${im.parcela}${im.codigoIncra ? ` · código INCRA ${im.codigoIncra}` : ''}${im.situacaoSigef ? ` (${im.situacaoSigef.toLowerCase()})` : ''}`])
+  registros.push(['Proprietário(s)', '______________________________________'])
+  const extremo = { norte: 'mais ao norte', sul: 'mais ao sul', leste: 'mais a leste', oeste: 'mais a oeste' }[saida] || 'mais ao norte'
+  const comeco = inicio ? 'mais perto do ponto escolhido' : extremo
+  const trechos = dv ? dv.map((gl, gi) => gl.map(t => ({ ...t, texto: `${maiuscula(aoLado(t.direcao))}, do ${t.de} ao ${t.ateInicio ? `${t.ate} (volta ao início)` : t.ate}, ${m(t.metros)}: ${textoConfrontante(t.vizinho)}.`, gleba: gi + 1 }))) : null
+  const pontos = per.glebas.map(g => g.vertices.map((v, i) => ({ nome: v.nome, lat: v.lat, lng: v.lng, n: v.u[1], e: v.u[0], ate: g.vertices[(i + 1) % g.vertices.length].nome, dist: g.lados[i].dist, az: g.lados[i].az })))
+  const obs = []
+  obs.push(im.fonte === 'CAR'
+    ? `O contorno vem do CAR, desenhado pelo próprio declarante no SICAR${im.dataCadastro ? ` (cadastro de ${dataBr(im.dataCadastro)})` : ''}. Pontos alinhados a menos de 0,5 m foram juntados.`
+    : 'O contorno vem do SIGEF: parcela georreferenciada e certificada pelo INCRA, com todos os marcos do levantamento.')
+  for (const n of im.notas || []) obs.push(n)
+  if (dv && dv.some(gl => gl.some(t => !t.vizinho))) obs.push('"Sem vizinho" quer dizer que, logo do lado de fora, não há outro imóvel no CAR nem no SIGEF: costuma ser estrada, rio, sanga ou terra ainda sem cadastro.')
+  if (!dv) obs.push(`Os vizinhos não foram levantados porque o perímetro tem ${per.vertices} pontos; use o CSV dos vértices ou peça o memorial técnico.`)
+  obs.push(`Coordenadas em SIRGAS 2000. Distâncias e rumos medidos na projeção UTM, fuso ${per.fuso} Sul (meridiano central ${Math.abs(per.meridiano)}° W); "rumo" é o azimute a partir do norte, no sentido horário.`)
+  obs.push(`Feito automaticamente pelo VAL Geomap em ${geradoEm.toLocaleDateString('pt-BR')}, com dados públicos. Serve para conferir a área e conversar com o produtor. Para registro em cartório, desmembramento ou certificação no INCRA, é preciso o levantamento de um profissional habilitado, com ART ou TRT.`)
+  return {
+    titulo: im.nome || 'Imóvel sem nome no registro', municipio: im.municipio, imovel, registros, comeco: `Começa no ${per.glebas[0].vertices[0].nome}, o ponto ${comeco}, e segue no sentido horário.`,
+    trechos, uso: fraseUso(im.usoSolo) ? { frase: maiuscula(fraseUso(im.usoSolo)), titulo: im.usoSolo.titulo || 'INPE, PRODES', fonte: im.usoSolo.fonte, classes: im.usoSolo.classes } : null,
+    pontos, observacoes: obs, glebas: per.glebas.map(g => ({ areaHa: g.areaHa }))
+  }
+}
+// texto do memorial simples (TXT, KML e prévia)
+export function memorial(im, per, opts = {}) {
+  const s = memorialSimples(im, per, opts), L = []
+  L.push('MEMORIAL DESCRITIVO', `${s.titulo} · ${s.municipio}/RS`, '')
+  L.push('O IMÓVEL', s.imovel, '')
+  for (const [k, v] of s.registros) L.push(`${k}: ${v}`)
+  L.push('')
+  if (s.trechos) {
+    L.push('DIVISAS', s.comeco)
+    s.trechos.forEach((gl, gi) => {
+      if (s.trechos.length > 1) L.push(`Gleba ${gi + 1} (${ha(s.glebas[gi].areaHa)}):`)
+      gl.forEach((t, i) => L.push(`${i + 1}. ${t.texto}`))
+    })
+    L.push('')
+  }
+  if (s.uso) L.push(`USO DA TERRA (${s.uso.titulo})`, `${s.uso.frase}.`, '')
+  L.push('PONTOS DO PERÍMETRO', 'Vértice · latitude, longitude · UTM N / E · até o próximo')
+  s.pontos.forEach((gl, gi) => {
+    if (s.pontos.length > 1) L.push(`Gleba ${gi + 1}:`)
+    for (const p of gl) L.push(`${p.nome} · ${p.lat.toFixed(6)}, ${p.lng.toFixed(6)} · N ${num(p.n)} / E ${num(p.e)} · ${num(p.dist)} m para o ${direcao(p.az)} (rumo ${azimuteTexto(p.az)}) até o ${p.ate}`)
+  })
+  L.push('', 'OBSERVAÇÕES', ...s.observacoes.map(o => `- ${o}`))
+  return L.join('\n')
+}
+// texto corrido tradicional, vértice a vértice
+export function memorialTecnico(im, per, { saida = 'norte', inicio = null, confrontantes = null, geradoEm = new Date() } = {}) {
   const L = []
+  const TXT_SAIDA = { norte: 'o vértice mais ao norte do imóvel', sul: 'o vértice mais ao sul do imóvel', leste: 'o vértice mais a leste do imóvel', oeste: 'o vértice mais a oeste do imóvel' }
   L.push('MEMORIAL DESCRITIVO', '')
   L.push(`Imóvel: ${im.nome || '(sem denominação no registro)'}`)
   L.push(`Município/UF: ${im.municipio}/RS`)
   if (im.matricula) L.push(`Matrícula: ${im.matricula}${im.cns ? ` · Cartório (CNS): ${im.cns}` : ''}`)
   if (im.car) L.push(`Código do CAR: ${im.car}`)
   if (im.parcela) L.push(`Parcela SIGEF: ${im.parcela}${im.codigoIncra ? ` · Código INCRA: ${im.codigoIncra}` : ''}`)
-  L.push(`Proprietário(s): ____________________________________________`)
+  L.push('Proprietário(s): ____________________________________________')
   L.push(`Área: ${num(per.areaHa, 4)} ha · Perímetro: ${num(per.perimetroM)} m${per.glebas.length > 1 ? ` · ${per.glebas.length} glebas` : ''}`)
   L.push(`Sistema geodésico de referência: SIRGAS 2000. Coordenadas planas na projeção UTM, fuso ${per.fuso} Sul, meridiano central ${Math.abs(per.meridiano)}° W. Azimutes e distâncias calculados no plano de projeção UTM.`)
   L.push('')
@@ -98,7 +233,7 @@ export function memorial(im, per, { saida = 'norte', inicio = null, confrontante
     const saidaTxt = gi > 0 ? '' : inicio ? `, o vértice mais próximo do ponto escolhido (${coordTexto(inicio[1], 'lat')}, ${coordTexto(inicio[0], 'lng')})` : `, ${TXT_SAIDA[saida] || TXT_SAIDA.norte}`
     const partes = [`Inicia-se a descrição deste perímetro no vértice ${pv(v0)}${saidaTxt}`]
     g.lados.forEach((l, i) => {
-      const prox = g.vertices[(i + 1) % g.vertices.length], conf = confrontantes?.[gi]?.[i]
+      const prox = g.vertices[(i + 1) % g.vertices.length], conf = textoConfrontante(confrontantes?.[gi]?.[i], 'tecnico')
       partes.push(`deste, segue${conf ? ` confrontando com ${conf}` : ''}, com azimute de ${azimuteTexto(l.az)} e distância de ${num(l.dist)} m, até o vértice ${i === g.lados.length - 1 ? `${v0.nome}, ponto inicial da descrição deste perímetro` : pv(prox)}`)
     })
     L.push(`${partes.join('; ')}.`)
@@ -111,6 +246,7 @@ export function memorial(im, per, { saida = 'norte', inicio = null, confrontante
     for (const c of im.usoSolo.classes) L.push(`- ${c.rotulo}: ${num(c.areaHa)} ha (${num(c.pct, 1)}%)`)
     L.push(`Fonte: ${im.usoSolo.fonte}.`, '')
   }
+  for (const n of im.notas || []) L.push(n)
   L.push(`Perímetro tirado da base pública (${im.fonte === 'CAR' ? 'CAR, declarado pelo possuidor no SICAR' : 'SIGEF, parcela certificada pelo INCRA'}) e descrito automaticamente pelo VAL Geomap em ${geradoEm.toLocaleDateString('pt-BR')}.`)
   L.push('Este memorial não substitui o levantamento georreferenciado feito e assinado por profissional habilitado (ART/TRT), exigido para registro, desmembramento ou certificação.')
   return L.join('\n')
@@ -224,18 +360,69 @@ export function gpx(im, per) {
 }
 export function csvVertices(per, confrontantes = null) {
   const L = ['gleba;vertice;latitude;longitude;n_utm;e_utm;fuso;azimute_para_proximo;distancia_m;confrontante']
-  per.glebas.forEach((g, gi) => g.vertices.forEach((v, i) => L.push([gi + 1, v.nome, v.lat.toFixed(8), v.lng.toFixed(8), v.u[1].toFixed(3), v.u[0].toFixed(3), `${per.fuso}S`, azimuteTexto(g.lados[i].az), g.lados[i].dist.toFixed(2), confrontantes?.[gi]?.[i] || ''].join(';'))))
+  per.glebas.forEach((g, gi) => g.vertices.forEach((v, i) => L.push([gi + 1, v.nome, v.lat.toFixed(8), v.lng.toFixed(8), v.u[1].toFixed(3), v.u[0].toFixed(3), `${per.fuso}S`, azimuteTexto(g.lados[i].az), g.lados[i].dist.toFixed(2), textoConfrontante(confrontantes?.[gi]?.[i], 'tecnico').replace(/;/g, ',')].join(';'))))
   return `﻿${L.join('\r\n')}\r\n`
 }
-export function memorialHtml(im, per, texto) {
-  const linhas = texto.split('\n'), esc = xml
-  const tabela = per.glebas.map((g, gi) => `<table><thead><tr><th>Vértice</th><th>Latitude</th><th>Longitude</th><th>N (m)</th><th>E (m)</th><th>Azimute</th><th>Distância (m)</th></tr></thead><tbody>${g.vertices.map((v, i) => `<tr><td>${v.nome}</td><td>${coordTexto(v.lat, 'lat')}</td><td>${coordTexto(v.lng, 'lng')}</td><td>${num(v.u[1])}</td><td>${num(v.u[0])}</td><td>${azimuteTexto(g.lados[i].az)}</td><td>${num(g.lados[i].dist)}</td></tr>`).join('')}</tbody></table>${per.glebas.length > 1 ? `<p class="g">Gleba ${gi + 1}</p>` : ''}`).join('')
-  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Memorial descritivo · ${esc(im.titulo)}</title>
-<style>body{font:13px/1.55 Georgia,serif;color:#111;max-width:820px;margin:24px auto;padding:0 18px;background:#fff}h1{font:700 18px Arial,sans-serif;text-align:center;letter-spacing:.06em}p{margin:0 0 8px;text-align:justify}.cab{font-family:Arial,sans-serif;font-size:12.5px}table{width:100%;border-collapse:collapse;margin:14px 0;font:11px Arial,sans-serif}th,td{border:1px solid #bbb;padding:3px 5px;text-align:right}th:first-child,td:first-child{text-align:left}th{background:#f1f1f1}.acoes{text-align:center;margin:18px 0}.acoes button{font:600 13px Arial,sans-serif;padding:8px 16px;border-radius:8px;border:1px solid #0b6247;background:#0b6247;color:#fff;cursor:pointer}.ass{margin-top:46px;display:flex;gap:40px}.ass div{flex:1;border-top:1px solid #333;padding-top:4px;font:11px Arial,sans-serif;text-align:center}@media print{.acoes{display:none}body{margin:0}}</style></head>
-<body><div class="acoes"><button onclick="print()">Imprimir ou salvar em PDF</button></div><h1>${esc(linhas[0])}</h1>
-${linhas.slice(1).map(l => (l.trim() ? `<p class="${/^(DESCRIÇÃO|GLEBA|USO DO SOLO)/.test(l) ? 'cab' : ''}">${/^(DESCRIÇÃO|GLEBA|USO DO SOLO)/.test(l) ? `<b>${esc(l)}</b>` : esc(l)}</p>` : '')).join('\n')}
-${tabela}
-<div class="ass"><div>Proprietário(s)</div><div>Responsável técnico (ART/TRT)</div></div></body></html>`
+// croqui do perímetro em SVG: trechos de divisa numerados (as cores alternam para separar um trecho do outro),
+// o ponto de início, o norte e a escala
+const COR_TRECHO = ['#0b6247', '#c2620a']
+function croqui(per, s) {
+  const us = per.glebas.flatMap(g => g.vertices.map(v => v.u)); if (!us.length) return ''
+  const W = 380, H = 300, pad = 34
+  const x0 = Math.min(...us.map(u => u[0])), x1 = Math.max(...us.map(u => u[0])), y0 = Math.min(...us.map(u => u[1])), y1 = Math.max(...us.map(u => u[1]))
+  const k = Math.min((W - 2 * pad) / ((x1 - x0) || 1), (H - 2 * pad) / ((y1 - y0) || 1))
+  const ox = (W - (x1 - x0) * k) / 2, oy = (H - (y1 - y0) * k) / 2
+  const P = u => [ox + (u[0] - x0) * k, H - oy - (u[1] - y0) * k]
+  const f = n => n.toFixed(1)
+  let svg = ''
+  per.glebas.forEach((g, gi) => {
+    const pts = g.vertices.map(v => P(v.u))
+    svg += `<polygon points="${pts.map(q => `${f(q[0])},${f(q[1])}`).join(' ')}" fill="#e7f3ee" stroke="#0b6247" stroke-width="1.5" stroke-linejoin="round"/>`
+    const tr = s.trechos?.[gi] || []
+    tr.forEach((t, ti) => {
+      const idx = []; for (let i = t.iDe; i <= t.iAte; i++) idx.push(i % pts.length)
+      svg += `<polyline points="${idx.map(i => `${f(pts[i][0])},${f(pts[i][1])}`).join(' ')}" fill="none" stroke="${COR_TRECHO[ti % 2]}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>`
+      // número do trecho no meio dele, do lado de fora
+      const meio = t.iDe + Math.floor((t.iAte - t.iDe) / 2), a = g.vertices[meio % pts.length], b = g.vertices[(meio + 1) % pts.length]
+      const l = g.lados[meio % pts.length], fora = (l.az - 90) * Math.PI / 180, c = P([(a.u[0] + b.u[0]) / 2, (a.u[1] + b.u[1]) / 2])
+      const cx = Math.min(W - 9, Math.max(9, c[0] + Math.sin(fora) * 13)), cy = Math.min(H - 9, Math.max(9, c[1] - Math.cos(fora) * 13))
+      svg += `<circle cx="${f(cx)}" cy="${f(cy)}" r="8" fill="${COR_TRECHO[ti % 2]}"/><text x="${f(cx)}" y="${f(cy + 3.4)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">${ti + 1}</text>`
+    })
+  })
+  const v0 = P(per.glebas[0].vertices[0].u)
+  svg += `<circle cx="${f(v0[0])}" cy="${f(v0[1])}" r="4" fill="#111"/><text x="${f(Math.min(W - 40, v0[0] + 6))}" y="${f(Math.max(12, v0[1] - 7))}" font-size="10" font-weight="700" fill="#111">${per.glebas[0].vertices[0].nome}</text>`
+  // norte e escala
+  svg += `<g transform="translate(${W - 20},22)"><path d="M0 -14 L6 4 L0 0 L-6 4 Z" fill="#111"/><text y="15" text-anchor="middle" font-size="10" font-weight="700">N</text></g>`
+  const alvo = (W - 2 * pad) / 4 / k, passo = [10, 20, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000, 20000].find(v => v >= alvo) || 20000, lp = passo * k
+  svg += `<g transform="translate(12,${H - 12})"><rect width="${f(lp / 2)}" height="4" fill="#111"/><rect x="${f(lp / 2)}" width="${f(lp / 2)}" height="4" fill="#fff" stroke="#111" stroke-width=".8"/><text y="-4" font-size="9">0</text><text x="${f(lp)}" y="-4" font-size="9" text-anchor="middle">${passo >= 1000 ? `${passo / 1000} km` : `${passo} m`}</text></g>`
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Croqui do perímetro com os trechos de divisa numerados" xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">${svg}</svg>`
+}
+const ESTILO_MEMORIAL = `body{font:13px/1.55 Arial,Helvetica,sans-serif;color:#1c2421;max-width:860px;margin:24px auto;padding:0 20px;background:#fff}
+h1{font-size:20px;margin:0;letter-spacing:.02em}h2{font-size:13px;text-transform:uppercase;letter-spacing:.07em;color:#0b6247;margin:22px 0 6px;border-bottom:1.5px solid #0b6247;padding-bottom:3px}
+.sub{color:#5b6b66;font-size:14px;margin:2px 0 14px}.topo{display:grid;grid-template-columns:1fr 380px;gap:22px;align-items:start}.topo svg{width:100%;height:auto;border:1px solid #d9e4e0;border-radius:8px;background:#fbfdfc}
+dl{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:8px 0 0}dt{color:#5b6b66;font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;font-weight:700;padding-top:1px}dd{margin:0;overflow-wrap:anywhere}
+ol.divisas{padding-left:0;list-style:none;margin:6px 0}ol.divisas li{display:grid;grid-template-columns:22px 1fr;gap:8px;margin:0 0 6px}ol.divisas li i{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;color:#fff;font:700 10.5px Arial;font-style:normal}
+p{margin:0 0 8px}.nota{color:#5b6b66;font-size:12px}table{width:100%;border-collapse:collapse;margin:8px 0;font-size:11.5px}th,td{border-bottom:1px solid #dde5e2;padding:4px 6px;text-align:right;white-space:nowrap}th{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:#5b6b66;border-bottom:1.5px solid #1c2421}th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+ul.obs{padding-left:18px;margin:6px 0}ul.obs li{margin:0 0 5px}.barra-uso{display:flex;height:10px;border-radius:5px;overflow:hidden;margin:6px 0 2px}.barra-uso i{display:block}
+.acoes{text-align:center;margin:0 0 18px}.acoes button{font:700 13px Arial;padding:9px 18px;border-radius:8px;border:0;background:#0b6247;color:#fff;cursor:pointer}
+.ass{margin-top:46px;display:flex;gap:40px}.ass div{flex:1;border-top:1px solid #333;padding-top:4px;font-size:11px;text-align:center}
+@media (max-width:760px){.topo{grid-template-columns:1fr}th,td{white-space:normal}}@media print{.acoes{display:none}body{margin:0;max-width:none}h2{break-after:avoid}tr,ol.divisas li{break-inside:avoid}}`
+// página para imprimir. Estilo simples: as partes de memorialSimples; técnico: o texto corrido.
+export function memorialHtml(im, per, conteudo, { estilo = 'simples' } = {}) {
+  const esc = xml
+  const doc = (titulo, corpo) => `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(titulo)}</title><style>${ESTILO_MEMORIAL}</style></head><body><div class="acoes"><button onclick="print()">Imprimir ou salvar em PDF</button></div>${corpo}<div class="ass"><div>Proprietário(s)</div><div>Responsável técnico (ART/TRT)</div></div></body></html>`
+  if (estilo === 'tecnico' || typeof conteudo === 'string') {
+    const linhas = String(conteudo).split('\n'), cab = l => /^(DESCRIÇÃO|GLEBA|USO DO SOLO)/.test(l)
+    const tabela = per.glebas.map((g, gi) => `${per.glebas.length > 1 ? `<p><b>Gleba ${gi + 1}</b></p>` : ''}<table><thead><tr><th>Vértice</th><th>Latitude</th><th>Longitude</th><th>N (m)</th><th>E (m)</th><th>Azimute</th><th>Distância (m)</th></tr></thead><tbody>${g.vertices.map((v, i) => `<tr><td>${v.nome}</td><td>${coordTexto(v.lat, 'lat')}</td><td>${coordTexto(v.lng, 'lng')}</td><td>${num(v.u[1])}</td><td>${num(v.u[0])}</td><td>${azimuteTexto(g.lados[i].az)}</td><td>${num(g.lados[i].dist)}</td></tr>`).join('')}</tbody></table>`).join('')
+    return doc(`Memorial descritivo · ${im.titulo}`, `<h1 style="text-align:center">${esc(linhas[0])}</h1>${linhas.slice(1).map(l => (l.trim() ? `<p>${cab(l) ? `<b>${esc(l)}</b>` : esc(l)}</p>` : '')).join('\n')}${tabela}`)
+  }
+  const s = conteudo
+  const divisasHtml = s.trechos ? `<h2>Divisas</h2><p>${esc(s.comeco)}</p>${s.trechos.map((gl, gi) => `${s.trechos.length > 1 ? `<p><b>Gleba ${gi + 1}</b> (${ha(s.glebas[gi].areaHa)})</p>` : ''}<ol class="divisas">${gl.map((t, i) => `<li><i style="background:${COR_TRECHO[i % 2]}">${i + 1}</i><span>${esc(t.texto)}</span></li>`).join('')}</ol>`).join('')}` : ''
+  const usoHtml = s.uso ? `<h2>Uso da terra</h2><p>${esc(s.uso.frase)}.</p><div class="barra-uso" role="img" aria-label="${esc(s.uso.frase)}">${s.uso.classes.map(c => `<i style="flex:${c.areaHa};background:${c.cor || '#9e9e9e'}" title="${esc(`${c.rotulo}: ${num(c.areaHa)} ha`)}"></i>`).join('')}</div><p class="nota">${esc(s.uso.titulo)}: ${esc(s.uso.fonte)}.</p>` : ''
+  const pontosHtml = `<h2>Pontos do perímetro</h2>${s.pontos.map((gl, gi) => `${s.pontos.length > 1 ? `<p><b>Gleba ${gi + 1}</b></p>` : ''}<table><thead><tr><th>Vértice</th><th>Latitude, longitude</th><th>N (m)</th><th>E (m)</th><th>Até</th><th>Distância</th><th>Rumo</th></tr></thead><tbody>${gl.map(p => `<tr><td>${p.nome}</td><td>${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}</td><td>${num(p.n)}</td><td>${num(p.e)}</td><td>${p.ate}</td><td>${num(p.dist)} m</td><td>${direcao(p.az)} · ${azimuteTexto(p.az)}</td></tr>`).join('')}</tbody></table>`).join('')}`
+  return doc(`Memorial descritivo · ${s.titulo}`, `<h1>Memorial descritivo</h1><p class="sub">${esc(s.titulo)} · ${esc(s.municipio)}/RS</p>
+<div class="topo"><div><h2 style="margin-top:0">O imóvel</h2><p>${esc(s.imovel)}</p><dl>${s.registros.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl></div>${croqui(per, s)}</div>
+${divisasHtml}${usoHtml}${pontosHtml}<h2>Observações</h2><ul class="obs">${s.observacoes.map(o => `<li>${esc(o)}</li>`).join('')}</ul>`)
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -119,7 +119,7 @@ function resumoProdutor(p, d, sc) {
     + (sc ? ` Prioridade comercial: ${esc(sc.priority?.label || '')}, score ${fmt(sc.score)}/100.` : '')
 }
 function tabelaAreas(areas) {
-  const s = areas.filter(i => !i.dentroDoCar || !areas.some(o => o.id === i.dentroDoCar)).reduce((t, i) => ({ a: t.a + (i.areaHa || 0), l: t.l + (i.lavouraHa || 0), p: t.p + (i.potencialT?.anoBom || 0) }), { a: 0, l: 0, p: 0 })
+  const s = areas.filter(i => (!i.dentroDoCar || !areas.some(o => o.id === i.dentroDoCar)) && (!i.repeteCar || !areas.some(o => o.id === i.repeteCar))).reduce((t, i) => ({ a: t.a + (i.areaHa || 0), l: t.l + (i.lavouraHa || 0), p: t.p + (i.potencialT?.anoBom || 0) }), { a: 0, l: 0, p: 0 })
   return `<table class="t-areas"><thead><tr><th>#</th><th>Imóvel</th><th>Município</th><th class="n">Área (ha)</th><th class="n">Lavoura (ha)</th><th class="n">Potencial (t)</th><th>Matrícula · cartório</th><th>CAR</th><th class="n">MF</th><th>Socioamb.</th></tr></thead>
     <tbody>${areas.map(i => `<tr><td><span class="num">${i.n}</span></td>
       <td><b>${esc(rotuloImovel(i))}</b><small>${esc(i.fonte)}${i.dentroDoCar ? ' · parcela dentro de um CAR' : ''}${i.car && i.nome ? ` · ${esc(i.car)}` : ''}</small></td>

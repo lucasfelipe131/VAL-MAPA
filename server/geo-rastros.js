@@ -89,5 +89,21 @@ export function createRastros({ dataDir, tokensNome, compararNome, casarPalavra,
     if (tipo === 'o') return d === 'farm' || d === 'farmyard' ? 'fazenda no mapa' : ''
     return d
   }
-  return { carregar, buscar, info: () => { const b = carregar(); return b ? { ...b.meta, total: b.total } : null } }
+  // o lugar com nome próprio (localidade ou estrada do Censo) mais perto de um ponto, até raioKm: referência de acesso
+  // para o memorial. Devolve o nome, a distância e o rumo do ponto até o lugar.
+  function perto(lng, lat, { tipo = 'l', raioKm = 8 } = {}) {
+    const b = carregar(); if (!b || !Number.isFinite(lng) || !Number.isFinite(lat)) return null
+    const kx = 111.32 * Math.cos(lat * Math.PI / 180), ky = 110.57
+    let melhor = -1, dMin = raioKm
+    for (let i = 0; i < b.total; i++) {
+      if (b.tipo[i] !== tipo) continue
+      const dx = (b.lng[i] - lng) * kx, dy = (b.lat[i] - lat) * ky
+      if (Math.abs(dx) > dMin || Math.abs(dy) > dMin) continue
+      const d = Math.hypot(dx, dy); if (d < dMin) { dMin = d; melhor = i }
+    }
+    if (melhor < 0) return null
+    const dx = (b.lng[melhor] - lng) * kx, dy = (b.lat[melhor] - lat) * ky
+    return { nome: b.nome[melhor], km: Math.round(dMin * 10) / 10, azimute: (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360, mun: b.mun[melhor] }
+  }
+  return { carregar, buscar, perto, info: () => { const b = carregar(); return b ? { ...b.meta, total: b.total } : null } }
 }

@@ -27,8 +27,10 @@ test('EUDR: geometria no formato do TRACES (6 casas, sem buracos, anti-horária)
   assert.equal(g.buracos, 1); assert.match(g.avisos[0], /1 área interna excluída \(\d+,?\d* ha\) fechada no arquivo/)
   assert.ok(g.areaHa > 10000 && g.areaHa < 11500, `~10.800 ha: ${g.areaHa}`)
   assert.equal(g.invalida, '')
-  // gravata-borboleta: bordas que se cruzam
-  assert.match(geometriaEudr({ type: 'Polygon', coordinates: [[[0, 0], [1, 1], [1, 0], [0, 1], [0, 0]]] }).invalida, /cruzam/)
+  // gravata-borboleta: bordas que se cruzam. Sai corrigida em duas partes, com o aviso para conferir
+  const gb = geometriaEudr({ type: 'Polygon', coordinates: [[[0, 0], [1, 1], [1, 0], [0, 1], [0, 0]]] })
+  assert.equal(gb.invalida, ''); assert.equal(gb.geometria.type, 'MultiPolygon'); assert.equal(gb.geometria.coordinates.length, 2)
+  assert.match(gb.corrigida, /bordas que se cruzam/); assert.match(gb.avisos[0], /polígono corrigido automaticamente em 2 partes/)
   assert.equal(anelInvalido([[0, 0], [2, 0], [1, 0]]), 'lados dobrados sobre si mesmos')
   // multipolígono fica multipolígono; parte degenerada some
   const m = geometriaEudr({ type: 'MultiPolygon', coordinates: [[quadrado(-54, -28, 0.01)], [quadrado(-53, -28, 0.01)], [[[-52, -28], [-52, -28], [-52, -28], [-52, -28]]]] })
@@ -53,10 +55,12 @@ test('EUDR: parecer por área (desmatamento depois de 2020, legislação, geoloc
   const leg = parecerEudr({ fonte: 'CAR', situacaoCar: 'Cancelado', sa: { em: [['IBAMA', '123', '2023-05-01', 40, 'Ativo', 'N'], ['ICMBio', '9', '', 2, '', 'Sim']], ti: [['Guarita', 5, 'Regularizada']] }, geometria: geo })
   assert.deepEqual(leg.criterios[1].itens.map(i => i.status), ['bloqueio', 'conferir', 'bloqueio', 'bloqueio'])
   assert.match(leg.criterios[1].itens.at(-1).texto, /CAR cancelado/)
-  // parcela SIGEF sem CAR ligado; polígono inválido bloqueia a geolocalização
+  // parcela SIGEF sem CAR ligado; polígono corrigido pede conferência; inválido sem conserto bloqueia
   const sig = parecerEudr({ fonte: 'SIGEF', temCar: false, geometria: geometriaEudr({ type: 'Polygon', coordinates: [[[0, 0], [1, 1], [1, 0], [0, 1], [0, 0]]] }) })
   assert.match(sig.criterios[1].itens.at(-1).texto, /Parcela SIGEF sem CAR ligado/)
-  assert.equal(sig.criterios[2].status, 'bloqueio'); assert.match(sig.criterios[2].itens[0].texto, /o TRACES rejeita/)
+  assert.equal(sig.criterios[2].status, 'conferir'); assert.match(sig.criterios[2].itens.map(i => i.texto).join(' '), /corrigido automaticamente/)
+  const ruim = parecerEudr({ fonte: 'SIGEF', temCar: false, geometria: { geometria: { type: 'Polygon', coordinates: [quadrado(0, 0, 1)] }, invalida: 'bordas que se cruzam ou se encostam', avisos: [] } })
+  assert.equal(ruim.criterios[2].status, 'bloqueio'); assert.match(ruim.criterios[2].itens[0].texto, /o TRACES rejeita/)
   // arquivo: só as propriedades reconhecidas pelo TRACES
   const fc = JSON.parse(geojsonTraces([{ lugar: 'CAR RS-1 · São Luiz Gonzaga/RS', areaArquivoHa: 12.345678, geometria: geo.geometria }, { lugar: 'sem polígono', geometria: null }], { produtor: 'João da Silva' }))
   assert.equal(fc.type, 'FeatureCollection'); assert.equal(fc.features.length, 1)
