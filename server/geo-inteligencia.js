@@ -19,6 +19,7 @@ import { createRasterMB, usoMapBiomas, resumoCobertura, CLASSES_MB, GRUPOS_MB } 
 import { createLeitorMatricula, analisarMatricula, juntarEnroscos, TIPOS_ARQ_MATRICULA, MAX_MATRICULA, MAX_ARQUIVOS } from './geo-matricula.js'
 import { createRastros } from './geo-rastros.js'
 import { EUDR, NIVEIS_EUDR, geometriaEudr, parecerEudr, geojsonTraces } from './geo-eudr.js'
+import { pendenciasProdutor, resumirCarteira, nivelEudrProdutor, NIVEIS_PENDENCIA, COBERTURA_DECLARADA } from './geo-carteira.js'
 
 // ---------------------------------------------------------------------------------------------
 // Funções puras (testadas em test/geo-inteligencia.test.js)
@@ -1074,6 +1075,70 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Painel da carteira: cada produtor do VAL numa linha, com as áreas vinculadas (sem contar duas vezes a parcela
+  // SIGEF dentro do CAR vinculado), potencial, triagem socioambiental, parecer EUDR por área, alertas do MapBiomas,
+  // crédito rural em aberto e as pendências. O parecer EUDR de cada área fica guardado com a base (só depende dela).
+  // ---------------------------------------------------------------------------------------------
+  function eudrDaArea(r) {
+    const b = base
+    b.eudrArea ||= new Map()
+    if (b.eudrArea.has(r.id)) return b.eudrArea.get(r.id)
+    const carRel = r.f === 'CAR' ? r : (r.lk ? b.porId.get(r.lk) : null)
+    let g
+    try { g = geometriaEudr(JSON.parse(b.geom.get(r.id))) } catch { g = { geometria: null, invalida: 'polígono ilegível', avisos: [] } }
+    const p = parecerEudr({ fonte: r.f, situacaoCar: carRel?.st ?? null, temCar: Boolean(carRel), sa: r.sa, historico: historicoDe(r), geometria: g })
+    const motivo = p.nivel === 'ok' ? null : p.criterios.flatMap(c => c.itens).find(i => i.status === p.nivel)
+    const x = { nivel: p.nivel, motivo: motivo?.texto || '', carRel }
+    b.eudrArea.set(r.id, x)
+    return x
+  }
+  const CAR_PROBLEMA = /cancel|suspens|pendente/i
+  const pendenciaMax = x => Math.max(-1, ...x.pendencias.map(p => NIVEIS_PENDENCIA[p.nivel]))
+  async function painelCarteira() {
+    const b = carregar()
+    const [produtores, links] = await Promise.all([store.all('producers'), vinculos()])
+    const porProdutor = new Map()
+    for (const l of links) { if (!porProdutor.has(l.producerId)) porProdutor.set(l.producerId, []); porProdutor.get(l.producerId).push(l.imovelId) }
+    const c = creditoBase(), hoje = hojeIso()
+    const itens = produtores.map(p => {
+      const ids = contaveis(porProdutor.get(p.id) || []), rs = ids.map(id => b.porId.get(id))
+      const soma = f => rs.reduce((s, r) => s + (f(r) || 0), 0)
+      const eu = rs.map(r => ({ r, ...eudrDaArea(r) }))
+      const contaEu = n => eu.filter(x => x.nivel === n).length
+      const piorEu = eu.find(x => x.nivel === 'bloqueio') || eu.find(x => x.nivel === 'conferir')
+      const eudr = { areas: rs.length, ok: contaEu('ok'), conferir: contaEu('conferir'), bloqueio: contaEu('bloqueio'), areaLivreHa: Math.round(eu.filter(x => x.nivel !== 'bloqueio').reduce((s, x) => s + (x.r.a || 0), 0) * 100) / 100, motivo: piorEu?.motivo || '' }
+      eudr.nivel = nivelEudrProdutor(eudr)
+      const nivelSa = piorNivel(rs.map(r => r.risco?.nivel || 'ok'))
+      const motivoSa = nivelSa === 'ok' ? '' : rs.flatMap(r => r.risco?.motivos || []).find(m => m.nivel === nivelSa)?.texto || ''
+      // crédito em aberto, uma vez por CAR (duas parcelas do mesmo CAR não somam o crédito duas vezes)
+      const cars = new Set(eu.map(x => x.carRel?.car).filter(Boolean).map(normCar))
+      const ops = c ? [...cars].flatMap(k => (c.porCar[k] || []).filter(o => o[1] >= hoje)) : []
+      const credito = ops.length ? { operacoes: ops.length, valor: Math.round(ops.reduce((s, o) => s + (o[5] || 0), 0)), bancos: [...new Set(ops.map(o => c.bancos[o[2]]?.[0] || o[2]))].slice(0, 4), venceAte: ops.map(o => o[1]).sort().pop() } : null
+      const x = {
+        id: p.id, nome: p.name, municipio: p.municipality || '', uf: p.uf || '', relacionamento: p.relationship || '', consultor: p.consultant || '',
+        culturas: p.cultures || [], areaDeclaradaHa: p.areaHa ?? null, volumeDeclaradoT: p.estimatedVolumeT ?? null, unidade: p.volumeUnit || 't',
+        areas: rs.length, areaHa: Math.round(soma(r => r.a) * 100) / 100, lavouraHa: Math.round(soma(r => r.lav) * 100) / 100,
+        potencial: { anoBom: arred(soma(r => r.pot.bom)), media: arred(soma(r => r.pot.med)) },
+        porte: rs.length ? porte(rs.reduce((s, r) => s + modulosDe(r), 0)) : null,
+        municipiosAreas: [...new Set(rs.map(r => r.municipio))],
+        socioambiental: { nivel: nivelSa, motivo: motivoSa },
+        eudr,
+        historico: { areasComAlerta: rs.filter(r => comAlertaHist(historicoDe(r))).length },
+        carProblema: eu.filter(x => CAR_PROBLEMA.test(x.carRel?.st || '')).length,
+        credito,
+        pontos: eu.filter(x => x.r.c).map(x => ({ id: x.r.id, ponto: x.r.c, nivel: x.nivel, titulo: x.r.nome || (x.r.f === 'CAR' ? `CAR ${x.r.car}` : `Parcela SIGEF ${x.r.parcela || x.r.id}`), areaHa: x.r.a }))
+      }
+      x.pendencias = pendenciasProdutor(x)
+      return x
+    }).sort((x, y) => pendenciaMax(y) - pendenciaMax(x) || (y.potencial.anoBom - x.potencial.anoBom) || String(x.nome).localeCompare(String(y.nome), 'pt-BR'))
+    return {
+      geradoEm: new Date().toISOString(), referencia: { eudr: { corte: EUDR.corte, aplicacao: EUDR.aplicacao }, coberturaDeclarada: COBERTURA_DECLARADA },
+      base: { regiao: b.cab.regiao, geradoEm: b.cab.geradoEm, fontes: b.cab.fontes, camadas: b.cab.camadas || null, historico: historicoBase()?.fonte || null, credito: c ? c.fonte : null },
+      totais: resumirCarteira(itens), itens
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Consultas da pesquisa com IA (só leitura). Saída compacta: vai para o modelo como resultado de ferramenta.
   // ---------------------------------------------------------------------------------------------
   const r1 = v => Math.round(v * 10) / 10
@@ -1418,6 +1483,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       return
     }
     // dossiê EUDR: ?producerId=… ou ?ids=a,b; formato=geojson baixa o arquivo do TRACES (incluir=todas, nome=0)
+    if (rota === 'carteira' && method === 'GET') return json(response, 200, await painelCarteira())
     if (rota === 'eudr' && method === 'GET') {
       const x = await dossieEudr(url.searchParams)
       if (url.searchParams.get('formato') !== 'geojson') return json(response, 200, x.resumo)
