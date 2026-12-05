@@ -33,7 +33,8 @@ async function iniciar() {
     if (s.protected && !s.authenticated) return aviso('Entre no <a href="/">VAL Geomap</a> com a senha e abra o relatório de novo.', true)
     const boot = await api('/api/bootstrap')
     for (const g of ['commodities', 'relationships', 'intentStatuses', 'interactionKinds', 'priceUnits']) rot[g] = Object.fromEntries((boot.catalog?.[g] || []).map(i => [i.value, i.label]))
-    if (params.get('eudr')) await dossieEudr(params.get('eudr'), params.get('ids'))
+    if (params.has('carteira')) await painelCarteira()
+    else if (params.get('eudr')) await dossieEudr(params.get('eudr'), params.get('ids'))
     else if (params.get('produtor')) await relatorioProdutor(params.get('produtor'), boot)
     else if (params.get('municipio')) await relatorioMunicipio(params.get('municipio'))
     else aviso('Abra o relatório pelo cadastro do produtor ou pelo painel do mapa do VAL Geomap.')
@@ -346,6 +347,159 @@ async function mapaEudr(areas) {
   }
   if (grupo.getLayers().length) mapa.fitBounds(grupo.getBounds(), { padding: [24, 24], maxZoom: 15 })
   await aguardarMapa(fundo)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Painel da carteira: todos os produtores do VAL, com filtros, mapa e planilha
+// ---------------------------------------------------------------------------------------------
+const NIVEL_EUDR_PROD = { bloqueio: 'Bloqueio', conferir: 'Conferir', ok: 'Pronto', 'sem-areas': 'Sem áreas' }
+const seloEudrProd = n => (n === 'sem-areas' ? '<span class="selo neutro">Sem áreas</span>' : `<span class="selo ${CLASSE_EUDR[n]}">${NIVEL_EUDR_PROD[n]}</span>`)
+const ORDEM_EUDR = { bloqueio: 3, conferir: 2, 'sem-areas': 1, ok: 0 }
+const ORDEM_SA = { critico: 2, atencao: 1, ok: 0 }
+const NIVEL_PEND = { critico: 2, atencao: 1, info: 0 }
+const COR_SEM_AREA = '#b8c6c1'
+const reaisCurto = v => (v >= 1e6 ? `R$ ${fmt(v / 1e6, 1)} mi` : v >= 1e3 ? `R$ ${fmt(v / 1e3)} mil` : `R$ ${fmt(v)}`)
+const semAcento = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+const pendReal = x => x.pendencias.filter(p => p.nivel !== 'info')
+
+async function painelCarteira() {
+  const d = await api('/api/geo/carteira')
+  const t = d.totais, itens = d.itens.map((x, i) => ({ ...x, ordem: i }))
+  document.title = 'Painel da carteira · VAL Geomap'
+  if (!itens.length) return aviso('Nenhum produtor cadastrado no VAL ainda. Cadastre os produtores e vincule as áreas no mapa para montar o painel.')
+  $('#relatorio').classList.add('larga')
+  const ordena = l => [...new Set(l.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'))
+  const muns = ordena(itens.map(x => x.municipio)), consultores = ordena(itens.map(x => x.consultor))
+  const pe = t.eudr.produtores
+  $('#relatorio').innerHTML = `
+    ${cabecalho('Painel da carteira', 'Carteira do VAL', [plural(t.produtores, 'produtor', 'produtores'), `Data de corte da EUDR: ${dataBr(d.referencia.eudr.corte + 'T12:00')}`, `Emitido em ${dataHora(d.geradoEm)}`])}
+    <section class="kpis kpis-6">
+      ${kpi('Produtores', fmt(t.produtores), `${fmt(t.comAreas)} com áreas · ${fmt(t.semAreas)} sem`)}
+      ${kpi('Área vinculada', `${fmt(t.areaHa)} ha`, `${plural(t.areas, 'área', 'áreas')} · lavoura ${fmt(t.lavouraHa)} ha`)}
+      ${kpi('Potencial de grãos', `${fmt(t.potencialAnoBomT)} t`, `ano bom · média ${fmt(t.potencialMediaT)} t`)}
+      ${kpi('Prontos para a EUDR', fmt(pe.ok), `${fmt(pe.conferir)} conferir · ${fmt(pe.bloqueio)} bloqueio`, false, pe.bloqueio ? 'nivel-critico' : pe.conferir ? 'nivel-atencao' : pe.ok ? 'nivel-ok' : '')}
+      ${kpi('Pendência crítica', fmt(t.pendencias.critico), `${plural(t.pendencias.atencao, 'outro pede', 'outros pedem')} atenção`, false, t.pendencias.critico ? 'nivel-critico' : '')}
+      ${kpi('Crédito rural em aberto', reaisCurto(t.credito.valor), `${plural(t.credito.produtores, 'produtor', 'produtores')} · SICOR`)}
+    </section>
+    <section><p class="resumo">${resumoCarteira(t)}</p>${barraEudr(t)}</section>
+    <section class="cart-filtros" aria-label="Filtros do painel">
+      <label>Produtor<input type="search" id="cf-q" placeholder="Nome" autocomplete="off"></label>
+      <label>Município<select id="cf-mun"><option value="">Todos</option>${muns.map(m => `<option>${esc(m)}</option>`).join('')}</select></label>
+      <label>EUDR<select id="cf-eudr"><option value="">Todos</option><option value="bloqueio">Bloqueio</option><option value="conferir">Conferir</option><option value="ok">Pronto</option><option value="sem-areas">Sem áreas</option></select></label>
+      <label>Pendências<select id="cf-pend"><option value="">Todas</option><option value="critico">Com pendência crítica</option><option value="alguma">Com alguma pendência</option><option value="nenhuma">Sem pendência</option></select></label>
+      ${consultores.length ? `<label>Consultor<select id="cf-cons"><option value="">Todos</option>${consultores.map(c => `<option>${esc(c)}</option>`).join('')}</select></label>` : ''}
+      <button type="button" class="botao" id="cf-csv">Baixar planilha (CSV)</button>
+      <span class="cf-conta" id="cf-conta" aria-live="polite"></span>
+    </section>
+    <section><h2>Produtores</h2><div class="tabela-rolavel"><table class="t-carteira"><thead><tr>
+      <th data-ord="nome">Produtor</th><th class="n" data-ord="areaHa">Áreas</th><th class="n" data-ord="lavouraHa">Lavoura (ha)</th><th class="n" data-ord="potencial">Potencial (t)</th>
+      <th data-ord="socio">Socioamb.</th><th data-ord="eudr">EUDR</th><th class="n" data-ord="credito">Crédito em aberto</th><th data-ord="pend">Pendências</th><th class="acoes">Abrir</th>
+    </tr></thead><tbody id="cf-corpo"></tbody></table></div>
+    <p class="nota">Áreas: as vinculadas no mapa, sem contar duas vezes a parcela SIGEF dentro do CAR vinculado; embaixo, a área declarada no cadastro. Potencial em toneladas no ano bom, com a média embaixo. Clique no título de uma coluna para ordenar.</p></section>
+    <section><h2>Áreas no mapa</h2><div class="mapa" id="mapa"></div>
+      <p class="nota eudr-legenda"><i style="background:${COR_EUDR.ok}"></i>sem impedimento <i style="background:${COR_EUDR.conferir}"></i>conferir <i style="background:${COR_EUDR.bloqueio}"></i>bloqueio na EUDR · cada ponto é uma área vinculada; o mapa segue os filtros.</p></section>
+    <section><h2>Por município do cadastro</h2><div class="tabela-rolavel">${tabelaMunicipiosCarteira(t.porMunicipio)}</div></section>
+    <section><h2>Como ler o painel</h2><dl class="ficha">
+      <dt>EUDR</dt><dd>Parecer de cada área pelas regras do dossiê EUDR (desmatamento depois de ${dataBr(d.referencia.eudr.corte + 'T12:00')}, legislação e geolocalização). O produtor fica com o pior nível das áreas: <b>pronto</b> quando nenhuma área tem impedimento nas bases públicas. "A conferir" pede imagem recente, a autorização de supressão ou a regularização do CAR; o dossiê EUDR do produtor mostra o motivo de cada área.</dd>
+      <dt>Socioamb.</dt><dd>Triagem socioambiental do pior imóvel: embargos, terras indígenas, unidades de conservação e supressão de vegetação (PRODES).</dd>
+      <dt>Pendências</dt><dd>Sem áreas vinculadas; áreas com bloqueio ou a conferir na EUDR; CAR cancelado, suspenso ou pendente; área vinculada abaixo de ${fmt(d.referencia.coberturaDeclarada.falta * 100)}% da declarada (faltam áreas) ou acima de ${fmt(d.referencia.coberturaDeclarada.sobra * 100)}% (vínculo a conferir). Em cinza, só informação.</dd>
+      <dt>Crédito</dt><dd>Operações de crédito rural com vencimento à frente nos CAR das áreas vinculadas (Banco Central, SICOR), contadas uma vez por CAR.</dd>
+    </dl><p class="nota">É uma triagem com bases públicas para priorizar o trabalho da equipe; não substitui a análise documental nem a diligência devida de cada compra.</p></section>
+    ${rodape(d.base, [d.base.historico ? `Histórico de uso: ${esc(d.base.historico)}.` : '', d.base.credito ? `Crédito rural: ${esc(d.base.credito)}.` : ''].filter(Boolean))}`
+
+  // estado da tabela: filtros e ordenação; o mapa acompanha
+  const est = { ord: 'pend', dir: -1 }
+  const valor = {
+    nome: x => semAcento(x.nome), areaHa: x => x.areaHa, lavouraHa: x => x.lavouraHa, potencial: x => x.potencial.anoBom,
+    socio: x => (x.areas ? ORDEM_SA[x.socioambiental.nivel] : -1), eudr: x => ORDEM_EUDR[x.eudr.nivel], credito: x => x.credito?.valor || 0,
+    pend: x => -x.ordem   // a ordem do servidor: pendência mais grave e maior potencial primeiro
+  }
+  const filtrados = () => {
+    const q = semAcento($('#cf-q').value.trim()), mun = $('#cf-mun').value, eu = $('#cf-eudr').value, pend = $('#cf-pend').value, cons = $('#cf-cons')?.value || ''
+    return itens.filter(x => (!q || semAcento(x.nome).includes(q)) && (!mun || x.municipio === mun) && (!eu || x.eudr.nivel === eu) && (!cons || x.consultor === cons)
+      && (!pend || (pend === 'critico' ? x.pendencias.some(p => p.nivel === 'critico') : pend === 'alguma' ? pendReal(x).length > 0 : pendReal(x).length === 0)))
+  }
+  const { mapa, fundo } = novoMapa(), pontos = L.featureGroup().addTo(mapa)
+  let lista = itens
+  const desenhar = (enquadrar = true) => {
+    lista = filtrados()
+    const f = valor[est.ord]
+    lista.sort((a, b) => { const va = f(a), vb = f(b); return (va < vb ? -1 : va > vb ? 1 : 0) * est.dir || a.ordem - b.ordem })
+    $('#cf-corpo').innerHTML = lista.length ? lista.map(linhaCarteira).join('') : '<tr><td colspan="9" class="vazio">Nenhum produtor com esses filtros.</td></tr>'
+    $('#cf-conta').textContent = lista.length === itens.length ? `${plural(itens.length, 'produtor', 'produtores')}` : `Mostrando ${fmt(lista.length)} de ${fmt(itens.length)}`
+    document.querySelectorAll('.t-carteira th[data-ord]').forEach(th => th.setAttribute('aria-sort', th.dataset.ord === est.ord && est.ord !== 'pend' ? (est.dir > 0 ? 'ascending' : 'descending') : 'none'))
+    pontos.clearLayers()
+    for (const x of lista) for (const p of x.pontos) {
+      L.circleMarker([p.ponto[1], p.ponto[0]], { radius: 6, weight: 2, color: '#fff', fillColor: COR_EUDR[p.nivel], fillOpacity: 0.95 })
+        .bindPopup(`<b>${esc(x.nome)}</b><br>${esc(p.titulo)} · ${fmt(p.areaHa, 1)} ha<br>EUDR: ${esc(NIVEL_EUDR[p.nivel])}`).addTo(pontos)
+    }
+    if (enquadrar && pontos.getLayers().length) mapa.fitBounds(pontos.getBounds(), { padding: [24, 24], maxZoom: 13 })
+    else if (enquadrar) mapa.setView([-29.7, -53.5], 6)
+  }
+  for (const id of ['#cf-q', '#cf-mun', '#cf-eudr', '#cf-pend', '#cf-cons']) { const el = $(id); if (el) el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', () => desenhar()) }
+  document.querySelectorAll('.t-carteira th[data-ord]').forEach(th => {
+    th.tabIndex = 0
+    const ordenar = () => { const k = th.dataset.ord; est.dir = est.ord === k ? -est.dir : k === 'nome' ? 1 : -1; est.ord = k; desenhar(false) }
+    th.onclick = ordenar; th.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); ordenar() } }
+  })
+  $('#cf-csv').onclick = () => {
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([csvCarteira(lista)], { type: 'text/csv;charset=utf-8' }))
+    a.download = `carteira-val-${new Date().toISOString().slice(0, 10)}.csv`
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000)
+  }
+  desenhar()
+  await aguardarMapa(fundo)
+  pronto()
+}
+function resumoCarteira(t) {
+  const pe = t.eudr.produtores
+  const eudr = [pe.ok && `<b>${plural(pe.ok, 'está pronto', 'estão prontos')}</b>`, pe.conferir && `${fmt(pe.conferir)} pede${pe.conferir === 1 ? '' : 'm'} conferência`, pe.bloqueio && `<b>${fmt(pe.bloqueio)} com bloqueio</b>`].filter(Boolean)
+  return `A carteira tem <b>${plural(t.produtores, 'produtor', 'produtores')}</b>; ${t.comAreas === t.produtores ? 'todos' : fmt(t.comAreas)} com áreas vinculadas, que somam ${fmt(t.areaHa)} ha e <b>${fmt(t.potencialAnoBomT)} t de potencial em ano bom</b>. `
+    + (t.comAreas ? `Para a EUDR, ${eudr.join(', ')}${t.semAreas ? `; ${plural(t.semAreas, 'produtor ainda não tem', 'produtores ainda não têm')} área para avaliar` : ''}. ` : `${t.semAreas === 1 ? 'Ele ainda não tem' : 'Nenhum tem ainda'} área vinculada: vincule as áreas no mapa para ver potencial, triagem e EUDR. `)
+    + (t.pendencias.critico ? `<b>${plural(t.pendencias.critico, 'produtor tem', 'produtores têm')} pendência crítica</b>. ` : 'Nenhum produtor tem pendência crítica. ')
+    + (t.credito.produtores ? `Há ${reaisCurto(t.credito.valor)} de crédito rural em aberto nas áreas de ${plural(t.credito.produtores, 'produtor', 'produtores')}.` : '')
+}
+function barraEudr(t) {
+  const p = t.eudr.produtores
+  const partes = [['Pronto', p.ok, COR_EUDR.ok], ['Conferir', p.conferir, COR_EUDR.conferir], ['Bloqueio', p.bloqueio, COR_EUDR.bloqueio], ['Sem áreas', p.semAreas, COR_SEM_AREA]].filter(x => x[1])
+  const rotulo = partes.map(([r, n]) => `${r}: ${n}`).join(', ')
+  return `<div class="cart-barra" role="img" aria-label="Produtores por situação na EUDR. ${esc(rotulo)}">${partes.map(([r, n, cor]) => `<span style="flex:${n};background:${cor}" title="${esc(r)}: ${n}"></span>`).join('')}</div>
+    <p class="nota eudr-legenda">${partes.map(([r, n, cor]) => `<i style="background:${cor}"></i>${esc(r)}: ${plural(n, 'produtor', 'produtores')}`).join(' ')}</p>`
+}
+function linhaCarteira(x) {
+  const rel = rot.relationships?.[x.relacionamento] || ''
+  const sub = [x.municipio, x.consultor && `consultor ${x.consultor}`, rel].filter(Boolean).join(' · ')
+  const decl = x.areaDeclaradaHa != null ? `declarada ${fmt(x.areaDeclaradaHa)} ha` : ''
+  const areas = x.areas ? `${fmt(x.areaHa)} ha<small>${plural(x.areas, 'área', 'áreas')}${decl ? ` · ${decl}` : ''}</small>` : `—<small>${decl || 'sem vínculo'}</small>`
+  const contas = [x.eudr.ok && `${x.eudr.ok} ok`, x.eudr.conferir && `${x.eudr.conferir} conferir`, x.eudr.bloqueio && `${x.eudr.bloqueio} bloqueio`].filter(Boolean).join(' · ')
+  const eu = x.areas ? `${seloEudrProd(x.eudr.nivel)}<small>${contas}</small>` : seloEudrProd('sem-areas')
+  const cred = x.credito ? `${reaisCurto(x.credito.valor)}<small>${plural(x.credito.operacoes, 'operação', 'operações')} · ${esc(x.credito.bancos.join(', '))}</small>` : '—'
+  const pend = x.pendencias.length ? `<ul class="pend">${x.pendencias.map(p => `<li class="${p.nivel}">${esc(p.texto)}</li>`).join('')}</ul>` : '<span class="ok-txt">Nada pendente</span>'
+  const acoes = [x.areas && `<a href="/relatorio.html?eudr=${encodeURIComponent(x.id)}" target="_blank" rel="noopener">Dossiê EUDR</a>`, `<a href="/relatorio.html?produtor=${encodeURIComponent(x.id)}" target="_blank" rel="noopener">Relatório</a>`].filter(Boolean).join('')
+  return `<tr><td><b>${esc(x.nome)}</b><small>${esc(sub)}</small></td><td class="n">${areas}</td><td class="n">${x.areas ? fmt(x.lavouraHa) : '—'}</td>
+    <td class="n">${x.areas ? `${fmt(x.potencial.anoBom)}<small>média ${fmt(x.potencial.media)}</small>` : '—'}</td>
+    <td>${x.areas ? selo(x.socioambiental.nivel) : '—'}</td><td>${eu}</td><td class="n">${cred}</td><td class="t-pend">${pend}</td><td class="acoes">${acoes}</td></tr>`
+}
+function tabelaMunicipiosCarteira(lista) {
+  return `<table><thead><tr><th>Município</th><th class="n">Produtores</th><th class="n">Com áreas</th><th class="n">Área vinculada (ha)</th><th class="n">Lavoura (ha)</th><th class="n">Potencial (t)</th><th class="n">EUDR conferir</th><th class="n">EUDR bloqueio</th><th class="n">Pendência crítica</th></tr></thead>
+    <tbody>${lista.map(m => `<tr><td><b>${esc(m.municipio)}</b></td><td class="n">${fmt(m.produtores)}</td><td class="n">${fmt(m.comAreas)}</td><td class="n">${fmt(m.areaHa)}</td><td class="n">${fmt(m.lavouraHa)}</td><td class="n">${fmt(m.potencialAnoBomT)}</td><td class="n">${m.conferir ? fmt(m.conferir) : '—'}</td><td class="n">${m.bloqueio ? fmt(m.bloqueio) : '—'}</td><td class="n">${m.pendenciasCriticas ? fmt(m.pendenciasCriticas) : '—'}</td></tr>`).join('')}</tbody></table>`
+}
+// planilha no padrão do Excel em português: ponto e vírgula, vírgula decimal e BOM para os acentos
+function csvCarteira(lista) {
+  const num = (v, d = 2) => (v === null || v === undefined || v === '' ? '' : String(Math.round(v * 10 ** d) / 10 ** d).replace('.', ','))
+  const cel = v => {
+    let s = String(v ?? '')
+    if (/^[=+\-@\t\r]/.test(s) && !/^-?\d/.test(s)) s = `'${s}`   // texto que o Excel leria como fórmula
+    return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  }
+  const cab = ['Produtor', 'Município', 'UF', 'Consultor', 'Relacionamento', 'Áreas vinculadas', 'Área vinculada (ha)', 'Área declarada (ha)', 'Lavoura (ha)', 'Potencial ano bom (t)', 'Potencial média (t)',
+    'Socioambiental', 'EUDR', 'Áreas EUDR sem impedimento', 'Áreas EUDR conferir', 'Áreas EUDR bloqueio', 'Área sem bloqueio EUDR (ha)', 'Áreas com alerta MapBiomas', 'Áreas com CAR cancelado, suspenso ou pendente',
+    'Crédito em aberto (R$)', 'Operações em aberto', 'Bancos', 'Pendências']
+  const linhas = lista.map(x => [x.nome, x.municipio, x.uf, x.consultor, rot.relationships?.[x.relacionamento] || x.relacionamento, x.areas, num(x.areaHa), num(x.areaDeclaradaHa), num(x.lavouraHa), num(x.potencial.anoBom, 1), num(x.potencial.media, 1),
+    x.areas ? NIVEL[x.socioambiental.nivel] : '', NIVEL_EUDR_PROD[x.eudr.nivel], x.eudr.ok, x.eudr.conferir, x.eudr.bloqueio, num(x.eudr.areaLivreHa), x.historico.areasComAlerta, x.carProblema,
+    x.credito ? num(x.credito.valor, 0) : '', x.credito?.operacoes || '', x.credito ? x.credito.bancos.join(', ') : '', x.pendencias.map(p => p.texto).join(' | ')])
+  return '﻿' + [cab, ...linhas].map(l => l.map(cel).join(';')).join('\r\n')
 }
 
 iniciar()

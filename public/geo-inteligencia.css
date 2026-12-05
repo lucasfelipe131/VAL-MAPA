@@ -139,3 +139,5 @@
 .geo-dobra > summary::after{content:"";width:8px;height:8px;border-right:2px solid var(--val-muted);border-bottom:2px solid var(--val-muted);transform:rotate(45deg);margin:0 4px 3px 6px;transition:transform .2s}
 .geo-dobra[open] > summary::after{transform:rotate(225deg);margin-bottom:-3px}
 .geo-dobra > .geo-sug,.geo-dobra > .geo-docs{margin:0;padding:0 11px 11px}
+/* terceiro atalho (Painel da carteira) ocupa a linha inteira */
+.geo-atalhos .geo-atalho:nth-child(3):last-child{grid-column:1/-1;flex-direction:row;align-items:center}

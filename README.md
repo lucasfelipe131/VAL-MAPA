@@ -197,6 +197,21 @@ Todos abrem `/relatorio.html?eudr=…`: a folha A4 com indicadores, resumo, bot�
 
 É triagem com bases públicas, não certificação. Não cobre direitos trabalhistas, tributários e contratuais, nem a consulta a povos e comunidades tradicionais.
 
+### Painel da carteira
+
+Todos os produtores do VAL numa tela, para priorizar o trabalho da equipe: botão **Painel da carteira** nos atalhos do painel do mapa, que abre `/relatorio.html?carteira` (rota `GET /api/geo/carteira`).
+
+Para cada produtor, a partir das áreas vinculadas (sem contar duas vezes a parcela SIGEF dentro do CAR vinculado):
+
+- área vinculada × área declarada no cadastro, lavoura e potencial em ano bom e na média;
+- triagem socioambiental do pior imóvel;
+- **EUDR:** parecer de cada área pelas regras do dossiê; o produtor fica com o pior nível (pronto, conferir, bloqueio ou sem áreas). O parecer por área fica guardado com a base;
+- alertas do histórico do MapBiomas e CAR cancelado, suspenso ou pendente;
+- crédito rural em aberto (SICOR, vencimento à frente), contado uma vez por CAR;
+- **pendências**, do mais grave ao informativo (`server/geo-carteira.js`): sem áreas vinculadas, bloqueio ou conferência na EUDR, socioambiental crítico que não virou bloqueio, CAR com problema, área vinculada abaixo de 60% da declarada (faltam áreas) ou acima de 150% (vínculo a conferir).
+
+A página tem indicadores, resumo, barra dos produtores por situação na EUDR, filtros (nome, município, EUDR, pendências, consultor), tabela ordenável com links para o dossiê EUDR e o relatório de cada um, mapa das áreas colorido pela EUDR (segue os filtros), quadro por município e a planilha CSV do que está filtrado (ponto e vírgula, vírgula decimal e BOM, para abrir direto no Excel). Na impressão sai em A4 deitado, sem filtros.
+
 ### Relevo e solos por imóvel
 
 **Relevo** (`scripts/geo-relevo.mjs`, fonte Copernicus DEM GLO-30, ESA, dados abertos na AWS):

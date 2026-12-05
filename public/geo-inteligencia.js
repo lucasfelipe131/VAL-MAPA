@@ -85,6 +85,7 @@ function injetarPainel() {
     <div class="geo-atalhos">
       <button id="geo-completar" class="geo-atalho" type="button"><span class="geo-ico">${ICO.pessoas}</span><span><b class="lbl">Completar produtores</b><small>Pistas de área pelo nome e pelo ponto</small></span></button>
       <button id="geo-rel-mun" class="geo-atalho" type="button"><span class="geo-ico">${ICO.relatorio}</span><span><b>Relatório do município</b><small>Potencial, carteira e alertas</small></span></button>
+      <button id="geo-carteira" class="geo-atalho" type="button"><span class="geo-ico">${ICO.escudo}</span><span><b>Painel da carteira</b><small>EUDR, potencial e pendências de todos</small></span></button>
     </div>
     <div class="row between geo-res-topo"><span></span><button id="geo-limpar" class="btn ghost small" type="button" hidden>Limpar resultado</button></div>
     <div id="geo-res"></div>`
@@ -102,6 +103,7 @@ function injetarPainel() {
     if (!mun) { V.toast('Escolha o município no campo Município.', true); document.getElementById('geo-mun').focus(); return }
     window.open(`/relatorio.html?municipio=${encodeURIComponent(mun)}`, '_blank', 'noopener')
   }
+  bloco.querySelector('#geo-carteira').onclick = () => window.open('/relatorio.html?carteira', '_blank', 'noopener')
   bloco.querySelector('#geo-res').onclick = cliqueResultado
   bloco.querySelector('#geo-res').onchange = mudancaResultado
 }
