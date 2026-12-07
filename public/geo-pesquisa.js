@@ -391,7 +391,7 @@ async function perguntar(texto) {
         const d = JSON.parse(dado)
         if (tipo === 'passo') { item.passos.push(d.texto); desenharConversa() }
         if (tipo === 'erro') { item.estado = 'erro'; item.erro = d.mensagem; fim = true }
-        if (tipo === 'fim') { Object.assign(item, { resposta: d.resposta, refs: d.referencias, mapa: d.mapa, uso: d.uso, ms: d.ms, cortada: d.cortada, arquivos: d.arquivos || [], motor: d.motor || '', estado: 'ok' }); fim = true; marcarNoMapa(item, { voar: true }) }
+        if (tipo === 'fim') { Object.assign(item, { resposta: d.resposta, refs: d.referencias, mapa: d.mapa, uso: d.uso, ms: d.ms, cortada: d.cortada, arquivos: d.arquivos || [], navegacao: (d.navegacao || []).filter(x => /^https:\/\/www\.google\.com\/maps\//.test(x.url || '')), motor: d.motor || '', estado: 'ok' }); fim = true; marcarNoMapa(item, { voar: true }) }
       }
     }
     if (item.estado === 'pensando') { item.estado = 'erro'; item.erro = 'A conexão caiu antes da resposta. Tente de novo.' }
@@ -412,7 +412,8 @@ function desenharConversa() {
       ${it.estado === 'pensando' ? `<div class="ia-passos"><span class="ia-girando" aria-hidden="true"></span><b>Pesquisando na base…</b>${it.passos.map(p => `<small>✓ ${esc(p)}</small>`).join('')}</div>` : ''}
       ${it.estado === 'erro' ? `<p class="ia-erro">${esc(it.erro)}</p>` : ''}
       ${it.estado === 'ok' ? `<div class="ia-texto">${md(it.resposta, it.refs, n)}</div>
-        ${it.arquivos?.length ? `<div class="ia-arquivos">${it.arquivos.map(a => `<a class="btn small ${a.formato === 'xlsx' ? 'primary' : ''}" href="${esc(a.url)}" ${a.formato === 'pdf' ? 'target="_blank" rel="noopener"' : 'download'} title="${esc(a.descricao || '')}">${ico('doc')}<span>${esc(a.rotulo)}</span></a>`).join('')}<small>Produtores, áreas, matrículas, CAR, SIGEF e coordenadas</small></div>` : ''}
+        ${it.arquivos?.length ? `<div class="ia-arquivos">${it.arquivos.map(a => `<a class="btn small ${a.formato === 'xlsx' ? 'primary' : ''}" href="${esc(a.url)}" ${a.formato === 'pdf' ? 'target="_blank" rel="noopener"' : 'download'} title="${esc(a.descricao || '')}">${ico('doc')}<span>${esc(a.rotulo)}</span></a>`).join('')}<small>${esc(it.arquivos[0].legenda || 'Produtores, áreas, matrículas, CAR, SIGEF e coordenadas')}</small></div>` : ''}
+        ${it.navegacao?.length ? `<div class="ia-arquivos ia-nav"><small>Navegar no Google Maps (abre no celular; em trechos de até 3 paradas)</small>${it.navegacao.map(a => `<a class="btn small" href="${esc(a.url)}" target="_blank" rel="noopener">${ico('alvo')}<span>${esc(a.rotulo)}</span></a>`).join('')}</div>` : ''}
         <div class="ia-meta">${totalNoMapa(it) ? `<button type="button" class="btn small" data-ia-mapa="${n}">${ico('alvo')}Mostrar ${fmt(totalNoMapa(it))} no mapa</button>` : ''}<small>${it.passos.length} consulta${it.passos.length === 1 ? '' : 's'} à base · ${it.ms < 1000 ? `${fmt(it.ms || 0)} ms` : `${fmt((it.ms || 0) / 1000, 0)} s`}${it.motor === 'local' ? ' · VAL local, sem custo' : ''}${it.cortada ? ' · resposta cortada' : ''}</small></div>` : ''}
     </div>`).join('')
   box.scrollTop = box.scrollHeight
@@ -458,6 +459,13 @@ function marcarNoMapa(it, { voar = false } = {}) {
     if (!Number.isFinite(c.lat) || !Number.isFinite(c.lng)) continue
     const circ = L.circle([c.lat, c.lng], { pane: 'imIA', radius: c.km * 1000, color: '#c8f25e', weight: 2.5, dashArray: '8 6', fillColor: '#c8f25e', fillOpacity: 0.05, interactive: false }).addTo(P.ia.camada)
     pts.push(...[circ.getLatLng().toBounds(c.km * 2000).getNorthWest(), circ.getLatLng().toBounds(c.km * 2000).getSouthEast()])
+  }
+  // roteiro de visitas: a linha na ordem das paradas e o número de cada parada (a saída é o 0)
+  const rota = (it.mapa?.rota?.pontos || []).filter(p => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]))
+  if (rota.length > 1) {
+    L.polyline(rota, { pane: 'imIA', renderer: P.ia.rend, color: '#0b2b27', weight: 3, opacity: 0.85, dashArray: '2 7', lineCap: 'round', interactive: false }).addTo(P.ia.camada)
+    const rot = it.mapa.rota.rotulos || []
+    rota.forEach((p, i) => { if (rot[i] == null || rot[i] === '') return; pts.push(p); L.marker(p, { pane: 'imIA', interactive: false, keyboard: false, icon: L.divIcon({ className: 'ia-parada', html: `<span>${esc(String(rot[i]))}</span>`, iconSize: [20, 20], iconAnchor: [-4, 22] }) }).addTo(P.ia.camada) })
   }
   for (const id of it.mapa?.i || []) { const r = it.refs.i[id]; if (r?.ponto) marca([r.ponto[1], r.ponto[0]], window.valGeo.rotulo(r), `${r.fonte} · ${r.municipio} · ${fmt(r.areaHa)} ha`, () => window.valGeo.mostrarImovel(r)) }
   for (const id of it.mapa?.p || []) { const r = it.refs.p[id]; if (r?.ponto) marca([r.ponto[1], r.ponto[0]], r.nome, `Produtor da base · ${r.municipio}${r.potencialT ? ` · ~${potC(r.potencialT)}` : ''}${r.cliente ? ' · cliente VAL' : ''}`, () => abrirProspecto(id, r)) }

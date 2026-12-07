@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { Readable } from 'node:stream'
-import { nomeHumano, caixaTitulo, marcarRepetidos, repararPoligono } from '../server/geo-qualidade.js'
+import { nomeHumano, caixaTitulo, marcarRepetidos, repararPoligono, consertarMojibake } from '../server/geo-qualidade.js'
 import { geometriaEudr } from '../server/geo-eudr.js'
 import { createRastros } from '../server/geo-rastros.js'
 import { createStore } from '../server/store.js'
@@ -14,6 +14,15 @@ import { domainError } from '../server/rules.js'
 
 const P = c => ({ type: 'Polygon', coordinates: [c] })
 const quadrado = (x, y, d) => [[x, y], [x + d, y], [x + d, y + d], [x, y + d], [x, y]]
+
+test('qualidade: acentuação quebrada na origem (UTF-8 lido como Latin-1) volta sem perda', () => {
+  assert.equal(consertarMojibake('Rua Cidade de CanguÃ§u'), 'Rua Cidade de Canguçu')
+  assert.equal(consertarMojibake('MunicÃ­pio de Jaguari'), 'Município de Jaguari')
+  assert.equal(consertarMojibake('NÂº 5'), 'Nº 5')
+  assert.equal(consertarMojibake('MUNICIPIO DE CAPÃO DO LEÃO'), 'MUNICIPIO DE CAPÃO DO LEÃO', 'Ã de verdade fica')
+  assert.equal(consertarMojibake('São João'), 'São João'); assert.equal(consertarMojibake(42), 42)
+  assert.equal(nomeHumano('AGROESSE COMÃ\u0089RCIO E PRODUÃ\u0087Ã\u0083O DE CEREAIS LTDA'), 'Agroesse Comércio e Produção de Cereais Ltda')
+})
 
 test('qualidade: nome do registro legível, sem sufixo de parcela no CAR e sem nome que não identifica', () => {
   assert.equal(caixaTitulo('SÍTIO DOS BARTH'), 'Sítio dos Barth')

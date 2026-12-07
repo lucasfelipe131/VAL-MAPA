@@ -112,6 +112,7 @@ Levantamento de 05/12/2026 na base do RS (795.495 registros) e o que a carga da 
 | Nome que não identifica ("Sem Denominação", "Gleba A", "Chácara", "Imóvel Rural") | 21,9 mil | sai: o registro fica "sem nome" em vez de um nome falso |
 | Sufixo de parcela ("- Parte 1", "- Gleba 01") | 86 mil | fica na parcela SIGEF; sai do nome do CAR, que é o imóvel inteiro |
 | Trecho repetido ("CHAPADA - CHAPADA") | — | fica uma vez |
+| Acentuação quebrada na origem, UTF-8 lido como Latin-1 ("CanguÃ§u", "MunicÃ­pio"), sobretudo nas outorgas do SNIRH | ~8,2 mil caracteres nas outorgas, 2 nomes de imóvel | volta sem perda (`consertarMojibake`) na carga das outorgas, nos nomes dos imóveis e já na gravação pelo `scripts/geo-nomes.mjs --outorgas`; o "Ã" de verdade ("Capão") fica |
 | CAR com o mesmo polígono de outro (recadastro sem cancelar o antigo) | 805 (39 mil ha) | o mais recente fica como principal; o repetido não soma no município, no panorama nem no potencial, e o cartão e o memorial avisam |
 | Polígono com bordas que se cruzam, se encostam ou ponta dobrada | 1.368 | corrigido na hora para o arquivo da EUDR, as exportações e o memorial (1.362 consertados; os 5 que sobram não têm área). Laço torcido dentro do imóvel e lasca menor que 100 m² saem, com a área informada |
 | Área declarada × área do polígono | 99,9% batem em 5% | nada a fazer |
@@ -258,6 +259,19 @@ Tudo o que a base sabe de um produtor numa página, para o produtor da base (`p`
 Cliente do VAL sem área vinculada: entram as áreas do produtor da base com o mesmo nome no município, marcadas como **ainda não vinculadas**. A ficha leva só o nome que já é público nos cadastros (nada de CPF, telefone, e-mail ou endereço).
 
 Arquivos: `GET /api/geo/val/arquivo?tipo=ficha&p=|v=&formato=xlsx|csv|pdf`. O Excel tem duas abas (**Ficha**, com item e valor por seção, e **Áreas**); o PDF é a página A4 com os destaques, os quadros e a tabela das áreas. Atalhos: a VAL ("ficha do …"), o botão **Ficha do produtor: PDF · Excel** no cartão do produtor da base e **Ficha em Excel** na gaveta do cliente.
+
+### Roteiro de visitas (`GET /api/geo/roteiro`, `server/geo-roteiro.js`)
+
+Peça à VAL "roteiro de visitas com os 8 maiores que não são clientes a 30 km da Cotrijal em Não-Me-Toque" ou "roteiro para visitar meus clientes a 15 km de São Luiz Gonzaga com 6 paradas, 30 min por visita".
+- **Escolha:** os produtores da base de maior potencial no raio (com os filtros de sempre) ou, com "meus clientes", os clientes do VAL mais perto. Até 20 paradas.
+- **Ordem:** a mais curta a partir da saída e de volta a ela (vizinho mais próximo + 2-opt). "Sem volta" ou "só ida" deixa o roteiro aberto.
+- **Km e tempo:** estimados pela linha reta × 1,3 (desvio das estradas do interior) a 55 km/h, mais o tempo de cada visita (40 min, ou o que a pessoa pedir). Acima de 10 h no dia, a VAL sugere menos paradas.
+- **No mapa:** a linha pontilhada com o número de cada parada (S = saída) e o círculo do raio.
+- **Navegação:** links do Google Maps em trechos de até 3 paradas, que abrem no celular.
+- **Arquivos** (`/api/geo/val/arquivo?tipo=roteiro&...`): Excel com as abas Roteiro e Navegação, e PDF para levar a campo, com os links e uma coluna para anotar cada visita.
+- **Atalhos** no raio de captação (seção Produtores no raio): "10 maiores não clientes" e "Clientes do VAL mais perto".
+
+Rota: `GET /api/geo/roteiro?lugar=&municipio=` (ou `lat`, `lng`, `nome`) `&km=&paradas=&quem=base|clientes&nc=1&tp=&potMin=&areaMin=&volta=0&minVisita=`.
 
 ### Unidades de referência e produtores num raio
 
