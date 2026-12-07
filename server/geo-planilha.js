@@ -5,8 +5,26 @@ import { zip } from './geo-exportar.js'
 const xml = s => String(s ?? '').replace(/[<>&'"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c])).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
 const letra = n => { let s = ''; n++; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26) } return s }
 
-// colunas: [{ titulo, chave, tipo?: 'numero'|'texto'|'link', largura? }]; linhas: objetos
-export function planilhaXlsx({ titulo = 'Lista', colunas, linhas }) {
+// colunas: [{ titulo, chave, tipo?: 'numero'|'texto'|'link', largura? }]; linhas: objetos (secao: true = linha de título).
+// Uma aba ({ titulo, colunas, linhas }) ou várias ({ abas: [{ titulo, colunas, linhas }] }).
+export function planilhaXlsx({ titulo = 'Lista', colunas, linhas, abas }) {
+  const lista = (abas?.length ? abas : [{ titulo, colunas, linhas }]).map((a, i) => ({ ...a, nome: nomeDeAba(a.titulo, i) }))
+  const nomes = new Set(); for (const a of lista) { let n = a.nome, k = 2; while (nomes.has(n.toLowerCase())) n = `${a.nome.slice(0, 28)} ${k++}`; a.nome = n; nomes.add(n.toLowerCase()) }
+  const folhas = lista.map(a => ({ nome: a.nome, xml: folha(a.colunas, a.linhas), filtro: a.linhas.length && !a.linhas.some(l => l.secao) ? `$A$1:$${letra(a.colunas.length - 1)}$${a.linhas.length + 1}` : '' }))
+  const n = folhas.length
+  const arquivos = [
+    { nome: '[Content_Types].xml', dados: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${folhas.map((f, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>` },
+    { nome: '_rels/.rels', dados: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+    { nome: 'xl/workbook.xml', dados: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${folhas.map((f, i) => `<sheet name="${xml(f.nome)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${folhas.some(f => f.filtro) ? `<definedNames>${folhas.map((f, i) => f.filtro ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xml(f.nome.replace(/'/g, "''"))}'!${f.filtro}</definedName>` : '').join('')}</definedNames>` : ''}</workbook>` },
+    { nome: 'xl/_rels/workbook.xml.rels', dados: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${folhas.map((f, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${n + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
+    // estilos: 0 normal, 1 cabeçalho (negrito, fundo verde-claro), 2 número com separador de milhar e até 6 casas
+    { nome: 'xl/styles.xml', dados: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.######"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE3F6EF"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>' },
+    ...folhas.map((f, i) => ({ nome: `xl/worksheets/sheet${i + 1}.xml`, dados: f.xml }))
+  ]
+  return zip(arquivos)
+}
+const nomeDeAba = (t, i) => String(t || '').replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 31) || `Aba ${i + 1}`
+function folha(colunas, linhas) {
   const ncol = colunas.length, nlin = linhas.length + 1
   const celula = (v, c, r, estilo = 0) => {
     const ref = `${letra(c)}${r}`
@@ -17,22 +35,13 @@ export function planilhaXlsx({ titulo = 'Lista', colunas, linhas }) {
   const cab = `<row r="1">${colunas.map((c, i) => celula(c.titulo, i, 1, 1)).join('')}</row>`
   const corpo = linhas.map((l, k) => `<row r="${k + 2}">${colunas.map((c, i) => {
     const v = l[c.chave]
-    return celula(c.tipo === 'numero' && v !== '' && v != null ? Number(v) : v, i, k + 2, c.tipo === 'numero' ? 2 : 0)
+    if (l.secao) return celula(v, i, k + 2, 1)
+    return celula(c.tipo === 'numero' && v !== '' && v != null ? Number(v) : v, i, k + 2, c.tipo === 'numero' || (typeof v === 'number' && !Number.isInteger(v)) ? 2 : 0)
   }).join('')}</row>`).join('')
   const larguras = `<cols>${colunas.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${c.largura || Math.min(48, Math.max(10, c.titulo.length + 2))}" customWidth="1"/>`).join('')}</cols>`
-  const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>${larguras}<sheetData>${cab}${corpo}</sheetData>${linhas.length ? `<autoFilter ref="A1:${letra(ncol - 1)}${nlin}"/>` : ''}</worksheet>`
-  const nomeAba = xml(titulo.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Lista')
-  const arquivos = [
-    { nome: '[Content_Types].xml', dados: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>' },
-    { nome: '_rels/.rels', dados: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
-    { nome: 'xl/workbook.xml', dados: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${nomeAba}" sheetId="1" r:id="rId1"/></sheets>${linhas.length ? `<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'${nomeAba}'!$A$1:$${letra(ncol - 1)}$${nlin}</definedName></definedNames>` : ''}</workbook>` },
-    { nome: 'xl/_rels/workbook.xml.rels', dados: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
-    // estilos: 0 normal, 1 cabeçalho (negrito, fundo verde-claro), 2 número com separador de milhar e até 6 casas
-    { nome: 'xl/styles.xml', dados: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.######"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE3F6EF"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>' },
-    { nome: 'xl/worksheets/sheet1.xml', dados: sheet }
-  ]
-  return zip(arquivos)
+  const filtro = linhas.length && !linhas.some(l => l.secao) ? `<autoFilter ref="A1:${letra(ncol - 1)}${nlin}"/>` : ''
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>${larguras}<sheetData>${cab}${corpo}</sheetData>${filtro}</worksheet>`
 }
 
 // CSV no padrão do Excel em português: ponto e vírgula, vírgula decimal e BOM
@@ -47,7 +56,8 @@ export function planilhaCsv({ colunas, linhas }) {
 }
 
 // página para imprimir ou salvar em PDF (A4 deitado), com resumo, tabela e notas
-export function paginaPdf({ titulo, subtitulo = '', resumo = '', colunas, linhas, notas = [], emitido = new Date() }) {
+// kpis: [[rótulo, valor]] em destaque; secoes: [{ titulo, pares?: [[rótulo, valor]], itens?: [texto], tom?: 'alerta'|'ok' }] antes da tabela
+export function paginaPdf({ titulo, subtitulo = '', resumo = '', kpis = [], secoes = [], tituloTabela = '', colunas = [], linhas = [], notas = [], emitido = new Date() }) {
   const num = v => (typeof v === 'number' ? v.toLocaleString('pt-BR', { maximumFractionDigits: 6 }) : xml(v ?? ''))
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${xml(titulo)} · VAL Geomap</title>
 <style>@page{size:A4 landscape;margin:9mm}body{font:11.5px/1.45 Arial,Helvetica,sans-serif;color:#1c2421;margin:18px auto;max-width:1180px;padding:0 16px}
@@ -56,12 +66,17 @@ header{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;
 table{width:100%;border-collapse:collapse}th{font-size:9.5px;text-transform:uppercase;letter-spacing:.04em;color:#5b6b66;text-align:left;border-bottom:1.5px solid #1c2421;padding:4px 5px;vertical-align:bottom}
 table{font-size:10.5px}td{border-bottom:1px solid #eef3f1;padding:3px 5px;vertical-align:top;overflow-wrap:anywhere}td.n,th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 td.cod{font:9.5px/1.35 Consolas,'Courier New',monospace;word-break:break-all;color:#33413d}td.nw{white-space:nowrap}tr.novo td{border-top:1.5px solid #c9d8d2}tr.novo td:first-child{font-weight:700;color:#0b2b27}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:6px;margin:0 0 10px}.kpis div{border:1px solid #dce8e4;border-radius:8px;padding:6px 9px}.kpis span{display:block;color:#5b6b66;font-size:10px;text-transform:uppercase;letter-spacing:.04em}.kpis b{font-size:15px;color:#0b2b27}
+.secoes{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:8px;margin:0 0 12px}.secao{border:1px solid #dce8e4;border-radius:8px;padding:7px 10px;break-inside:avoid}.secao h2{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#0b6247;margin:0 0 4px}.secao.alerta{border-color:#e7b7a8;background:#fdf5f2}.secao.alerta h2{color:#a3361b}
+.secao dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:0}.secao dt{color:#5b6b66}.secao dd{margin:0;font-weight:600}.secao ul{margin:0;padding-left:16px}.secao li{margin:1px 0}h2.tab{font-size:12px;margin:4px 0 4px;color:#0b2b27}
 a{color:#0b6247}.notas{color:#5b6b66;font-size:10.5px;margin-top:10px}.acoes{text-align:center;margin:0 0 12px}.acoes button{font:700 13px Arial;padding:8px 16px;border:0;border-radius:8px;background:#0b6247;color:#fff;cursor:pointer}
-@media print{.acoes{display:none}body{margin:0;max-width:none;padding:0}thead{display:table-header-group}tr{break-inside:avoid}a{text-decoration:none}}</style></head><body>
+@media print{.acoes{display:none}.secoes{grid-template-columns:repeat(3,1fr)}body{margin:0;max-width:none;padding:0}thead{display:table-header-group}tr{break-inside:avoid}a{text-decoration:none}}</style></head><body>
 <div class="acoes"><button onclick="print()">Imprimir ou salvar em PDF</button></div>
-<header><div><h1>${xml(titulo)}</h1>${subtitulo ? `<div class="sub">${xml(subtitulo)}</div>` : ''}</div><div class="marca">VAL Geomap · ${xml(emitido.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }))}</div></header>
+<header><div><h1>${xml(titulo)}</h1>${subtitulo ? `<div class="sub">${xml(subtitulo)}</div>` : ''}</div><div class="marca">VAL Geomap · ${xml(emitido.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' }))}</div></header>
 ${resumo ? `<p class="resumo">${xml(resumo)}</p>` : ''}
-<table><thead><tr>${colunas.map(c => `<th${c.tipo === 'numero' ? ' class="n"' : ''}>${xml(c.titulo)}</th>`).join('')}</tr></thead>
-<tbody>${linhas.map(l => `<tr${l.novo ? ' class="novo"' : ''}>${colunas.map(c => { const v = l[c.chave]; return c.tipo === 'link' && v ? `<td><a href="${xml(v)}">mapa</a></td>` : `<td${c.tipo === 'numero' ? ' class="n"' : c.classe ? ` class="${c.classe}"` : ''}>${num(v)}</td>` }).join('')}</tr>`).join('')}</tbody></table>
+${kpis.length ? `<div class="kpis">${kpis.map(([r, v]) => `<div><span>${xml(r)}</span><b>${num(v)}</b></div>`).join('')}</div>` : ''}
+${secoes.length ? `<div class="secoes">${secoes.map(s => `<section class="secao${s.tom === 'alerta' ? ' alerta' : ''}"><h2>${xml(s.titulo)}</h2>${s.pares?.length ? `<dl>${s.pares.map(([r, v]) => `<dt>${xml(r)}</dt><dd>${num(v)}</dd>`).join('')}</dl>` : ''}${s.itens?.length ? `<ul>${s.itens.map(i => `<li>${xml(i)}</li>`).join('')}</ul>` : ''}</section>`).join('')}</div>` : ''}
+${colunas.length ? `${tituloTabela ? `<h2 class="tab">${xml(tituloTabela)}</h2>` : ''}<table><thead><tr>${colunas.map(c => `<th${c.tipo === 'numero' ? ' class="n"' : ''}>${xml(c.titulo)}</th>`).join('')}</tr></thead>
+<tbody>${linhas.map(l => `<tr${l.novo ? ' class="novo"' : ''}>${colunas.map(c => { const v = l[c.chave]; return c.tipo === 'link' && v ? `<td><a href="${xml(v)}">mapa</a></td>` : `<td${c.tipo === 'numero' ? ' class="n"' : c.classe ? ` class="${c.classe}"` : ''}>${num(v)}</td>` }).join('')}</tr>`).join('')}</tbody></table>` : ''}
 <div class="notas">${notas.map(n => `<p>${xml(n)}</p>`).join('')}</div></body></html>`
 }

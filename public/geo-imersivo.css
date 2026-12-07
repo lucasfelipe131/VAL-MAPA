@@ -164,6 +164,8 @@
 .gf-acoes{display:flex;flex-wrap:wrap;gap:6px}
 .gf-acoes .btn{display:inline-flex;align-items:center;gap:5px}
 .gf-acoes .geo-svg{width:14px;height:14px}
+.gf-acoes.gf-ficha{align-items:center;margin-top:6px;font-size:12px;color:var(--muted,#5b6b66)}
+.gf-acoes .btn[href]{text-decoration:none}
 .geo-destaque{animation:im-brilho 1.6s ease-in-out infinite alternate}
 @keyframes im-brilho{from{stroke-opacity:1}to{stroke-opacity:.45}}
 
