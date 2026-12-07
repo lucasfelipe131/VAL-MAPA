@@ -38,17 +38,21 @@ const RE_ANALISE = /\b(analis|avali|de onde (vem|vi?em|sai|saem|chega|chegam|rec
 const RE_CONCORRENTE = /\b(concorrentes?|concorrencia|analis[ea]r?|avali[ae]r?|de onde (vem|vi?em|sai|saem|chega|chegam|recebe|recebem|compra|compram)|origem d[oa]s? (grao|graos|safra|soja|milho|trigo)|captacao|area de influencia|quem (entrega|vende) (para|pra|na|no)|plano de acao)\b/
 // o nome da empresa (ou lugar) numa frase livre: separa pelos trechos que não são nome ("de onde vem o grão",
 // "e gere um relatório", vírgulas) e tira as palavras do pedido; fica o trecho com mais palavras
-const SEPARA_EMPRESA = /\b(?:de onde (?:vem|vi?em|sai|saem|chega|chegam|recebe|recebem|compra|compram)|origem|bacia de captacao|area de captacao|area de influencia|captacao|quem (?:entrega|vende)|plano de acao|e (?:gere|gera|faca|faz|monte|mostre|me|tambem|um|uma|os|as)|gere|gerar|com|para|pra|que|num raio|no raio|em um raio|perto|proximos?|ao redor|em volta)\b|[,;:.!?()]/g
+const SEPARA_EMPRESA = /\b(?:de onde (?:vem|vi?em|sai|saem|chega|chegam|recebe|recebem|compra|compram)|origem|bacia de captacao|area de captacao|area de influencia|captacao|quem (?:entrega|vende)|plano de acao|e (?:gere|gera|faca|faz|monte|mostre|me|tambem|um|uma|os|as)|gere|gerar|com|para|pra|que|num raio|no raio|em um raio|perto|proximos?|ao redor|em volta)\b|[,;:!?()]|\.(?=\s|$)/g
 const FORA_DO_NOME = new Set(('onde sao estao ficam fica esta tem quais qual me mostre mostra mostrar liste lista listar ver veja quero queria preciso saber faca faz fazer analise analisa analisar avalie avaliar avaliacao estude estudar estudo levante levantar mapeie mapear entender conhecer ' +
   'relatorio relatorios pdf excel planilha arquivo do da de dos das o a os as um uma e unidades unidade filiais filial armazens armazem silos silo concorrente concorrentes concorrencia empresa empresas sobre deles delas dele dela eles elas ' +
   'grao graos safra vem vi chega recebe compra mim nos nosso nossa produtores produtor atender atendimento atendermos acao plano raio km completo completa geral detalhado detalhada favor por ' +
-  'seja possivel eu voce vc gostaria consegue conseguir pode poderia isso este esse esta essa aqui agora hoje entao tambem ai la so apenas sempre').split(' '))
+  'seja possivel eu voce vc gostaria consegue conseguir pode poderia isso este esse esta essa aqui agora hoje entao tambem ai la so apenas sempre ' +
+  'tenha ter capacidade buscar busque busca procure procurar encontre encontrar achar ache todas todos toda todo localize localizar aponte apontar mapa marque lugares endereco enderecos ' +
+  'ltda sa industrial agroindustrial cooperativa agropecuaria agricola comercio').split(' '))
 // trechos da frase que podem ser o nome, do mais comprido ao mais curto (quem chama tenta um por um)
 export function candidatosEmpresa(t, m = null) {
   let s = ` ${t} `
   if (m) s = s.replace(new RegExp(`\\s(?:em|de|no|na|do|da)?\\s*${m.chave.trim().replace(/ /g, '[ -]')}\\b`), ' ')
-  const partes = s.replace(RE_KM, ' ').split(SEPARA_EMPRESA).map(p => (p || '').split(/\s+/).filter(w => w && !FORA_DO_NOME.has(w) && !/^\d+$/.test(w)).join(' ')).filter(p => p.length >= 3)
-  return [...new Set(partes)].sort((a, b) => b.split(' ').length - a.split(' ').length || b.length - a.length).slice(0, 4)
+  // "da CVale, Coopatrigo e 3 Tentos": vírgula e " e " separam empresas; o número fica ("3 tentos" é "Três Tentos")
+  const partes = s.replace(RE_KM, ' ').split(SEPARA_EMPRESA).flatMap(p => (p || '').split(/\s+e\s+/))
+    .map(p => p.split(/\s+/).filter(w => w && !FORA_DO_NOME.has(w)).join(' ')).filter(p => p.length >= 3 && !/^[\d\s]+$/.test(p))
+  return [...new Set(partes)].sort((a, b) => b.split(' ').length - a.split(' ').length || b.length - a.length).slice(0, 6)
 }
 export const empresaDaFrase = (t, m = null) => candidatosEmpresa(t, m)[0] || ''
 const RE_CREDITO = /\b(credito|custeio|financiamentos?|vencimentos?|vencendo|vence|vencem|pronaf|pronamp|emprestimos?|dividas?)\b/
@@ -236,18 +240,29 @@ export function createValLocal({ consultas }) {
         'Os losangos no mapa são as unidades (clique para o raio de captação). Para saber de onde vem o grão de uma delas e o plano de ação, peça "analise o concorrente <nome>".']
       return { texto: L.join('\n'), marcas: { u: d.itens.slice(0, 120).map(x => x.id) }, circulos: d.centro ? [{ lat: d.centro.lat, lng: d.centro.lng, km: d.km, nome: d.centro.nome }] : [] }
     }
-    passo(`Procurando “${nome || m?.nome}” entre unidades e armazéns`)
-    let d
-    try { d = await consultas.lugares({ nome, municipio: m?.nome || '' }) } catch (e) { return { texto: e.message } }
+    if (!nome) return { texto: 'De quem são as unidades? Diga o nome da empresa (ex.: "onde ficam as unidades da C.Vale, da Coopatrigo e da 3 Tentos") ou o município ("onde ficam os concorrentes em São Luiz Gonzaga").' }
+    // uma ou várias empresas na frase ("todas as unidades da CVale, Coopatrigo, 3 Tentos"), na ordem em que vieram
+    const nomes = candidatosEmpresa(t, m).sort((a, b) => t.indexOf(a.split(' ')[0]) - t.indexOf(b.split(' ')[0]))
+    passo(`Procurando ${nomes.map(n => `“${n}”`).join(', ')} entre os armazéns da CONAB e as unidades cadastradas`)
+    let grupos
+    try { grupos = await consultas.unidadesDasEmpresas({ nomes, municipio: m?.nome || '' }) } catch (e) { return { texto: e.message } }
     // não é unidade nem armazém: pode ser uma fazenda ou um produtor ("onde fica a Fazenda Boa Vista")
-    if (!d.itens.filter(x => x.tipo !== 'Município (centro)').length && nome) return porNome(original, t, passo)
-    if (!d.itens.length) return { texto: `Não achei unidade ou armazém com "${nome}". Dá para cadastrar a unidade no mapa: clique direito → Marcar unidade aqui.` }
-    const arm = d.itens.filter(x => /^a:/.test(x.id)), cap = arm.reduce((s, x) => s + (x.capacidadeT || 0), 0)
-    const L = [`Achei ${plural(d.itens.length, 'lugar', 'lugares')} para “${nome || m.nome}”${cap ? ` (${tCurto(cap)} de capacidade nos armazéns)` : ''}:`, '',
-      ...d.itens.slice(0, 25).map(x => `- ${x.nome} [[u:${x.id}]] — ${x.tipo}${x.municipio ? ` · ${x.municipio}` : ''}${x.capacidadeT ? ` · ${fmt(x.capacidadeT)} t` : ''}${Number.isFinite(x.lat) ? ` · ${x.lat.toFixed(5)}, ${x.lng.toFixed(5)}` : ''}`),
-      ...(d.itens.length > 25 ? [`… e mais ${d.itens.length - 25}.`] : []), '',
-      `Os losangos no mapa marcam onde ficam; clique numa unidade para o raio de captação.${arm.length ? ` Para saber de onde vem o grão deles e montar o plano de ação, peça "analise o concorrente ${nome || arm[0].nome}".` : ''}`]
-    return { texto: L.join('\n'), marcas: { u: d.itens.map(x => x.id) } }
+    if (!grupos.length) return porNome(original, t, passo)
+    const todas = /\b(todas|todos|lista completa|completa|cada uma)\b/.test(t) || grupos.length > 1, max = todas ? 80 : 25
+    const L = []
+    for (const g of grupos) {
+      L.push(`**${g.nome}** — ${plural(g.unidades, 'unidade', 'unidades')}${g.capacidadeT ? `, ${tCurto(g.capacidadeT)} de capacidade` : ''}, em ${plural(g.municipios.length, 'município', 'municípios')}${limpo(g.nome).replace(/[^a-z0-9]/g, '').includes(g.busca.replace(/[^a-z0-9]/g, '')) ? '' : ` (busquei “${g.busca}”)`}:`)
+      L.push(...g.itens.slice(0, max).map(x => `- ${x.municipio || x.nome} [[u:${x.id}]]${x.capacidadeT ? ` · ${fmt(x.capacidadeT)} t` : ''}${x.especie ? ` · ${x.especie}` : ''} · ${x.ponto[1].toFixed(5)}, ${x.ponto[0].toFixed(5)}`))
+      if (g.itens.length > max) L.push(`… e mais ${g.itens.length - max} no Excel.`)
+      L.push('')
+    }
+    const naoAchei = nomes.filter(n => !grupos.some(g => g.busca === n) && nomes.length > 1 && n.split(' ').length <= 3)
+    if (naoAchei.length && grupos.length) L.push(`Não achei ${naoAchei.map(n => `“${n}”`).join(', ')} nos armazéns da CONAB: confira o nome (como está no armazém) ou cadastre a unidade no mapa.`, '')
+    L.push(`Os losangos no mapa marcam onde ficam; clique numa unidade para o raio de captação. O Excel e o PDF trazem todas as unidades com capacidade e coordenadas.${grupos.some(g => g.empresa) ? ` Para saber de onde vem o grão e montar o plano de ação, peça "analise o concorrente ${grupos.find(g => g.empresa).busca}".` : ''}`)
+    const q = new URLSearchParams({ tipo: 'unidades', nome: grupos.map(g => g.busca).join('|'), ...(m ? { municipio: m.nome } : {}) }).toString()
+    return { texto: L.join('\n'), marcas: { u: grupos.flatMap(g => g.itens.map(x => x.id)).slice(0, 400) },
+      arquivos: [{ rotulo: 'Unidades em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${q}`, descricao: 'todas as unidades com capacidade e coordenadas', legenda: 'Todas as unidades: empresa, município, capacidade, armazenagem, latitude, longitude e link do Google Maps' },
+        { rotulo: 'Unidades em PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&${q}`, descricao: 'lista para imprimir ou salvar em PDF' }] }
   }
 
   async function porMatricula(original, t, passo) {
