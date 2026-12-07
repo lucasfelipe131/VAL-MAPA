@@ -9,6 +9,7 @@
 //   quanto grão / potencial / armazém há a 30 km de ...
 //   maiores produtores de Santo Ângelo (que não são clientes) · meus clientes em Ijuí
 //   onde ficam as unidades da Cotrisal · matrícula 12345 em São Luiz Gonzaga · onde fica a Fazenda Boa Vista / Costa Beber
+//   ficha do produtor Fulano de Tal (em Santo Ângelo) · tudo sobre ... · dossiê do ... → a ficha completa, com Excel e PDF
 //   ... e gere Excel / planilha / PDF
 const semAcento = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
 const limpo = s => semAcento(s).replace(/[^a-z0-9.,/ -]+/g, ' ').replace(/\s+/g, ' ').trim()
@@ -19,6 +20,9 @@ const plural = (n, um, varios) => `${fmt(n)} ${n === 1 ? um : varios}`
 const RE_KM = /(\d+(?:[.,]\d+)?)\s*(?:km|kms|quilometros?)\b/
 const RE_RAIO = /\b(raio|ao redor|em volta|em torno|perto d|proxim|arredores|vizinhan)/
 const RE_ARQUIVO = /\b(pdf|excel|planilha|xlsx|csv|exporta|baixar|arquivo|relatorio)\b/
+const RE_FICHA = /\b(ficha|dossie|perfil|tudo sobre|me (fala|fale|conte|diga) (tudo )?sobre|quem e (o|a) (produtor|produtora)|informacoes (completas )?(do|da|de|sobre))\b/
+// palavras do pedido que vêm antes do nome na ficha ("me mostre a ficha completa do produtor ...")
+const ANTES_DO_NOME = new Set(['me', 'nos', 'mostre', 'mostra', 'gere', 'gera', 'abra', 'abre', 'monte', 'monta', 'quero', 'preciso', 'traga', 'traz', 'faca', 'faz', 'ver', 'a', 'o', 'uma', 'um', 'ficha', 'dossie', 'perfil', 'completa', 'completo', 'tudo', 'informacoes', 'completas', 'resumo', 'sobre', 'de', 'do', 'da', 'dos', 'das', 'produtor', 'produtora', 'cliente', 'fala', 'fale', 'conte', 'diga', 'quem', 'e'])
 const RE_NAO_CLIENTE = /\b(nao (sao|e|sejam|forem) (nossos |meus )?clientes?|sem (vinculo|cliente)|ainda nao|prospec|nao clientes?|novos)\b/
 // palavras que encerram o nome do lugar dentro da frase
 const FIM_LUGAR = /\s(?:que |e gere|e gera|gere|gerar|em pdf|em excel|numa planilha|na planilha|com (?:as |os )?matr|com coord|ordenad|mais perto|so os|so as|somente|apenas|acima de|com mais de|com pelo menos|e (?:me )?(?:mostre|liste|mande)|para (?:o|um) (?:excel|pdf))\b.*$/
@@ -64,6 +68,7 @@ export function createValLocal({ consultas }) {
     const querArquivo = RE_ARQUIVO.test(t)
     let r
     if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz|como (funciona|usar))\b/.test(t) || t.length < 3) r = ajuda()
+    else if (RE_FICHA.test(t) && !RE_KM.test(t)) r = await fichaPorNome(original, t, passo)
     else if (/\bmatricula\b/.test(t) && /\d/.test(t)) r = await porMatricula(original, t, passo)
     else if (RE_KM.test(t) || RE_RAIO.test(t)) r = /\b(quanto|potencial|grao|graos|armazem|armazenagem|safra|fatia|participacao|mercado)\b/.test(t) && !/\bprodutor/.test(t) ? await graoNoRaio(original, t, passo) : await produtoresNoRaio(original, t, passo)
     else if (/\b(onde fica[m]?|unidades|filiais|armazens)\b/.test(t) && !/\bprodutor/.test(t)) r = await lugares(original, t, passo)
@@ -175,7 +180,77 @@ export function createValLocal({ consultas }) {
     if (val.length) L.push('', 'Na carteira do VAL:', ...val.slice(0, 5).map(x => `- ${x.nome} [[v:${x.id}]] — ${x.municipio}`))
     if (pros.length) L.push('', 'Produtores da base:', ...pros.slice(0, 8).map(x => `- ${linhaProd(x)}`))
     if (im.length) L.push('', 'Áreas com o nome:', ...im.slice(0, 10).map(x => `- ${x.nome || 'Sem nome'} [[i:${x.id}]] — ${x.fonte} · ${x.municipio} · ${fmt(x.areaHa, 1)} ha${x.matricula ? ` · mat. ${x.matricula}` : ''}`))
+    if (val.length || pros.length) { const um = val[0] || pros[0]; L.push('', `Para a ficha completa (áreas, matrículas, crédito, EUDR e o que fica perto), peça "ficha de ${um.nome}${um.municipio ? ` em ${um.municipio}` : ''}".`) }
     return { texto: L.join('\n'), marcas: { i: im.map(x => x.id), p: pros.map(x => x.id), v: val.map(x => x.id) }, arquivos: arquivos({ tipo: 'nome', nome, municipio: m?.nome || '' }, `Áreas de ${nome}`) }
+  }
+
+  // ficha do produtor: acha quem é pelo nome (carteira primeiro, depois a base) e junta tudo numa resposta, com Excel e PDF
+  const NIVEL = { critico: 'crítico', atencao: 'atenção', ok: 'sem alerta' }
+  const real = v => (v >= 1e6 ? `R$ ${fmt(v / 1e6, 1)} mi` : v >= 1e3 ? `R$ ${fmt(v / 1e3, 0)} mil` : `R$ ${fmt(v)}`)
+  const dataBr = s => (s ? String(s).slice(0, 10).split('-').reverse().join('/') : '')
+  function nomeDaFicha(t, m) {
+    let s = ` ${t} `.replace(/\s(?:e gere|e gera|gere|gerar|em pdf|em excel|numa planilha|na planilha|com (?:as |os )?matr|para (?:o|um) (?:excel|pdf)|e (?:me )?(?:mostre|mande|liste))\b.*$/, ' ')
+    if (m) s = s.replace(new RegExp(`\\s(?:em|de|no|na|do|da)?\\s*${m.chave.trim().replace(/ /g, '[ -]')}\\b`), ' ')
+    else s = s.replace(/\s(?:em|no|na)\s+[a-z][a-z -]*$/, ' ')   // município que a base não tem: procura no estado todo
+    const w = s.trim().split(/\s+/).filter(Boolean)
+    while (w.length && ANTES_DO_NOME.has(w[0])) w.shift()
+    while (w.length && /^(de|do|da|em|no|na|e)$/.test(w[w.length - 1])) w.pop()
+    return w.join(' ')
+  }
+  async function fichaPorNome(original, t, passo) {
+    const m = acharMunicipio(t), nome = nomeDaFicha(t, m)
+    if (nome.length < 3) return m ? produtoresMunicipio(t, passo) : { texto: 'De quem é a ficha? Diga o nome do produtor e, se souber, o município. Ex.: "ficha do produtor Costa Beber em Santo Ângelo".' }
+    // o nome como a pessoa escreveu (com maiúsculas e acentos), para a resposta
+    const ws = original.split(/\s+/), alvoW = nome.split(' ')
+    let escrito = nome
+    for (let i = 0; i + alvoW.length <= ws.length; i++) if (alvoW.every((w, k) => limpo(ws[i + k]) === w)) { escrito = ws.slice(i, i + alvoW.length).join(' ').replace(/^["“'(]+|["”'),.;:!?]+$/g, ''); break }
+    passo(`Procurando “${escrito}”${m ? ` em ${m.nome}` : ''} na carteira e na base`)
+    // com município: só nele (carteira e base); sem ninguém lá, no estado todo
+    const doMun = x => !m || limpo(x.municipio) === limpo(m.nome)
+    let d = m ? await consultas.buscarNome({ nome, municipio: m.nome, estrito: true }) : null, foraDoMun = false
+    let val = (d?.produtoresVal || []).filter(doMun), pros = d?.produtoresDaBase || []
+    if (!val.length && !pros.length) { d = await consultas.buscarNome({ nome, municipio: '' }); val = d.produtoresVal || []; pros = d.produtoresDaBase || []; foraDoMun = Boolean(m) && (val.length + pros.length > 0) }
+    pros = [...pros].sort((a, b) => (b.potencialT || 0) - (a.potencialT || 0))
+    const exato = x => limpo(x.nome) === nome
+    let alvo = null
+    const valEx = val.filter(exato), prosEx = pros.filter(exato)
+    if (val.length === 1 || valEx.length === 1) alvo = { v: (valEx[0] || val[0]).id }
+    else if (!val.length && (pros.length === 1 || prosEx.length === 1)) alvo = { p: (prosEx[0] || pros[0]).id }
+    if (!alvo) {
+      if (!val.length && !pros.length) {
+        // sem produtor com esse nome: as áreas com o nome (parcela, Censo, CAR) ainda ajudam a achar quem é
+        const r = await porNome(original, `${nome}${m ? ` em ${m.chave.trim()}` : ''}`, passo)
+        const achou = ['i', 'p', 'v'].some(k => r.marcas?.[k]?.length)
+        return achou ? { ...r, texto: `Não achei um produtor chamado “${escrito}”${m ? ` em ${m.nome}` : ''} na carteira nem na base de produtores, mas achei áreas com o nome:\n\n${r.texto}` }
+          : { texto: `Não achei um produtor chamado “${escrito}”${m ? ` em ${m.nome}` : ''} na carteira, na base de produtores nem nas áreas. Tente o sobrenome, outro pedaço do nome ou sem o município.` }
+      }
+      const L = [`Achei mais de um produtor para “${escrito}”${m ? (foraDoMun ? ` (nenhum em ${m.nome}; estes são de outros municípios)` : ` em ${m.nome}`) : ''}. De qual é a ficha?`, '']
+      if (val.length) L.push('Na carteira do VAL:', ...val.slice(0, 6).map(x => `- ${x.nome} [[v:${x.id}]] — ${x.municipio}`), '')
+      if (pros.length) L.push('Na base:', ...pros.slice(0, 8).map(x => `- ${linhaProd(x)}`), '')
+      L.push('Peça com o nome completo e o município (ex.: "ficha de <nome> em <município>"), ou clique no nome e use o botão **Ficha** do cartão.')
+      return { texto: L.join('\n'), marcas: { p: pros.slice(0, 8).map(x => x.id), v: val.slice(0, 6).map(x => x.id) } }
+    }
+    passo('Juntando áreas, matrículas, crédito, EUDR e vizinhança')
+    const f = await consultas.ficha(alvo), n = f.numeros, pt = n.potencialT, c = f.credito
+    const quem = alvo.v ? `[[v:${f.id}]]` : `[[p:${f.id}]]`
+    const L = [`**Ficha de ${f.nome}** ${quem} — ${f.tipo === 'empresa' ? 'empresa' : 'pessoa'}${f.municipio ? ` de ${f.municipio}` : ''} · ${f.cliente ? (alvo.v ? '**cliente do VAL**' : `**já é cliente do VAL** (${f.cliente.nome}${f.cliente.id ? ` [[v:${f.cliente.id}]]` : ''})`) : 'ainda não é cliente do VAL'}`, ...(foraDoMun ? [`(Em ${m.nome} não achei ninguém com esse nome; esta é a ficha do que achei em ${f.municipio || 'outro município'}.)`] : []), '']
+    L.push(n.areas ? `- **Terra:** ${plural(n.areas, 'área', 'áreas')}${n.matriculas ? ` (${plural(n.matriculas, 'matrícula', 'matrículas')})` : ''}, ${fmt(n.areaHa)} ha, ${fmt(n.lavouraHa)} ha de lavoura estimada${n.porte ? `, ${n.porte.toLowerCase()} (${fmt(n.modulosFiscais, 1)} MF)` : ''}${f.areasPelaBase ? ' — achadas pelo mesmo nome na base, **ainda não vinculadas** ao cliente: confira e vincule no cadastro' : ''}` : '- **Terra:** nenhuma área ligada a ele na base (o nome veio de outro cadastro)')
+    if (pt.anoBom) L.push(`- **Potencial:** ~${tCurto(pt.anoBom)} em ano bom, ~${tCurto(pt.media)} na média${pt.soja || pt.milho || pt.trigo ? ` (soja ${fmt(pt.soja)} · milho ${fmt(pt.milho)} · trigo ${fmt(pt.trigo)} t)` : ''}`)
+    if (n.armazemT) L.push(`- **Armazém próprio:** ${tCurto(n.armazemT)} de capacidade (CONAB)`)
+    if (n.areas) L.push(`- **Socioambiental:** ${NIVEL[f.socioambiental.nivel] || f.socioambiental.nivel}${f.socioambiental.motivos[0] ? ` (${f.socioambiental.motivos[0].texto})` : ''} · **EUDR:** ${f.eudr.bloqueio ? `${plural(f.eudr.bloqueio, 'área com bloqueio', 'áreas com bloqueio')}, ` : ''}${f.eudr.conferir ? `${fmt(f.eudr.conferir)} a conferir, ` : ''}${fmt(f.eudr.ok)} ${f.eudr.ok === 1 ? 'livre' : 'livres'} (${fmt(f.eudr.areaLivreHa)} ha sem bloqueio)`)
+    if (c) L.push(`- **Crédito rural:** ${c.ativas ? `${plural(c.ativas, 'operação em aberto', 'operações em aberto')}, ${real(c.valorAtivo)}${c.vencimentoFinal ? ` até ${dataBr(c.vencimentoFinal)}` : ''}` : 'nada em aberto'}${c.bancos.length ? ` · ${c.bancos.slice(0, 3).join(', ')}` : ''} (${plural(c.operacoes, 'operação', 'operações')} no SICOR)`)
+    else if (n.areas) L.push('- **Crédito rural:** nenhuma operação do SICOR nos CARs dele')
+    if (f.empresas.length) L.push(`- **Empresas:** ${f.empresas.slice(0, 3).map(e => `${e.razaoSocial} (CNPJ ${e.cnpj})`).join('; ')}`)
+    if (f.crm) L.push(`- **No VAL:** ${f.crm.relacionamento || 'sem relacionamento definido'}${f.crm.consultor ? ` · consultor ${f.crm.consultor}` : ''} · ${f.crm.interacoes ? `${plural(f.crm.interacoes, 'interação', 'interações')}, a última em ${dataBr(f.crm.ultimaInteracao)}` : 'nenhuma interação registrada'}`)
+    if (f.perto) {
+      const u = f.perto.unidades[0], a = f.perto.armazens[0], viz = f.perto.clientesVal
+      L.push(`- **Perto dele:** ${[u && `${u.nome} [[u:${u.id}]] a ${fmt(u.km, 1)} km (${u.rumo})`, a && `armazém ${a.nome} a ${fmt(a.km, 1)} km`, viz.length ? `clientes vizinhos ${viz.slice(0, 3).map(x => `${x.nome} [[v:${x.id}]] (${fmt(x.km, 1)} km)`).join(', ')}` : 'nenhum cliente do VAL a até 30 km'].filter(Boolean).join(' · ')}`)
+    }
+    if (f.areas.length) L.push('', 'Áreas:', ...f.areas.slice(0, 12).map((x, i) => `${i + 1}. ${x.imovel === `CAR ${x.car}` ? 'Imóvel sem nome no CAR' : x.imovel} [[i:${x.id}]] — ${x.fonte} · ${x.municipio} · ${fmt(x.areaHa, 1)} ha${x.matriculas ? ` · mat. ${x.matriculas}` : ''}${x.lat != null ? ` · ${x.lat.toFixed(5)}, ${x.lng.toFixed(5)}` : ''}${x.risco !== 'ok' ? ` · ⚠ ${NIVEL[x.risco]}` : ''}`), ...(f.areas.length > 12 ? [`… e mais ${f.areas.length - 12} no Excel.`] : []))
+    L.push('', 'Os nomes são pistas de cadastros públicos: confirme com o produtor. A ficha completa (com CAR, parcela, solo, crédito por área e o link de cada área no Google Maps) sai no Excel e no PDF abaixo.')
+    return { texto: L.join('\n'), marcas: { i: f.areas.map(x => x.id), p: alvo.p ? [alvo.p] : [], v: [...(alvo.v ? [alvo.v] : f.cliente?.id ? [f.cliente.id] : []), ...(f.perto?.clientesVal || []).slice(0, 3).map(x => x.id)], u: f.perto?.unidades?.[0] ? [f.perto.unidades[0].id] : [] },
+      arquivos: [{ rotulo: 'Ficha em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&tipo=ficha&${alvo.v ? 'v' : 'p'}=${encodeURIComponent(f.id)}`, descricao: `ficha de ${f.nome}: resumo e uma linha por área, com matrícula e coordenadas` },
+        { rotulo: 'Ficha em PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&tipo=ficha&${alvo.v ? 'v' : 'p'}=${encodeURIComponent(f.id)}`, descricao: 'página pronta para imprimir ou salvar em PDF' }] }
   }
 
   function ajuda() {
@@ -183,6 +258,7 @@ export function createValLocal({ consultas }) {
       '- "Produtores num raio de 30 km da Cotrijal em Não-Me-Toque" (ou da sua unidade, de um município; com "que não são clientes", "só empresas", "acima de 100 ha", "mais perto primeiro")',
       '- "Quanto grão há a 20 km de Santo Ângelo?"',
       '- "Maiores produtores de Cruz Alta que não são clientes"',
+      '- "Ficha do produtor Costa Beber em Santo Ângelo" (tudo dele numa página: áreas, matrículas, coordenadas, potencial, crédito rural, EUDR, empresas e o que fica perto; com Excel e PDF)',
       '- "Meus clientes em Ijuí"',
       '- "Onde ficam as unidades da Cotrisal?"',
       '- "Matrícula 17622 em São Luiz Gonzaga" · "Onde fica a Fazenda Boa Vista?" · "Costa Beber"',

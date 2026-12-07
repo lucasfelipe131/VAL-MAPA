@@ -241,8 +241,23 @@ Pedidos que ela entende:
 - **Município e carteira:** "maiores produtores de Cruz Alta que não são clientes", "meus clientes em Ijuí".
 - **Lugares:** "onde ficam as unidades da Cotrisal".
 - **Matrícula e nome:** "matrícula 17622 em São Luiz Gonzaga", "Fazenda Santa Clara em São Luiz Gonzaga", "Costa Beber".
+- **Ficha do produtor:** "ficha do Martiniano Costa Beber em Condor", "tudo sobre o …", "dossiê do …". Procura primeiro na carteira e depois na base; com o município, só nele (sem ninguém lá, no estado todo, avisando); com mais de um homônimo, lista os candidatos para escolher. Veja a seção abaixo.
 
 O mapa recebe o círculo do raio, os produtores da base (verde), os clientes do VAL (azul) e as unidades e armazéns (losango). As listas trazem os botões **Excel (.xlsx)** e **PDF**: `GET /api/geo/val/arquivo?formato=xlsx|csv|pdf&tipo=raio|municipio|nome|matricula&...` gera uma linha por área de cada produtor com cliente do VAL, distância e rumo, imóvel, código do CAR, parcela SIGEF, **matrículas**, cartório (CNS), município, área, lavoura, potencial, **latitude e longitude** e link do Google Maps. O Excel é um `.xlsx` de verdade (cabeçalho fixo, filtro, larguras), feito sem biblioteca (`server/geo-planilha.js`); o PDF é uma página A4 deitada pronta para imprimir ou salvar em PDF.
+
+### Ficha do produtor (`GET /api/geo/ficha-produtor?p=|v=`)
+
+Tudo o que a base sabe de um produtor numa página, para o produtor da base (`p`) ou o cliente do VAL (`v`):
+- **Quem é:** tipo, município, se já é cliente (pela área vinculada ou pelo mesmo nome no município), onde o nome apareceu (SIGEF, CONAB, CNPJ, outorga), localização; para o cliente, relacionamento, consultor e quantas interações (só a contagem e a data da última).
+- **Terra e potencial:** áreas, matrículas, área somada, lavoura estimada, porte em módulos fiscais, potencial em ano bom e na média (soja, milho e trigo), armazém próprio na CONAB.
+- **Socioambiental e EUDR:** o pior nível e os motivos; o parecer EUDR de cada área e a área sem bloqueio.
+- **Crédito rural** do SICOR nos CARs dele (em aberto, valor, vencimento, bancos, produtos), **empresas** do CNPJ (razão social, capital, sócio) e **outorgas de água** (pontos vizinhos juntados).
+- **Perto dele:** as unidades cadastradas mais perto (distância e rumo), os armazéns da CONAB mais perto e os clientes do VAL a até 30 km.
+- **Áreas:** uma linha por imóvel com CAR e situação, parcela SIGEF, matrículas, cartório, área, lavoura, potencial, porte, socioambiental, EUDR, solo principal, % mecanizável, crédito ativo, latitude, longitude e link do Google Maps.
+
+Cliente do VAL sem área vinculada: entram as áreas do produtor da base com o mesmo nome no município, marcadas como **ainda não vinculadas**. A ficha leva só o nome que já é público nos cadastros (nada de CPF, telefone, e-mail ou endereço).
+
+Arquivos: `GET /api/geo/val/arquivo?tipo=ficha&p=|v=&formato=xlsx|csv|pdf`. O Excel tem duas abas (**Ficha**, com item e valor por seção, e **Áreas**); o PDF é a página A4 com os destaques, os quadros e a tabela das áreas. Atalhos: a VAL ("ficha do …"), o botão **Ficha do produtor: PDF · Excel** no cartão do produtor da base e **Ficha em Excel** na gaveta do cliente.
 
 ### Unidades de referência e produtores num raio
 

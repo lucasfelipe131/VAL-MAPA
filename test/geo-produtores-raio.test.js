@@ -190,3 +190,64 @@ test('VAL local (sem tokens): entende os pedidos, marca o mapa e gera Excel, CSV
   assert.deepEqual(v.lugarDoRaio('', 'quem esta a 20 km de ijui e gere um pdf'), { lugar: 'ijui', municipio: '' })
   assert.deepEqual(v.filtros('so empresas acima de 100 ha e mais de 2 mil t, mais perto primeiro, 10 maiores'), { tipo: 'empresa', area_min_ha: 100, potencial_min_t: 2000, ordenar: 'distancia', limite: 10 })
 })
+
+test('ficha do produtor: base e carteira, pela VAL e em Excel, CSV e PDF', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const perto = await store.insert('producers', { name: 'Cliente Perto', municipality: 'São Luiz Gonzaga', lat: -28.46, lng: -54.70, relationship: 'client' })
+  await store.insert('geo_links', { producerId: perto.id, imovelId: 'CAR:B' })
+  await store.insert('interactions', { producerId: perto.id, occurredAt: '2026-11-30T10:00:00Z', notes: 'visita' })
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  await chamar(geo, 'POST', '/api/geo/unidades', { nome: 'Unidade Central', tipo: 'val', lat: -28.45, lng: -54.75 })
+  const base = (await chamar(geo, 'GET', `/api/geo/produtores-base?municipio=${SLG}`)).body.itens
+  const joao = base.find(p => /Costa Beber/.test(p.nome)), pedro = base.find(p => /Seibt/.test(p.nome))
+  assert.ok(joao && pedro, 'produtores da base no teste')
+  // ficha do produtor da base
+  const f = (await chamar(geo, 'GET', `/api/geo/ficha-produtor?p=${encodeURIComponent(joao.id)}`)).body
+  assert.equal(f.origem, 'base'); assert.equal(f.nome, joao.nome); assert.equal(f.municipio, 'São Luiz Gonzaga')
+  assert.ok(f.areas.some(a => a.id === 'SIGEF:2' && a.matriculas === '17622' && a.cns === '09.961-4' && a.lat === -28.45 && /google\.com\/maps/.test(a.mapa)))
+  assert.equal(f.numeros.areas, f.areas.length); assert.ok(f.numeros.matriculas >= 1); assert.equal(f.numeros.armazemT, 1200)
+  assert.equal(f.eudr.ok + f.eudr.conferir + f.eudr.bloqueio, f.areas.length)
+  assert.equal(f.perto.unidades[0].nome, 'Unidade Central'); assert.ok(f.perto.unidades[0].km > 0 && f.perto.unidades[0].rumo)
+  assert.ok(f.perto.armazens.length >= 1); assert.deepEqual(f.perto.clientesVal.map(x => x.nome), ['Cliente Perto'])
+  assert.equal(JSON.stringify(f).match(/cpf|telefone|email/i), null, 'sem dado pessoal')
+  // ficha do cliente do VAL: área vinculada e o histórico de interações (só contagem e data)
+  const c = (await chamar(geo, 'GET', `/api/geo/ficha-produtor?v=${encodeURIComponent(perto.id)}`)).body
+  assert.equal(c.origem, 'val'); assert.deepEqual(c.areas.map(a => a.id), ['CAR:B']); assert.equal(c.crm.interacoes, 1); assert.equal(c.crm.ultimaInteracao, '2026-11-30')
+  assert.ok(!c.perto.clientesVal.some(x => x.id === perto.id), 'o próprio cliente não é vizinho dele')
+  await assert.rejects(chamar(geo, 'GET', '/api/geo/ficha-produtor?p=nao-existe'), /não encontrado/)
+  // a VAL entende o pedido, marca o mapa e entrega os arquivos da ficha
+  const perguntar = async pergunta => {
+    const res = await chamar(geo, 'POST', '/api/geo/ia', { pergunta })
+    return JSON.parse(res.partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  }
+  const a = await perguntar('me mostre a ficha completa do produtor João da Costa Beber em São Luiz Gonzaga e gere excel')
+  assert.ok(a.resposta.includes(`**Ficha de ${joao.nome}** [[p:`), a.resposta); assert.match(a.resposta, /mat\. 17622/); assert.match(a.resposta, /Armazém próprio/); assert.match(a.resposta, /Unidade Central \[\[u:/)
+  assert.ok(a.mapa.i.includes('SIGEF:2')); assert.deepEqual(a.mapa.p, [joao.id])
+  assert.deepEqual(a.arquivos.map(x => x.formato), ['xlsx', 'pdf']); assert.match(a.arquivos[0].url, /tipo=ficha&p=/)
+  const b = await perguntar('tudo sobre o Pedro Alves Seibt')
+  assert.match(b.resposta, /Ficha de Pedro Alves Seibt/); assert.match(b.resposta, /Seibt Agricola Ltda|SEIBT AGRICOLA LTDA/i)
+  const v = await perguntar('ficha do cliente Cliente Perto')
+  assert.match(v.resposta, /\*\*cliente do VAL\*\*/); assert.match(v.resposta, /1 interação, a última em 30\/11\/2026/); assert.match(v.arquivos[0].url, /tipo=ficha&v=/)
+  assert.match((await perguntar('ficha do produtor Ninguém Desconhecido')).resposta, /Não achei um produtor chamado/)
+  assert.match((await perguntar('Costa Beber')).resposta, /peça "ficha de /)
+  // arquivos: Excel com as abas Ficha e Áreas, CSV das áreas e a página para PDF
+  const x = await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=xlsx&tipo=ficha&p=${encodeURIComponent(joao.id)}`)
+  assert.match(x.headers['Content-Disposition'], /filename="val-ficha-joao-da-costa-beber/)
+  assert.match(lerZip(x.raw, 'xl/workbook.xml'), /<sheet name="Ficha" sheetId="1"[^>]*\/><sheet name="Áreas" sheetId="2"/)
+  const s1 = lerZip(x.raw, 'xl/worksheets/sheet1.xml'), s2 = lerZip(x.raw, 'xl/worksheets/sheet2.xml')
+  assert.match(s1, /Terra e potencial/); assert.match(s1, /Perto dele/); assert.match(s1, /1\.200 t de capacidade/)
+  assert.match(s2, /17622/); assert.match(s2, /09\.961-4/); assert.match(s2, /google\.com\/maps/); assert.match(s2, /<autoFilter/)
+  assert.match(lerZip(x.raw, '[Content_Types].xml'), /sheet2\.xml/)
+  const csv = (await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=csv&tipo=ficha&v=${encodeURIComponent(perto.id)}`)).raw
+  assert.ok(csv.startsWith('\ufeffImóvel;Fonte;Código do CAR')); assert.match(csv, /RS-B/)
+  const pdf = (await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=pdf&tipo=ficha&p=${encodeURIComponent(joao.id)}`)).raw
+  assert.match(pdf, new RegExp(`<h1>Ficha do produtor: ${joao.nome}</h1>`)); assert.match(pdf, /class="kpis"/); assert.match(pdf, /<h2>Crédito rural \(Banco Central\)<\/h2>/); assert.match(pdf, /Áreas \(\d+\)/)
+  // cliente do VAL sem área vinculada, com o mesmo nome de um produtor da base no município: as áreas da base entram, avisadas
+  const novo = await store.insert('producers', { name: 'João da Costa Beber', municipality: 'São Luiz Gonzaga', relationship: 'prospect' })
+  const fn = (await chamar(geo, 'GET', `/api/geo/ficha-produtor?v=${encodeURIComponent(novo.id)}`)).body
+  assert.equal(fn.areasPelaBase, true); assert.ok(fn.areas.some(a => a.id === 'SIGEF:2')); assert.equal(fn.produtorDaBase, joao.id); assert.equal(fn.numeros.armazemT, 1200)
+  const t = await perguntar('ficha do cliente João da Costa Beber em São Luiz Gonzaga')
+  assert.match(t.resposta, /\[\[v:/); assert.match(t.resposta, /ainda não vinculadas/)
+  // com município sem ninguém com o nome: avisa e procura no estado
+  assert.match((await perguntar('ficha do Pedro Alves Seibt em Ijuí')).resposta, /Ficha de Pedro Alves Seibt/)
+})

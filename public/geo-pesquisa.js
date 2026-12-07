@@ -215,6 +215,11 @@ function htmlProspecto(p, carregando) {
       ${p.cliente ? `<button type="button" class="btn small primary" data-detail="${esc(p.cliente.id)}">Abrir cliente</button>` : `<button type="button" class="btn small primary" data-pb-cadastrar ${carregando ? 'disabled' : ''}>Cadastrar no VAL</button>`}
       ${p.areas ? `<button type="button" class="btn small" data-pb-areas ${carregando ? 'disabled' : ''}>Ver as áreas</button>` : ''}
       <button type="button" class="btn small ghost" data-pb-mun="${esc(p.codigoIbge)}">Município</button>
+    </div>
+    <div class="gf-acoes gf-ficha" title="Tudo do produtor: áreas, matrículas, coordenadas, potencial, crédito rural, EUDR, empresas e o que fica perto">
+      <span>Ficha do produtor:</span>
+      <a class="btn small ghost" href="/api/geo/val/arquivo?formato=pdf&amp;tipo=ficha&amp;p=${encodeURIComponent(p.id)}" target="_blank" rel="noopener">PDF</a>
+      <a class="btn small ghost" href="/api/geo/val/arquivo?formato=xlsx&amp;tipo=ficha&amp;p=${encodeURIComponent(p.id)}" download>Excel</a>
     </div>`
 }
 function acaoProspecto(e, p) {
