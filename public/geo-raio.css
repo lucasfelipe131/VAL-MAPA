@@ -54,3 +54,7 @@
 .raio-unidade-form label{display:flex;flex-direction:column;gap:3px;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;color:var(--val-muted)}
 .raio-unidade-form input,.raio-unidade-form select{font:inherit;font-size:13px;font-weight:600;text-transform:none;letter-spacing:0;color:var(--val-text);border:1px solid var(--val-line);border-radius:8px;padding:6px 8px}
 .raio-unidade-form small{color:var(--val-muted);font-size:11px}
+/* atalhos do roteiro de visitas no raio */
+.im-raio-roteiro{align-items:center;margin-top:10px;font-size:12px;color:var(--val-muted)}
+.im-raio-roteiro span{flex-basis:100%}
+.im-raio-roteiro .btn{text-decoration:none}

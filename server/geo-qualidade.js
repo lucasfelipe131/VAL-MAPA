@@ -50,8 +50,16 @@ export function nomeHumano(nome, { tirarSufixo = false } = {}) {
   memoNome.set(chave, v)
   return v
 }
+// Texto UTF-8 lido como Latin-1 na origem ("ProduÃ§Ã£o", "AgrÃ­cola", "MunicÃ­pio"): cada par Ã/Â + byte de
+// continuação (U+0080–U+00BF) é exatamente um caractere de U+0080 a U+00FF e volta sem perda. O resto do texto fica
+// como está (um "Ã" de verdade, como em "CAPÃO", não é seguido por esses bytes).
+const RE_MOJIBAKE = /[ÂÃ][\u0080-¿]/g
+export function consertarMojibake(s) {
+  if (typeof s !== 'string' || !s.includes('Ã') && !s.includes('Â')) return s
+  return s.replace(RE_MOJIBAKE, m => String.fromCharCode(((m.charCodeAt(0) & 0x1f) << 6) | (m.charCodeAt(1) & 0x3f)))
+}
 function calcNome(nome, tirarSufixo) {
-  let s = String(nome ?? '').replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim()
+  let s = consertarMojibake(String(nome ?? '')).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim()
     .replace(/\s*[-–—]\s+|\s+[-–—]\s*/g, ' - ').replace(/^[-–—\s.,;]+|[-–—\s.,;]+$/g, '')
   if (!temLetraOuNumero(s)) return ''
   // cada trecho separado por " - " é tratado à parte: "LAGOAS - Parcela 1" tem o nome em caixa alta e o sufixo não;

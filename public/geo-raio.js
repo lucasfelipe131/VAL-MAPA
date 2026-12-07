@@ -121,8 +121,13 @@ function secaoProdutores(d) {
     <p class="im-raio-nota" style="margin:0 0 8px">${fmt(p.total)} produtores da base com pino somam ${potC(p.potencialT)}; ${fmt(p.naoClientes)} ainda não são clientes (${potC(p.potencialNaoClientesT)}).${cli.length ? ` ${fmt(cli.length)} ${cli.length === 1 ? 'cliente do VAL' : 'clientes do VAL'} com pino ou área no raio.` : ''}</p>
     ${p.itens.length ? `<ol class="im-raio-lista">${p.itens.slice(0, 15).map(x => `<li><button type="button" data-raio-prod="${esc(x.id)}"><i class="im-raio-n prod${x.cliente ? ' cli' : ''}">${x.tipo === 'empresa' ? 'E' : 'P'}</i><span><b>${esc(x.nome)}</b><small>${esc(x.municipio)} · ${fmt(x.km, 1)} km a ${esc(x.rumo)}${x.areaHa ? ` · ${fmt(x.areaHa)} ha` : ''}${x.cliente ? ' · <em class="cli">cliente</em>' : ''}</small></span><b>${x.potencialT ? potC(x.potencialT) : '—'}</b></button></li>`).join('')}</ol>` : '<p class="gf-mais-vazio">Nenhum produtor da base com pino no raio.</p>'}
     ${cli.length ? `<ul class="im-fm-lista" style="margin-top:8px">${cli.slice(0, 10).map(c => `<li><span class="badge" style="background:#e5efff;color:#1555b0">VAL</span><a href="#" data-detail="${esc(c.id)}">${esc(c.nome)}</a><b>${fmt(c.km, 1)} km</b></li>`).join('')}</ul>` : ''}
+    ${p.naoClientes || cli.length ? `<div class="gf-acoes im-raio-roteiro"><span>Roteiro de visitas (ordem mais curta, ida e volta):</span>
+      ${p.naoClientes ? `<a class="btn small" href="${roteiroUrl({ nc: 1 })}" target="_blank" rel="noopener">10 maiores não clientes</a>` : ''}
+      ${cli.length ? `<a class="btn small ghost" href="${roteiroUrl({ quem: 'clientes' })}" target="_blank" rel="noopener">Clientes do VAL mais perto</a>` : ''}</div>` : ''}
   </section>`
 }
+// roteiro de visitas em PDF a partir do centro do raio (o nome da unidade vai junto para o título)
+const roteiroUrl = extra => esc(`/api/geo/val/arquivo?${new URLSearchParams({ formato: 'pdf', tipo: 'roteiro', lat: R.centro[0].toFixed(6), lng: R.centro[1].toFixed(6), km: String(R.km), paradas: '10', ...(R.nome ? { nome: R.nome } : {}), ...Object.fromEntries(Object.entries(extra).map(([k, v]) => [k, String(v)])) })}`)
 const relatorioUrl = () => `/relatorio.html?raio=${R.centro[0].toFixed(6)},${R.centro[1].toFixed(6)},${R.km}${R.nome ? `&nome=${encodeURIComponent(R.nome)}` : ''}`
 
 function desenharCirculo(d) {

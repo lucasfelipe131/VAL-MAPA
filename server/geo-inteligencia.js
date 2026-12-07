@@ -15,7 +15,7 @@ import { createEmpresas, formatarCnpj, GRUPOS } from './geo-empresas.js'
 import { montarProspectos, filtrarProspectos, primeirosNomes, nomeProdutor } from './geo-prospeccao.js'
 import { createGeoIA } from './geo-ia.js'
 import { perimetro, memorial, memorialSimples, memorialTecnico, usoDoSolo, kml, geojson, gpx, csvVertices, memorialHtml, zip, shapefileZip, direcao } from './geo-exportar.js'
-import { nomeHumano, marcarRepetidos, repararPoligono } from './geo-qualidade.js'
+import { nomeHumano, marcarRepetidos, repararPoligono, consertarMojibake } from './geo-qualidade.js'
 import { baixarEmbargos, cruzarEmbargos, juntarEmbargos, chaveTad } from './geo-embargos.js'
 import { planilhaXlsx, planilhaCsv, paginaPdf } from './geo-planilha.js'
 import { createValLocal } from './geo-val.js'
@@ -24,6 +24,7 @@ import { createLeitorMatricula, analisarMatricula, juntarEnroscos, TIPOS_ARQ_MAT
 import { createRastros } from './geo-rastros.js'
 import { EUDR, NIVEIS_EUDR, geometriaEudr, parecerEudr, geojsonTraces } from './geo-eudr.js'
 import { pendenciasProdutor, resumirCarteira, nivelEudrProdutor, NIVEIS_PENDENCIA, COBERTURA_DECLARADA } from './geo-carteira.js'
+import { ordenarParadas, medirRota, linksGoogleMaps, horasTxt, kmReta, FATOR_ESTRADA, VELOCIDADE_KMH } from './geo-roteiro.js'
 
 // ---------------------------------------------------------------------------------------------
 // Funções puras (testadas em test/geo-inteligencia.test.js)
@@ -260,7 +261,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   const empresas = createEmpresas({ arquivo: dataDir ? path.join(dataDir, 'empresas-rs.json.gz') : null, tokens: tokensNome, comparar: compararNome, casar: casarPalavra, nomeMunicipio: c => base?.cab.municipios[c] || c })
   // Outorgas de uso de água (ANA, scripts/geo-nomes.mjs --outorgas): ponto, finalidade, vazão, validade, empreendimento
   // e responsável. Grade de ~5 km para achar as que caem dentro de cada imóvel.
-  const outorgasArq = lerJson('outorgas-rs.json'), outorgas = outorgasArq?.pontos || [], gradeOut = new Map()
+  // o SNIRH entrega parte dos textos com a acentuação quebrada ("CanguÃ§u"): conserta na carga
+  const outorgasArq = lerJson('outorgas-rs.json'), outorgas = (outorgasArq?.pontos || []).map(o => o.map(consertarMojibake)), gradeOut = new Map()
   outorgas.forEach((o, i) => { const k = `${Math.floor(o[1] / 0.05)}|${Math.floor(o[0] / 0.05)}`; if (!gradeOut.has(k)) gradeOut.set(k, []); gradeOut.get(k).push(i) })
   const outorgaObj = o => ({ ponto: [o[1], o[0]], origem: o[2], finalidade: o[3], interferencia: o[4], vazaoMaxima: o[5], volumeAnualM3: o[6], valida: Boolean(o[7]), validaAte: o[8], empreendimento: o[9], responsavel: o[10], corpoHidrico: o[11], orgao: o[12], codigoIbge: o[13] })
   function outorgasNaCaixa([w, s, e, n]) {
@@ -1494,6 +1496,46 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Roteiro de visitas: os produtores do raio escolhidos pelos filtros (os de maior potencial, ou os clientes do VAL
+  // mais perto) na ordem mais curta a partir da unidade, ida e volta, com km e tempo estimados e os links de navegação.
+  // Pedido: lugar/municipio ou lat/lng, km, paradas (até 20), quem=base|clientes, nc, tp, potMin, areaMin, volta=0,
+  // minVisita (minutos por visita).
+  // ---------------------------------------------------------------------------------------------
+  async function roteiroVisitas(pd = {}) {
+    const km = Math.min(100, Math.max(1, Number(pd.km) || 30)), n = Math.min(20, Math.max(1, Math.round(Number(pd.paradas) || 10)))
+    const voltar = !(pd.volta === '0' || pd.volta === false), minVisita = Math.min(240, Math.max(10, Number(pd.minVisita) || 40))
+    const soClientes = pd.quem === 'clientes', nc = pd.nc === '1' || pd.nc === true
+    const { centros, alternativas } = await centrosDoPedido({ lugar: pd.lugar || '', municipio: pd.municipio || '', lat: Number(pd.lat), lng: Number(pd.lng), todas_as_unidades: false })
+    // ponto vindo do raio de captação: o nome do lugar que o usuário abriu vai para o título
+    const c = { ...centros[0], ...(pd.nome && centros[0].tipo === 'ponto' ? { nome: String(pd.nome).slice(0, 80) } : {}) }
+    const r = await produtoresNoRaio({ centros: [c], km, tipo: pd.tp || '', soNaoClientes: nc, potMin: Number(pd.potMin) || 0, areaMin: Number(pd.areaMin) || 0, ordenar: 'potencial', limite: soClientes ? 0 : n })
+    const escolhidos = soClientes
+      ? r.clientesVal.slice(0, n).map(x => ({ ref: 'v', id: x.id, nome: x.nome, tipo: 'cliente', municipio: x.municipio, ponto: x.ponto, cliente: 'sim', relacionamento: x.relacionamento || '' }))
+      : r.itens.filter(x => x.ponto).slice(0, n).map(x => ({ ref: 'p', id: x.id, nome: x.nome, tipo: x.tipo, municipio: x.municipio, ponto: x.ponto, areaHa: x.areaHa, potencialT: Math.round(x.potencialT || 0), cliente: x.cliente ? (x.cliente.nome || 'sim') : '' }))
+    const ordem = ordenarParadas(c.ponto, escolhidos.map(x => x.ponto), { voltar }), ord = ordem.map(i => escolhidos[i])
+    const m = medirRota(c.ponto, ord.map(x => x.ponto), { voltar, minutosPorVisita: minVisita })
+    const r1 = v => Math.round(v * 10) / 10, r6 = v => Math.round(v * 1e6) / 1e6
+    let relogio = 0
+    const paradas = ord.map((x, i) => {
+      relogio += m.trechos[i].kmTrecho / VELOCIDADE_KMH * 60
+      const chegadaMin = Math.round(relogio); relogio += minVisita
+      const lat = r6(x.ponto[1]), lng = r6(x.ponto[0])
+      return { ordem: i + 1, ...x, lat, lng, kmDaSaida: r1(kmReta(c.ponto, x.ponto)), kmTrecho: r1(m.trechos[i].kmTrecho), kmAcumulado: r1(m.trechos[i].kmAcumulado), chegadaMin, chegada: horasTxt(chegadaMin), mapa: linkMapa(lat, lng) }
+    })
+    const fmtN = v => Math.round(v).toLocaleString('pt-BR')
+    const criterio = soClientes ? `os ${paradas.length} clientes do VAL mais perto, a até ${km} km`
+      : `os ${paradas.length} de maior potencial a até ${km} km${nc ? ' que ainda não são clientes' : ''}${pd.tp === 'empresa' ? ', só empresas' : pd.tp === 'pessoa' ? ', só pessoas' : ''}${Number(pd.areaMin) ? `, acima de ${fmtN(pd.areaMin)} ha` : ''}${Number(pd.potMin) ? `, acima de ${fmtN(pd.potMin)} t` : ''}`
+    return {
+      inicio: { id: c.id, nome: c.nome, tipo: c.rotulo, municipio: c.municipio || '', lat: r6(c.ponto[1]), lng: r6(c.ponto[0]), ...(c.alerta ? { alerta: c.alerta } : {}) },
+      alternativas: (alternativas || []).slice(0, 4).map(a => ({ nome: a.nome, municipio: a.municipio || '' })),
+      km, criterio, soClientes, voltar, minutosPorVisita: minVisita, candidatos: soClientes ? r.clientesVal.length : r.total, paradas,
+      voltaKm: r1(m.voltaKm), totalKm: r1(m.totalKm), minutosEstrada: Math.round(m.minutosEstrada), minutosVisitas: Math.round(m.minutosVisitas), minutosTotal: Math.round(m.minutosTotal),
+      potencialT: paradas.reduce((s, x) => s + (x.potencialT || 0), 0),
+      links: linksGoogleMaps(c.ponto, ord.map(x => x.ponto), { voltar, nomeInicio: 'Saída' }), fatorEstrada: FATOR_ESTRADA, velocidadeKmh: VELOCIDADE_KMH
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Lista de produtores com as áreas, matrículas e coordenadas: o arquivo que a VAL gera (Excel, CSV ou PDF).
   // Pedido (o mesmo da resposta da VAL): tipo raio | municipio | nome | matricula, com lugar, municipio, km e filtros.
   // ---------------------------------------------------------------------------------------------
@@ -1634,9 +1676,48 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       'Content-Disposition': `attachment; filename="${nomeArq}.${formato}"; filename*=UTF-8''${encodeURIComponent(`${nomeArq}.${formato}`)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
     return response.end(corpo)
   }
+  // roteiro de visitas em arquivo: Excel (abas Roteiro e Navegação), CSV e página para imprimir (com coluna de anotações)
+  async function enviarRoteiro(response, pd, formato) {
+    const r = await roteiroVisitas(pd), ini = r.inicio
+    const titulo = `Roteiro de visitas: ${ini.nome}`, subtitulo = `Saída: ${ini.tipo}${ini.municipio ? ` em ${ini.municipio}` : ''} · ${r.criterio}`
+    const resumo = `${r.paradas.length} paradas, cerca de ${Math.round(r.totalKm)} km de estrada${r.voltar ? ' com a volta' : ' (só ida)'}: ${horasTxt(r.minutosEstrada)} de direção e ${horasTxt(r.minutosVisitas)} de visitas (${r.minutosPorVisita} min cada), ${horasTxt(r.minutosTotal)} no total.`
+    const notas = [`Distâncias estimadas: linha reta × ${String(r.fatorEstrada).replace('.', ',')} (desvio típico das estradas do interior) a ${r.velocidadeKmh} km/h. A ordem minimiza a distância; o Google Maps traça a rota real em cada link de navegação.`,
+      'Nomes são pistas de cadastros públicos (SIGEF, CONAB, CNPJ, outorga): confirme com o produtor. O ponto de cada parada é o pino do produtor (parcela, armazém ou captação de água).']
+    const nomeArq = `val-roteiro-${slugArq(ini.nome)}-${new Date().toISOString().slice(0, 10)}`
+    const linhas = [{ ordem: 0, nome: `Saída: ${ini.nome}`, municipio: ini.municipio, lat: ini.lat, lng: ini.lng, mapa: linkMapa(ini.lat, ini.lng), chegada: '0 min' },
+      ...r.paradas.map(x => ({ ...x, tipoTxt: x.tipo === 'empresa' ? 'empresa' : x.tipo === 'cliente' ? 'cliente' : 'pessoa' })),
+      ...(r.voltar && r.paradas.length ? [{ ordem: '', nome: 'Volta à saída', kmTrecho: r.voltaKm, kmAcumulado: r.totalKm, chegada: horasTxt(r.minutosTotal) }] : [])]
+    if (formato === 'pdf') {
+      const cols = [{ titulo: '#', chave: 'ordem', classe: 'nw' }, { titulo: 'Produtor', chave: 'nome' }, { titulo: 'Cliente do VAL', chave: 'cliente' }, { titulo: 'Município', chave: 'municipio' },
+        { titulo: 'Trecho (km)', chave: 'kmTrecho', tipo: 'numero' }, { titulo: 'Acumulado (km)', chave: 'kmAcumulado', tipo: 'numero' }, { titulo: 'Chegada', chave: 'chegada', classe: 'nw' },
+        { titulo: 'Área (ha)', chave: 'areaHa', tipo: 'numero' }, { titulo: 'Potencial (t)', chave: 'potencialT', tipo: 'numero' }, { titulo: 'Latitude, longitude', chave: 'latlng', classe: 'cod nw' }, { titulo: 'Mapa', chave: 'mapa', tipo: 'link' }, { titulo: 'Anotações da visita', chave: 'anot', classe: 'anot' }]
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
+      return response.end(paginaPdf({ titulo, subtitulo, resumo,
+        kpis: [['Paradas', r.paradas.length], ['Estrada (estimada)', `${Math.round(r.totalKm)} km`], ['Direção', horasTxt(r.minutosEstrada)], ['Visitas', horasTxt(r.minutosVisitas)], ['Dia inteiro', horasTxt(r.minutosTotal)], ...(r.potencialT ? [['Potencial visitado', `${Math.round(r.potencialT).toLocaleString('pt-BR')} t`]] : [])],
+        secoes: [{ titulo: 'Navegação no Google Maps', itens: ['Abra no celular: cada link leva até 3 paradas no caminho.'], links: r.links.map(l => ({ rotulo: l.rotulo, url: l.url })) },
+          ...(ini.alerta ? [{ titulo: 'Atenção', tom: 'alerta', itens: [ini.alerta] }] : [])],
+        tituloTabela: 'Paradas na ordem', colunas: cols, linhas: linhas.map(x => ({ ...x, latlng: x.lat != null ? `${x.lat.toFixed(5)}, ${x.lng.toFixed(5)}` : '', novo: x.ordem === 0 })), notas }))
+    }
+    const colunas = [{ titulo: 'Ordem', chave: 'ordem', tipo: 'numero', largura: 7 }, { titulo: 'Produtor', chave: 'nome', largura: 34 }, { titulo: 'Tipo', chave: 'tipoTxt', largura: 9 }, { titulo: 'Cliente do VAL', chave: 'cliente', largura: 18 },
+      { titulo: 'Município', chave: 'municipio', largura: 20 }, { titulo: 'Km do trecho', chave: 'kmTrecho', tipo: 'numero', largura: 11 }, { titulo: 'Km acumulado', chave: 'kmAcumulado', tipo: 'numero', largura: 12 },
+      { titulo: 'Chegada (desde a saída)', chave: 'chegada', largura: 14 }, { titulo: 'Distância da saída (km, reta)', chave: 'kmDaSaida', tipo: 'numero', largura: 14 }, { titulo: 'Área (ha)', chave: 'areaHa', tipo: 'numero', largura: 10 },
+      { titulo: 'Potencial ano bom (t)', chave: 'potencialT', tipo: 'numero', largura: 12 }, { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 12 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 12 },
+      { titulo: 'Google Maps', chave: 'mapa', tipo: 'link', largura: 44 }, { titulo: 'Anotações', chave: 'anot', largura: 40 }]
+    let corpo
+    if (formato === 'csv') corpo = planilhaCsv({ colunas, linhas })
+    else {
+      const nav = [{ secao: true, item: titulo, valor: subtitulo }, { item: 'Resumo', valor: resumo }, { secao: true, item: 'Navegação no Google Maps (até 3 paradas por link, abre no celular)', valor: '' },
+        ...r.links.map(l => ({ item: l.rotulo, valor: l.url })), { secao: true, item: 'Notas', valor: '' }, ...notas.map(t => ({ item: '', valor: t }))]
+      corpo = planilhaXlsx({ abas: [{ titulo: 'Roteiro', colunas, linhas }, { titulo: 'Navegação', colunas: [{ titulo: 'Item', chave: 'item', largura: 34 }, { titulo: 'Valor', chave: 'valor', largura: 120 }], linhas: nav }] })
+    }
+    response.writeHead(200, { 'Content-Type': formato === 'csv' ? 'text/csv; charset=utf-8' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="${nomeArq}.${formato}"; filename*=UTF-8''${encodeURIComponent(`${nomeArq}.${formato}`)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
+    return response.end(corpo)
+  }
   async function enviarArquivoVal(response, sp) {
     const pd = Object.fromEntries(sp), formato = ['xlsx', 'csv', 'pdf'].includes(pd.formato) ? pd.formato : 'xlsx'
     if (pd.tipo === 'ficha') return enviarFicha(response, pd, formato)
+    if (pd.tipo === 'roteiro') return enviarRoteiro(response, pd, formato)
     const l = await listaParaArquivo(pd)
     const notas = ['Nomes de produtores são pistas de cadastros públicos (nome da parcela no SIGEF, armazém da CONAB, CNPJ do agro, outorga de água): o CAR não publica o proprietário. Confirme pela matrícula ou com o próprio produtor.',
       'Coordenadas: centro do imóvel (SIRGAS 2000/WGS 84). Matrículas normalizadas a partir do SIGEF; parcela sem matrícula no registro fica em branco. Potencial em toneladas em ano bom (estimativa calibrada pelo IBGE).',
@@ -1949,7 +2030,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     municipios: () => Object.entries(carregar().cab.municipios).map(([cod, nome]) => ({ cod, nome })),
     produtoresRaio: e => produtoresRaioIA(e), raioLugar: e => raioLugarIA(e), produtoresBase: e => produtoresBaseIA(e), produtoresVal: e => produtoresValIA(e),
     lugares: e => lugaresIA(e), matricula: e => matriculaIA(e), buscarNome: e => buscarNomeGeral(e), referencias: e => referencias(e),
-    ficha: e => fichaProdutor(e)
+    ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e)
   } })
   const motorDaVal = () => (motorIA || (clienteIA ? 'claude' : process.env.VAL_IA_MOTOR === 'claude' ? 'claude' : 'local')) === 'claude' && ia.status().disponivel ? 'claude' : 'local'
   // lugares pelos IDs da IA: u:<cadastro>, a:<armazém da CONAB>, m:<município>
@@ -2084,6 +2165,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     // arquivo da VAL: lista de produtores com áreas, matrículas e coordenadas (Excel, CSV ou página para PDF)
     if (rota === 'val' && id === 'arquivo' && method === 'GET') return enviarArquivoVal(response, url.searchParams)
     // ficha do produtor: ?p=<produtor da base> ou ?v=<cliente do VAL> (a mesma que a VAL monta e que vai para Excel e PDF)
+    // roteiro de visitas: ?lugar=&municipio= (ou lat,lng)&km=&paradas=&quem=base|clientes&nc=1&tp=&potMin=&areaMin=&volta=0&minVisita=
+    if (rota === 'roteiro' && method === 'GET') return json(response, 200, await roteiroVisitas(Object.fromEntries(url.searchParams)))
     if (rota === 'ficha-produtor' && method === 'GET') return json(response, 200, await fichaProdutor({ p: String(url.searchParams.get('p') || ''), v: String(url.searchParams.get('v') || '') }))
     // lugares pelo nome (unidades, armazéns da CONAB, municípios): a mesma busca que a VAL usa para o centro do raio
     if (rota === 'lugares' && method === 'GET') return json(response, 200, { itens: await buscarLugares({ nome: String(url.searchParams.get('nome') || '').slice(0, 120), municipio: String(url.searchParams.get('municipio') || '').slice(0, 80), tipo: String(url.searchParams.get('tipo') || '') }) })

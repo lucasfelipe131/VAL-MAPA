@@ -251,3 +251,37 @@ test('ficha do produtor: base e carteira, pela VAL e em Excel, CSV e PDF', async
   // com município sem ninguém com o nome: avisa e procura no estado
   assert.match((await perguntar('ficha do Pedro Alves Seibt em Ijuí')).resposta, /Ficha de Pedro Alves Seibt/)
 })
+
+test('roteiro de visitas: ordem, km, rota no mapa, navegação e arquivos, pela VAL e pela rota', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const perto = await store.insert('producers', { name: 'Cliente Perto', municipality: 'São Luiz Gonzaga', lat: -28.46, lng: -54.70 })
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  await chamar(geo, 'POST', '/api/geo/unidades', { nome: 'Unidade Central', tipo: 'val', lat: -28.45, lng: -54.75 })
+  // pela rota: os produtores da base com pino, na ordem, ida e volta
+  const r = (await chamar(geo, 'GET', '/api/geo/roteiro?lugar=Unidade%20Central&km=40&paradas=5')).body
+  assert.equal(r.inicio.nome, 'Unidade Central'); assert.ok(r.paradas.length >= 2); assert.deepEqual(r.paradas.map(x => x.ordem), r.paradas.map((_, i) => i + 1))
+  assert.ok(r.paradas.every(x => x.ref === 'p' && Number.isFinite(x.lat) && x.kmTrecho > 0 && /google\.com\/maps/.test(x.mapa)))
+  assert.ok(Math.abs(r.paradas.at(-1).kmAcumulado + r.voltaKm - r.totalKm) < 0.2); assert.equal(r.minutosVisitas, r.paradas.length * 40)
+  assert.ok(r.links.length >= 1 && r.links[0].url.startsWith('https://www.google.com/maps/dir/?api=1'))
+  // clientes do VAL, sem volta, 30 min por visita; ponto com nome (vindo do raio)
+  const c = (await chamar(geo, 'GET', '/api/geo/roteiro?lat=-28.45&lng=-54.75&nome=Minha%20unidade&km=30&quem=clientes&volta=0&minVisita=30')).body
+  assert.equal(c.inicio.nome, 'Minha unidade'); assert.deepEqual(c.paradas.map(x => x.id), [perto.id]); assert.equal(c.voltaKm, 0); assert.equal(c.minutosVisitas, 30)
+  // pela VAL: entende quantas paradas, filtros, o centro, e devolve a rota, a navegação e os arquivos
+  const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  const a = await perguntar('Monte um roteiro de visitas com os 5 maiores produtores a 40 km da Unidade Central')
+  assert.match(a.resposta, /\*\*Roteiro de visitas\*\* saindo de \*\*Unidade Central\*\*/); assert.match(a.resposta, /km de estrada com a volta/); assert.match(a.resposta, /1\. .+ \[\[p:/)
+  assert.equal(a.mapa.rota.pontos.length, r.paradas.length + 2); assert.deepEqual(a.mapa.rota.rotulos.slice(0, 2), ['S', '1']); assert.deepEqual(a.mapa.rota.pontos[0], a.mapa.rota.pontos.at(-1))
+  assert.ok(a.navegacao.length >= 1 && a.navegacao.every(x => x.url.startsWith('https://www.google.com/maps/dir/')))
+  assert.deepEqual(a.arquivos.map(x => x.formato), ['xlsx', 'pdf']); assert.match(a.arquivos[0].url, /tipo=roteiro&lugar=unidade\+central&km=40&paradas=5&quem=base/i)
+  const b = await perguntar('roteiro saindo da Unidade Central para visitar meus clientes num raio de 30 km, sem volta')
+  assert.deepEqual(b.mapa.v, [perto.id]); assert.match(b.resposta, /\(só ida\)/); assert.equal(b.mapa.rota.pontos.length, 2)
+  assert.match((await perguntar('roteiro de visitas a 2 km da Unidade Central que não são clientes')).resposta, /Não achei produtores com pino/)
+  // arquivos: Excel com as abas Roteiro e Navegação; página para imprimir com os links e a coluna de anotações
+  const x = await chamar(geo, 'GET', '/api/geo/val/arquivo?formato=xlsx&tipo=roteiro&lugar=Unidade%20Central&km=40&paradas=5')
+  assert.match(x.headers['Content-Disposition'], /filename="val-roteiro-unidade-central/)
+  assert.match(lerZip(x.raw, 'xl/workbook.xml'), /<sheet name="Roteiro" sheetId="1"[^>]*\/><sheet name="Navegação" sheetId="2"/)
+  const s1 = lerZip(x.raw, 'xl/worksheets/sheet1.xml'), s2 = lerZip(x.raw, 'xl/worksheets/sheet2.xml')
+  assert.match(s1, /Saída: Unidade Central/); assert.match(s1, /Volta à saída/); assert.match(s1, /Anotações/); assert.match(s2, /google\.com\/maps\/dir/)
+  const pdf = (await chamar(geo, 'GET', '/api/geo/val/arquivo?formato=pdf&tipo=roteiro&lugar=Unidade%20Central&km=40&paradas=5')).raw
+  assert.match(pdf, /<h1>Roteiro de visitas: Unidade Central<\/h1>/); assert.match(pdf, /Anotações da visita/); assert.match(pdf, /<a href="https:\/\/www\.google\.com\/maps\/dir\/\?api=1&amp;origin=/)
+})

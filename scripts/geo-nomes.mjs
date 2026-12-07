@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { grupoCnae, limparRazao } from '../server/geo-empresas.js'
 import { slugNome } from '../server/geo-inteligencia.js'
+import { consertarMojibake } from '../server/geo-qualidade.js'
 
 const raiz = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const destino = nome => path.join(raiz, 'data', 'geo', nome)
@@ -108,7 +109,8 @@ if (args.includes('--outorgas')) {
   const campos = ['emp_nm_empreendimento', 'emp_nm_responsavel', 'ing_nm_municipio', 'ing_sg_ufmunicipio', 'int_nu_latitude', 'int_nu_longitude', 'int_nm_corpohidrico', 'int_qt_vazaomaxima', 'int_qt_volumeanual', 'tfn_ds', 'tin_ds', 'tsu_ds', 'org_nm', 'outorga_valida', 'out_dt_outorgafinal', 'out_tp_ato']
   const porSlug = new Map([...nomesRS].map(([cod, nome]) => [slugNome(nome), cod]))
   const pontos = [], semMun = new Set()
-  const limpa = s => String(s ?? '').replace(/\s+/g, ' ').trim()
+  // o SNIRH devolve parte dos textos com a acentuação quebrada (UTF-8 lido como Latin-1): conserta já na gravação
+  const limpa = s => consertarMojibake(String(s ?? '')).replace(/\s+/g, ' ').trim()
   for (const [origem, url] of camadas) {
     let offset = 0, n = 0
     for (;;) {
