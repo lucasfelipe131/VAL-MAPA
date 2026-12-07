@@ -260,6 +260,21 @@ Cliente do VAL sem área vinculada: entram as áreas do produtor da base com o m
 
 Arquivos: `GET /api/geo/val/arquivo?tipo=ficha&p=|v=&formato=xlsx|csv|pdf`. O Excel tem duas abas (**Ficha**, com item e valor por seção, e **Áreas**); o PDF é a página A4 com os destaques, os quadros e a tabela das áreas. Atalhos: a VAL ("ficha do …"), o botão **Ficha do produtor: PDF · Excel** no cartão do produtor da base e **Ficha em Excel** na gaveta do cliente.
 
+### Crédito rural vencendo (`GET /api/geo/credito-vencendo`)
+
+Custeio de soja que vence em junho é produtor que vai vender grão ou renegociar: hora de visitar. Pergunte à VAL "quem tem custeio de soja vencendo até junho a 30 km da Cotrijal em Não-Me-Toque", "vencimentos de crédito dos meus clientes nos próximos 6 meses" ou "crédito vencendo em maio em Cruz Alta".
+- **Janela:** "nos próximos N dias/meses", "até março", "até 31/03", "em maio (de 2027)", "entre março e junho", "neste mês", "até o fim do ano". Sem nada, 90 dias.
+- **Linha de crédito:** custeio, investimento ou comercialização, e o produto (soja, milho, trigo, bovinos, máquinas, trator, colheitadeira, armazém, correção do solo…).
+- **Escopo:** município, raio de uma unidade, concorrente ou ponto, ou a carteira do VAL. A carteira junta as áreas vinculadas e os produtores da base que a carteira reconhece pelo nome.
+- **Por quem:** o SICOR não identifica o tomador, então a ligação é pelo CAR do imóvel financiado. Vale o cliente do VAL pela área vinculada, depois o produtor da base pelo nome na área; sem nenhum dos dois, o imóvel entra sem nome.
+- **Operação em vários CARs:** a mesma operação aparece em todos os CARs que financia (103 mil das 561 mil). Ela conta uma vez.
+- **Mesmo contrato, mesmo tomador:** os CARs de um contrato ficam juntos. Se só um deles tem dono conhecido, os imóveis sem nome do mesmo contrato vão para ele.
+- **Efeito da contagem única:** em São Luiz Gonzaga, o custeio de soja até junho caiu de R$ 35,7 mi (contado por CAR) para R$ 21,5 mi.
+- **Resposta:** total, valor por mês, principais linhas e cada produtor com valor, vencimentos, produtos, bancos, imóveis e distância; os pinos no mapa.
+- **Arquivos** (`/api/geo/val/arquivo?tipo=credito&...`): Excel com as abas Resumo, Produtores e Operações (emissão, vencimento, produto, banco, valor, área financiada, CAR) e PDF.
+- **Roteiro pelo crédito:** "roteiro com os 6 que têm mais custeio vencendo até junho a 25 km de São Luiz Gonzaga" escolhe as paradas pelo valor vencendo (`/api/geo/roteiro?...&credito=1&de=&ate=&finalidade=&produto=`).
+- **Contagem única em outras telas:** a ficha do produtor e o painel da carteira também passaram a contar cada operação uma vez.
+
 ### Roteiro de visitas (`GET /api/geo/roteiro`, `server/geo-roteiro.js`)
 
 Peça à VAL "roteiro de visitas com os 8 maiores que não são clientes a 30 km da Cotrijal em Não-Me-Toque" ou "roteiro para visitar meus clientes a 15 km de São Luiz Gonzaga com 6 paradas, 30 min por visita".

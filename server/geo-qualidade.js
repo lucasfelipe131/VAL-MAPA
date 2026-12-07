@@ -59,7 +59,7 @@ export function consertarMojibake(s) {
   return s.replace(RE_MOJIBAKE, m => String.fromCharCode(((m.charCodeAt(0) & 0x1f) << 6) | (m.charCodeAt(1) & 0x3f)))
 }
 function calcNome(nome, tirarSufixo) {
-  let s = consertarMojibake(String(nome ?? '')).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim()
+  let s = consertarMojibake(String(nome ?? '')).replace(/[\u0000-\u001f]/g, ' ').replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()
     .replace(/\s*[-–—]\s+|\s+[-–—]\s*/g, ' - ').replace(/^[-–—\s.,;]+|[-–—\s.,;]+$/g, '')
   if (!temLetraOuNumero(s)) return ''
   // cada trecho separado por " - " é tratado à parte: "LAGOAS - Parcela 1" tem o nome em caixa alta e o sufixo não;

@@ -45,3 +45,15 @@ test('roteiro: quilômetros estimados, tempo do dia e links do Google Maps em tr
   assert.equal(linksGoogleMaps(saida, ord.slice(0, 2), { voltar: false }).length, 1)
   assert.equal(horasTxt(45), '45 min'); assert.equal(horasTxt(65), '1 h 05'); assert.equal(horasTxt(120), '2 h')
 })
+
+test('crédito: janela de vencimento e linha de crédito lidas da frase', async () => {
+  const { janelaDaFrase: j, linhaDeCredito: l } = await import('../server/geo-val.js')
+  const hoje = new Date('2026-12-07T12:00:00Z'), ate = s => j(s, hoje).ate
+  assert.deepEqual(j('custeio vencendo', hoje), { de: '2026-12-07', ate: '2027-03-07', rotulo: 'nos próximos 90 dias' })
+  assert.equal(ate('vencendo ate marco'), '2027-03-31'); assert.equal(ate('ate dezembro'), '2026-12-31'); assert.equal(ate('ate 31/03'), '2027-03-31')
+  assert.equal(ate('nos proximos 6 meses'), '2027-06-05'); assert.equal(ate('neste mes'), '2026-12-31'); assert.equal(ate('em fevereiro de 2028'), '2028-02-29')
+  assert.deepEqual(j('em maio', hoje), { de: '2027-05-01', ate: '2027-05-31', rotulo: 'em maio' })
+  assert.deepEqual(j('vencendo entre marco e junho', hoje), { de: '2027-03-01', ate: '2027-06-30', rotulo: 'de março a junho' })
+  assert.deepEqual(l('custeio de soja'), { finalidade: 'custeio', produto: 'soja' }); assert.deepEqual(l('investimento em maquinas'), { finalidade: 'investimento', produto: 'maquinas' })
+  assert.deepEqual(l('financiamento de colheitadeira'), { finalidade: '', produto: 'colheitadeiras' })
+})

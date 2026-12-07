@@ -285,3 +285,81 @@ test('roteiro de visitas: ordem, km, rota no mapa, navegação e arquivos, pela 
   const pdf = (await chamar(geo, 'GET', '/api/geo/val/arquivo?formato=pdf&tipo=roteiro&lugar=Unidade%20Central&km=40&paradas=5')).raw
   assert.match(pdf, /<h1>Roteiro de visitas: Unidade Central<\/h1>/); assert.match(pdf, /Anotações da visita/); assert.match(pdf, /<a href="https:\/\/www\.google\.com\/maps\/dir\/\?api=1&amp;origin=/)
 })
+
+test('crédito rural vencendo: por município, raio e carteira, pela VAL, no roteiro e em arquivo', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const dia = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10)
+  fs.writeFileSync(path.join(dir, 'credito-imoveis.json.gz'), zlib.gzipSync(JSON.stringify({
+    fonte: 'Banco Central, SICOR (teste)', anos: [2025, 2026], bancos: { B1: ['BCO DO BRASIL S.A.', 'Banco público'], B2: ['COOP SICREDI', 'Cooperativa'] },
+    empreendimentos: { E1: ['Custeio', 'Agrícola', 'Lavoura', 'SOJA'], E2: ['Investimento', 'Agrícola', 'Máquinas', 'MÁQUINAS E IMPLEMENTOS'], E3: ['Custeio', 'Agrícola', 'Lavoura', 'MILHO'] }, programas: { P0: 'Sem programa' },
+    porCar: { RSA: [[dia(-200), dia(30), 'B1', 'E1', 'P0', 500000, 300, 'op1'], [dia(-100), dia(400), 'B2', 'E2', 'P0', 300000, 0, 'op2'], [dia(-150), dia(60), 'B2', 'E3', 'P0', 200000, 100, 'op3']],
+      RSB: [[dia(-180), dia(20), 'B2', 'E1', 'P0', 100000, 50, 'op4']] }
+  })))
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  await chamar(geo, 'POST', '/api/geo/unidades', { nome: 'Unidade Central', tipo: 'val', lat: -28.45, lng: -54.75 })
+  const ver = async q => (await chamar(geo, 'GET', `/api/geo/credito-vencendo?${q}`)).body
+  // município: o CAR A é do produtor da base (parcela com nome dentro); o CAR B não tem dono conhecido
+  const a = await ver(`municipio=${encodeURIComponent('São Luiz Gonzaga')}`)
+  assert.equal(a.total.valor, 800000); assert.equal(a.total.operacoes, 3, 'o investimento vence fora da janela de 90 dias')
+  const joao = a.itens.find(x => x.ref === 'p'); assert.match(joao.nome, /Costa Beber/); assert.equal(joao.valor, 700000); assert.equal(joao.primeiroVencimento, dia(30))
+  assert.ok(joao.produtos.includes('custeio soja') && joao.bancos.includes('BCO DO BRASIL S.A.'))
+  assert.deepEqual(a.itens.filter(x => x.ref === 'i').map(x => [x.id, x.valor]), [['CAR:B', 100000]])
+  assert.ok(a.porMes.length >= 1 && a.porProduto[0].produto === 'SOJA')
+  // finalidade e produto; ordem por data; janela maior pega o investimento
+  assert.equal((await ver(`municipio=${encodeURIComponent('São Luiz Gonzaga')}&finalidade=custeio&produto=soja`)).total.valor, 600000)
+  assert.equal((await ver(`municipio=${encodeURIComponent('São Luiz Gonzaga')}&ord=data`)).itens[0].id, 'CAR:B')
+  assert.equal((await ver(`municipio=${encodeURIComponent('São Luiz Gonzaga')}&ate=${dia(500)}`)).total.valor, 1100000)
+  // raio: distância e rumo de cada um; carteira: o CAR B vinculado ao cliente vira dele
+  const r = await ver('lugar=Unidade%20Central&km=40')
+  assert.equal(r.centro.nome, 'Unidade Central'); assert.ok(r.itens.every(x => x.km > 0 && x.rumo))
+  const cli = await store.insert('producers', { name: 'Cliente Perto', municipality: 'São Luiz Gonzaga', lat: -28.46, lng: -54.70 })
+  await store.insert('geo_links', { producerId: cli.id, imovelId: 'CAR:B' })
+  const c = await ver('carteira=1')
+  assert.deepEqual(c.itens.map(x => [x.ref, x.id, x.valor]), [['v', cli.id, 100000]])
+  assert.ok((await ver(`municipio=${encodeURIComponent('São Luiz Gonzaga')}&nc=1`)).itens.every(x => x.ref !== 'v'))
+  await assert.rejects(ver('km=30'), /Diga o município/)
+  // VAL: entende a janela, a linha de crédito e o escopo
+  const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  const v1 = await perguntar('Quem tem custeio de soja vencendo nos próximos 60 dias em São Luiz Gonzaga?')
+  assert.match(v1.resposta, /\*\*Crédito rural vencendo\*\* de .+ \(custeio de soja\) em \*\*São Luiz Gonzaga\*\*/); assert.match(v1.resposta, /R\$ 500 mil/); assert.ok(v1.mapa.p.length === 1)
+  assert.deepEqual(v1.arquivos.map(x => x.formato), ['xlsx', 'pdf']); assert.match(v1.arquivos[0].url, /tipo=credito&de=.+&municipio=S%C3%A3o\+Luiz\+Gonzaga.*finalidade=custeio&produto=soja/)
+  const v2 = await perguntar('vencimentos de crédito dos meus clientes nos próximos 90 dias')
+  assert.match(v2.resposta, /carteira do VAL/); assert.deepEqual(v2.mapa.v, [cli.id])
+  const v3 = await perguntar('crédito vencendo a 40 km da Unidade Central')
+  assert.equal(v3.mapa.circulos.length, 1); assert.match(v3.resposta, /Para visitar: peça "roteiro com quem tem crédito vencendo/)
+  // roteiro pelo crédito: as paradas são quem tem mais crédito vencendo
+  const ro = await perguntar('roteiro com quem tem custeio vencendo nos próximos 90 dias a 40 km da Unidade Central')
+  assert.match(ro.resposta, /mais crédito rural vencendo/); assert.match(ro.resposta, /\*\*R\$ 700 mil\*\* vencendo a partir de/)
+  assert.match(ro.arquivos[1].url, /credito=1/)
+  const rpdf = (await chamar(geo, 'GET', ro.arquivos[1].url)).raw
+  assert.match(rpdf, /Crédito vencendo/); assert.match(rpdf, /R\$\s?700\.000/)
+  // arquivos: Excel com Resumo, Produtores e Operações; PDF com os meses e as linhas
+  const x = await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=xlsx&tipo=credito&municipio=${encodeURIComponent('São Luiz Gonzaga')}&ate=${dia(500)}`)
+  assert.match(x.headers['Content-Disposition'], /filename="val-credito-vencendo-sao-luiz-gonzaga/)
+  assert.match(lerZip(x.raw, 'xl/workbook.xml'), /<sheet name="Resumo"[^>]*\/><sheet name="Produtores"[^>]*\/><sheet name="Operações"/)
+  const ops = lerZip(x.raw, 'xl/worksheets/sheet3.xml'); assert.match(ops, /MÁQUINAS E IMPLEMENTOS/); assert.match(ops, /BCO DO BRASIL/); assert.match(ops, /RS-A/)
+  const pdf = (await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=pdf&tipo=credito&municipio=${encodeURIComponent('São Luiz Gonzaga')}`)).raw
+  assert.match(pdf, /<h1>Crédito rural vencendo: São Luiz Gonzaga<\/h1>/); assert.match(pdf, /Por mês de vencimento/); assert.match(pdf, /Valor vencendo/)
+})
+
+test('crédito: operação que financia vários CARs conta uma vez e junta os imóveis do mesmo contrato', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const dia = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10)
+  const op = [dia(-100), dia(40), 'B1', 'E1', 'P0', 900000, 400, 'S1|1']
+  fs.writeFileSync(path.join(dir, 'credito-imoveis.json.gz'), zlib.gzipSync(JSON.stringify({ fonte: 'SICOR (teste)', anos: [2026], bancos: { B1: ['BCO DO BRASIL S.A.', ''] }, empreendimentos: { E1: ['Custeio', 'Agrícola', 'Lavoura', 'SOJA'] }, programas: {}, porCar: { RSA: [op], RSB: [op] } })))
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  const mun = `municipio=${encodeURIComponent('São Luiz Gonzaga')}`
+  const a = (await chamar(geo, 'GET', `/api/geo/credito-vencendo?${mun}`)).body
+  assert.equal(a.total.valor, 900000); assert.equal(a.total.operacoes, 1)
+  assert.equal(a.itens.length, 1, 'o CAR B, sem nome, é do mesmo contrato do CAR A: vai junto para o produtor')
+  assert.equal(a.itens[0].ref, 'p'); assert.equal(a.itens[0].valor, 900000); assert.deepEqual(a.itens[0].areas.map(x => x.id).sort(), ['CAR:A', 'CAR:B']); assert.equal(a.itens[0].ligadosPeloCredito, 1)
+  // donos diferentes no mesmo contrato: cada um aparece, mas o total conta a operação uma vez
+  const cli = await store.insert('producers', { name: 'Cliente Perto', municipality: 'São Luiz Gonzaga' })
+  await store.insert('geo_links', { producerId: cli.id, imovelId: 'CAR:B' })
+  const b = (await chamar(geo, 'GET', `/api/geo/credito-vencendo?${mun}`)).body
+  assert.deepEqual(b.itens.map(x => x.ref).sort(), ['p', 'v']); assert.equal(b.total.valor, 900000); assert.equal(b.porMes.reduce((s, m) => s + m.valor, 0), 900000)
+  // a ficha do produtor também conta a operação uma vez
+  const p = (await chamar(geo, 'GET', `/api/geo/produtores-base?municipio=${SLG}`)).body.itens.find(x => /Costa Beber/.test(x.nome))
+  const f = (await chamar(geo, 'GET', `/api/geo/ficha-produtor?p=${encodeURIComponent(p.id)}`)).body
+  assert.equal(f.credito.operacoes, 1); assert.equal(f.credito.valorAtivo, 900000)
+})
