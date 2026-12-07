@@ -231,6 +231,17 @@ Para cada produtor, a partir das áreas vinculadas (sem contar duas vezes a parc
 
 A página tem indicadores, resumo, barra dos produtores por situação na EUDR, filtros (nome, município, EUDR, pendências, consultor), tabela ordenável com links para o dossiê EUDR e o relatório de cada um, mapa das áreas colorido pela EUDR (segue os filtros), quadro por município e a planilha CSV do que está filtrado (ponto e vírgula, vírgula decimal e BOM, para abrir direto no Excel). Na impressão sai em A4 deitado, sem filtros.
 
+### Embargos do IBAMA ao vivo (`server/geo-embargos.js`)
+
+A camada pública de áreas embargadas do IBAMA (PAMGIA) é atualizada todo dia e traz só os embargos **ativos**: o desembargado sai dela. O servidor baixa a camada do RS depois de carregar a base e a cada 12 horas (cerca de 900 embargos, ~2 s), cruza com os imóveis e atualiza a triagem socioambiental, o panorama, as fichas, a carteira e o dossiê EUDR:
+
+- embargo ativo hoje: entra com a área recalculada e a situação "ativo na lista do IBAMA de dd/mm/aaaa" (crítico; bloqueio na EUDR);
+- embargo novo, que não estava na base: entra do mesmo jeito;
+- embargo da base que saiu da lista ativa: fica como "fora da lista ativa do IBAMA em dd/mm/aaaa" (atenção; na EUDR pede o termo de desembargo);
+- embargos do ICMBio ficam como vieram na base.
+
+A consulta nunca pede nome nem CPF/CNPJ do embargado: só número, data, área, bioma e tipo. Embargo sem polígono vale pelo ponto do termo, quando tem; os antigos sem ponto (cerca de 270, o mais novo de 2017) não dá para ligar a um imóvel. O cruzamento pausa a cada ~30 ms de conta (o servidor segue respondendo) e simplifica, só para a conta, anéis com mais de 500 vértices (tolerância de ~3 m). Com a base do RS: 907 embargos ativos, 507 imóveis atingidos, ~4 s. O estado da última consulta vai em `/api/geo/status` (`embargosAoVivo`), no cartão do imóvel ("Embargos do IBAMA conferidos na lista ativa de…"), no dossiê EUDR e no painel da carteira. Se a consulta falhar, fica o que havia.
+
 ### Raio de captação (`/api/geo/raio`, `public/geo-raio.js`)
 
 Quanto grão há perto de um ponto e quanto dele já é do VAL. Abre pelo clique direito no mapa ("Raio de captação daqui") ou pelo clique num armazém da camada de armazéns (tecla A), com raios de 10, 20, 30 ou 50 km e "Mudar o centro". Rota `GET /api/geo/raio?lat=&lng=&km=[&nome=]` (2 a 100 km, só no RS).

@@ -16,6 +16,7 @@ import { montarProspectos, filtrarProspectos, primeirosNomes, nomeProdutor } fro
 import { createGeoIA } from './geo-ia.js'
 import { perimetro, memorial, memorialSimples, memorialTecnico, usoDoSolo, kml, geojson, gpx, csvVertices, memorialHtml, zip, shapefileZip, direcao } from './geo-exportar.js'
 import { nomeHumano, marcarRepetidos, repararPoligono } from './geo-qualidade.js'
+import { baixarEmbargos, cruzarEmbargos, juntarEmbargos, chaveTad } from './geo-embargos.js'
 import { createRasterMB, usoMapBiomas, resumoCobertura, CLASSES_MB, GRUPOS_MB } from './geo-mapbiomas.js'
 import { createLeitorMatricula, analisarMatricula, juntarEnroscos, TIPOS_ARQ_MATRICULA, MAX_MATRICULA, MAX_ARQUIVOS } from './geo-matricula.js'
 import { createRastros } from './geo-rastros.js'
@@ -494,7 +495,53 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     return carregando
   }
   // no servidor: carrega a base logo depois de subir e, em seguida, monta os produtores da base (empresas incluídas)
-  if (aquecer) setTimeout(() => carregarAsync().then(() => setTimeout(() => { try { prospectos(); const t = Date.now(), i = rastros.info(); if (i) console.log(`Rastros de nomes: ${i.total} (Censo 2022, OpenStreetMap, estradas e localidades) em ${Date.now() - t} ms`) } catch (e) { console.error('Produtores da base:', e.message) } }, 500)).catch(e => console.error('Motor geo:', e.message)), 1500)
+  if (aquecer) setTimeout(() => carregarAsync().then(() => setTimeout(() => { try { prospectos(); const t = Date.now(), i = rastros.info(); if (i) console.log(`Rastros de nomes: ${i.total} (Censo 2022, OpenStreetMap, estradas e localidades) em ${Date.now() - t} ms`) } catch (e) { console.error('Produtores da base:', e.message) } setTimeout(atualizarEmbargos, 2000) }, 500)).catch(e => console.error('Motor geo:', e.message)), 1500)
+  // embargos do IBAMA ao vivo a cada 12 h (a primeira vez, logo depois da base e dos produtores da base)
+  if (aquecer) setInterval(() => atualizarEmbargos(), 12 * 36e5).unref?.()
+
+  // ---------------------------------------------------------------------------------------------
+  // Embargos do IBAMA ao vivo (geo-embargos.js): a camada pública diária só traz os ativos. Cruza com os imóveis e
+  // atualiza a triagem; o que veio no build fica guardado (emBase) para as próximas atualizações.
+  // ---------------------------------------------------------------------------------------------
+  let embargosVivo = { estado: 'aguardando', consultadoEm: null }, atualizandoEmbargos = null
+  function atualizarEmbargos() {
+    if (atualizandoEmbargos) return atualizandoEmbargos
+    atualizandoEmbargos = (async () => {
+      const t0 = Date.now()
+      try {
+        const b = await carregarAsync()
+        const lista = await baixarEmbargos(fetchImpl)
+        const { porImovel, candidatos, maiorTrechoMs } = await cruzarEmbargos(lista, { geom: b.geom, grade: b.grade, celula: CELULA }, { pausa })
+        const ativos = new Set(lista.map(e => chaveTad(e.numero))), data = hojeIso()
+        if (!b.emBase) { b.emBase = new Map(); for (const r of b.imoveis) if (r.sa?.em?.length) b.emBase.set(r.id, r.sa.em) }
+        const tadsBase = new Set(), ativosBase = new Set()
+        for (const em of b.emBase.values()) for (const e of em) if (e[0] === 'IBAMA') { tadsBase.add(chaveTad(e[1])); if (!/^(s|sim|desembargad)/i.test(String(e[5] || '').trim())) ativosBase.add(chaveTad(e[1])) }
+        const ids = new Set([...b.emBase.keys(), ...porImovel.keys(), ...(b.emVivoIds || [])])
+        let mudaram = 0, n = 0
+        for (const id of ids) {
+          if (++n % 2000 === 0) await pausa()
+          const r = b.porId.get(id); if (!r) continue
+          const em = juntarEmbargos(b.emBase.get(id), porImovel.get(id), { ativos, data })
+          const antes = r.risco?.nivel || 'ok'
+          if (em.length) r.sa = { ...(r.sa || {}), em }
+          else if (r.sa) { const { em: _, ...resto } = r.sa; r.sa = Object.keys(resto).length ? resto : undefined }
+          r.risco = r.sa || /suspens/i.test(r.st || '') ? classificar(r.sa, r.st) : undefined
+          if ((r.risco?.nivel || 'ok') !== antes) mudaram++
+        }
+        b.emVivoIds = [...porImovel.keys()]
+        b.panorama = null; b.fichas = null; b.eudrArea = null   // números que dependem da triagem são refeitos na próxima consulta
+        const novos = [...ativos].filter(k => !tadsBase.has(k) && [...porImovel.values()].some(em => em.some(e => chaveTad(e[1]) === k))).length
+        embargosVivo = { estado: 'ok', consultadoEm: new Date().toISOString(), fonte: 'IBAMA, áreas embargadas ativas (camada pública do PAMGIA, atualizada todo dia)', ativosRS: lista.length + (lista.semLocal || 0), semLocal: lista.semLocal || 0,
+          imoveisAtingidos: porImovel.size, novosNaBase: novos, sairamDaLista: [...ativosBase].filter(k => !ativos.has(k)).length, imoveisQueMudaramDeNivel: mudaram, candidatos, maiorTrechoMs, ms: Date.now() - t0 }
+        console.log(`Embargos do IBAMA ao vivo: ${embargosVivo.ativosRS} ativos no RS, ${porImovel.size} imóveis atingidos, ${novos} embargos novos e ${embargosVivo.sairamDaLista} fora da lista desde a base, ${mudaram} imóveis mudaram de nível, em ${embargosVivo.ms} ms`)
+      } catch (e) {
+        embargosVivo = { ...embargosVivo, estado: 'erro', erro: e.message, tentativaEm: new Date().toISOString() }
+        console.error('Embargos do IBAMA ao vivo:', e.message)
+      } finally { atualizandoEmbargos = null }
+      return embargosVivo
+    })()
+    return atualizandoEmbargos
+  }
 
   function* montar(acc, t0) {
     const cab = juntarCabecalhos(acc.cabs), imoveis = acc.imoveis, geom = acc.geom
@@ -1110,7 +1157,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         produtor: produtor ? { id: produtor.id, nome: produtor.name, municipio: produtor.municipality || '', uf: produtor.uf || '' } : null,
         totais: { areas: areas.length, ok: conta('ok'), conferir: conta('conferir'), bloqueio: conta('bloqueio'), areaHa: soma(areas, a => a.areaHa), areaLivreHa: soma(areas.filter(a => a.nivel !== 'bloqueio'), a => a.areaHa) },
         arquivo: { incluir: todas ? 'todas' : 'sem-bloqueio', areas: noArquivo.length, areaHa: soma(noArquivo, a => a.areaArquivoHa), bytes: Buffer.byteLength(arquivo), acimaDoLimite: Buffer.byteLength(arquivo) > EUDR.limiteBytes, comNome: Boolean(nomeArquivo) },
-        fontes: { imoveis: b.cab.fontes, base: b.cab.geradoEm, camadas: b.cab.camadas || null, historico: historicoBase()?.fonte || null },
+        fontes: { imoveis: b.cab.fontes, base: b.cab.geradoEm, camadas: b.cab.camadas || null, historico: historicoBase()?.fonte || null, embargos: embargosVivo.estado === 'ok' ? { consultadoEm: embargosVivo.consultadoEm, fonte: embargosVivo.fonte } : null },
         areas
       }
     }
@@ -1175,7 +1222,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     }).sort((x, y) => pendenciaMax(y) - pendenciaMax(x) || (y.potencial.anoBom - x.potencial.anoBom) || String(x.nome).localeCompare(String(y.nome), 'pt-BR'))
     return {
       geradoEm: new Date().toISOString(), referencia: { eudr: { corte: EUDR.corte, aplicacao: EUDR.aplicacao }, coberturaDeclarada: COBERTURA_DECLARADA },
-      base: { regiao: b.cab.regiao, geradoEm: b.cab.geradoEm, fontes: b.cab.fontes, camadas: b.cab.camadas || null, historico: historicoBase()?.fonte || null, credito: c ? c.fonte : null },
+      base: { regiao: b.cab.regiao, geradoEm: b.cab.geradoEm, fontes: b.cab.fontes, camadas: b.cab.camadas || null, historico: historicoBase()?.fonte || null, credito: c ? c.fonte : null, embargos: embargosVivo.estado === 'ok' ? { consultadoEm: embargosVivo.consultadoEm } : null },
       totais: resumirCarteira(itens), itens
     }
   }
@@ -1619,7 +1666,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     await carregarAsync()   // primeira chamada espera a carga (em partes); as demais seguem direto
     if (rota === 'status' && method === 'GET') {
       const b = carregar()
-      return json(response, 200, { carregado: true, ms: b.ms, geradoEm: b.cab.geradoEm, regiao: b.cab.regiao, fontes: b.cab.fontes, contagem: b.cab.contagem, municipios: b.cab.municipios, camadas: b.cab.camadas || null })
+      return json(response, 200, { carregado: true, ms: b.ms, geradoEm: b.cab.geradoEm, regiao: b.cab.regiao, fontes: b.cab.fontes, contagem: b.cab.contagem, municipios: b.cab.municipios, camadas: b.cab.camadas || null, embargosAoVivo: embargosVivo })
     }
     if (rota === 'panorama' && method === 'GET') {
       const b = carregar(), vinc = new Map()
@@ -1975,6 +2022,6 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     throw domainError('Rota não encontrada.', 404)
   }
 
-  return { handle, aguardarMatricula: idm => leituras.get(idm) || Promise.resolve(), carregar, carregarAsync, buscarMatricula, buscarNome, buscarTudo, buscarPonto, sugestoes, naJanela, potencialProdutor, prospectos, detalheImovel, ia,
+  return { handle, atualizarEmbargos, embargosAoVivo: () => embargosVivo, aguardarMatricula: idm => leituras.get(idm) || Promise.resolve(), carregar, carregarAsync, buscarMatricula, buscarNome, buscarTudo, buscarPonto, sugestoes, naJanela, potencialProdutor, prospectos, detalheImovel, ia,
     consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, referencias } }
 }

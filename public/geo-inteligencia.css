@@ -141,3 +141,6 @@
 .geo-dobra > .geo-sug,.geo-dobra > .geo-docs{margin:0;padding:0 11px 11px}
 /* terceiro atalho (Painel da carteira) ocupa a linha inteira */
 .geo-atalhos .geo-atalho:nth-child(3):last-child{grid-column:1/-1;flex-direction:row;align-items:center}
+/* embargos conferidos na lista ativa do IBAMA (atualização diária) */
+.gf-linhas li.gf-vivo{color:var(--val-muted);font-size:11.5px}
+.gf-linhas li.gf-vivo::before{content:"●";color:#00a37a;margin-right:5px;font-size:9px;vertical-align:1px}
