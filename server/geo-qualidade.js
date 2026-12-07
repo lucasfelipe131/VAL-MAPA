@@ -40,6 +40,7 @@ const SUFIXO = /\s+-\s+(parte|parcela|gleba|lote|[aá]rea|fra[cç][aã]o|remanes
 // o que sobra sem identificar o lugar: só o tipo do imóvel e/ou um código curto
 const GENERICO = /^(s\/?n|sem (nome|denomina[cç][aã]o)|im[oó]vel( rural)?|propriedade( rural)?|fazenda|s[ií]tio|ch[aá]cara|est[aâ]ncia|granja|gleba|parcela|lote|[aá]rea( rural)?|parte|terreno|campo|remanescente)?(\s*(n[º°o.]?\s*)?(\d{1,5}[a-z]?|[a-z]))?$/i
 const temLetraOuNumero = s => /[\p{L}\p{N}]/u.test(s)
+const SEM_NOME = /^(s\/?n[º°o.]?|sem (nome|denomina[cç][aã]o|identifica[cç][aã]o)|n[aã]o (informado|consta|denominad[oa]))(\s*(n[º°o.]?\s*)?(\d{1,5}[a-z]?|[ivxl]{1,4}|[a-z]))?$/i
 // a base repete muito os mesmos nomes ("Sem Denominação - Parcela 1" aparece milhares de vezes): guarda o resultado
 const memoNome = new Map()
 export function nomeHumano(nome, { tirarSufixo = false } = {}) {
@@ -70,7 +71,10 @@ function calcNome(nome, tirarSufixo) {
     if (up !== lo && (t === up || t === lo)) t = caixaTitulo(t)
     if (t && !trechos.some(x => x.toLowerCase() === t.toLowerCase())) trechos.push(t)
   }
-  s = trechos.join(' - ')
+  // trecho que só marca a falta do nome ("Sem denominação I", "S/N") sai; se só havia isso, o registro fica sem nome
+  const uteis = trechos.filter(t => !SEM_NOME.test(t.trim()))
+  if (!uteis.length) return ''
+  s = uteis.join(' - ')
   const semSufixo = s.replace(SUFIXO, '').trim()
   if (!semSufixo || GENERICO.test(semSufixo)) return ''
   return tirarSufixo ? semSufixo : s

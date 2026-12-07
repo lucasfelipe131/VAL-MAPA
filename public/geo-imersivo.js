@@ -270,7 +270,7 @@ function montarCamadas() {
       if (c.dataset.camada === 'armazens') return armazens(on)
       if (c.dataset.camada === 'estados') return limitesUF(on)
       if (c.dataset.camada === 'prospectos') return window.valPesquisa?.camada(on)
-      if (c.dataset.camada === 'glebas' || c.dataset.camada === 'outorgas') return window.valPesquisa?.camadaExtra(c.dataset.camada, on)
+      if (c.dataset.camada === 'glebas' || c.dataset.camada === 'outorgas' || c.dataset.camada === 'pivos') return window.valPesquisa?.camadaExtra(c.dataset.camada, on)
       if (c.dataset.camada === 'imoveis') { window.valGeo.ligarCamada(on); if (on && map.getZoom() < 11) V.toast('Imóveis rurais aparecem a partir do zoom 11: aproxime o mapa.'); return }
       const camada = c.dataset.camada === 'produtores' ? V.state.layer : V.state.muniLayer
       if (on) { camada.addTo(map); if (camada === V.state.muniLayer) V.renderMunicipalities() } else map.removeLayer(camada)
@@ -337,6 +337,7 @@ function desenharCamadas() {
       ${chk('armazens', 'Armazéns (CONAB)', !!I.armOn, 'Empresas e cooperativas, pela capacidade (A)')}
       ${chk('glebas', 'Crédito rural (glebas)', !!window.valPesquisa?.extraAtiva('glebas'), 'Áreas financiadas, Banco Central, zoom 11+ (C)')}
       ${chk('outorgas', 'Outorgas de água (ANA)', !!window.valPesquisa?.extraAtiva('outorgas'), 'Irrigação, criação e barragens, zoom 9+ (O)')}
+      ${chk('pivos', 'Pivôs centrais (ANA e Embrapa)', !!window.valPesquisa?.extraAtiva('pivos'), 'Área irrigada por pivô, por satélite, zoom 8+ (V)')}
       ${chk('limites', 'Limites dos municípios', map.hasLayer(V.state.muniLayer), 'IBGE; em verde, os que têm produtores do VAL')}
       ${chk('estados', 'Divisa dos estados', !!I.ufOn, 'IBGE, linha forte acima dos municípios')}
       <b class="im-cam-tit">Unidade do potencial</b>
@@ -980,6 +981,7 @@ function atalhos(e) {
   if (k === 'r') return window.valPesquisa?.camada(!window.valPesquisa.ativo())
   if (k === 'c') return window.valPesquisa?.camadaExtra('glebas', !window.valPesquisa.extraAtiva('glebas'))
   if (k === 'o') return window.valPesquisa?.camadaExtra('outorgas', !window.valPesquisa.extraAtiva('outorgas'))
+  if (k === 'v') return window.valPesquisa?.camadaExtra('pivos', !window.valPesquisa.extraAtiva('pivos'))
   if (k === 'q') { e.preventDefault(); return window.valPesquisa?.abrirIA() }
   if (k === 'i') { const on = !window.valGeo.G.ativo; window.valGeo.ligarCamada(on); if (on && V.state.map.getZoom() < 11) V.toast('Imóveis rurais aparecem a partir do zoom 11: aproxime o mapa.'); return }
   if (k === 's') return trocarBase(baseAtual().nome === 'Mapa' ? 'Satélite com nomes' : 'Mapa')

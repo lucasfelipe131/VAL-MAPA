@@ -440,7 +440,7 @@ function md(texto, refs = {}, n = 0) {
   fecha()
   return out.join('')
 }
-const totalNoMapa = it => ['i', 'p', 'v', 'u'].reduce((s, t) => s + (it.mapa?.[t]?.length || 0), 0)
+const totalNoMapa = it => ['i', 'p', 'v', 'u', 'contornos'].reduce((s, t) => s + (it.mapa?.[t]?.length || 0), 0)
 const COR_LUGAR = { val: ['#0b2b27', '#c8f25e'], concorrente: ['#7a1f1f', '#ff8a7a'], armazem: ['#4f2d94', '#d9c8ff'], municipio: ['#0b2b27', '#ffffff'], ponto: ['#0b2b27', '#ffffff'] }
 function marcarNoMapa(it, { voar = false } = {}) {
   const map = V.state.map
@@ -459,6 +459,13 @@ function marcarNoMapa(it, { voar = false } = {}) {
     if (!Number.isFinite(c.lat) || !Number.isFinite(c.lng)) continue
     const circ = L.circle([c.lat, c.lng], { pane: 'imIA', radius: c.km * 1000, color: '#c8f25e', weight: 2.5, dashArray: '8 6', fillColor: '#c8f25e', fillOpacity: 0.05, interactive: false }).addTo(P.ia.camada)
     pts.push(...[circ.getLatLng().toBounds(c.km * 2000).getNorthWest(), circ.getLatLng().toBounds(c.km * 2000).getSouthEast()])
+  }
+  // contornos (pivôs centrais da resposta): azul se está no último levantamento, cinza tracejado se não aparece mais
+  for (const c of it.mapa?.contornos || []) {
+    if (!Array.isArray(c.anel) || c.anel.length < 3) continue
+    const pg = L.polygon(c.anel, { pane: 'imIA', renderer: P.ia.rend, color: c.ativo === false ? '#64748b' : '#0369a1', weight: 1.6, fillColor: c.ativo === false ? '#94a3b8' : '#38bdf8', fillOpacity: c.ativo === false ? 0.18 : 0.45, dashArray: c.ativo === false ? '4 4' : null })
+      .bindTooltip(`<b>${esc(c.rot || '')}</b><span>${esc(c.sub || '')}</span>`, { className: 'im-tip', sticky: true }).addTo(P.ia.camada)
+    pts.push(pg.getBounds().getCenter())
   }
   // roteiro de visitas: a linha na ordem das paradas e o número de cada parada (a saída é o 0)
   const rota = (it.mapa?.rota?.pontos || []).filter(p => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]))
@@ -496,7 +503,8 @@ function marcarNoMapa(it, { voar = false } = {}) {
 const COR_FIN = { Custeio: '#7c3aed', Investimento: '#0891b2', 'Comercialização': '#ca8a04', 'Industrialização': '#be185d' }
 const EXTRA = {
   glebas: { on: false, camada: null, seq: 0, zoom: 11, pane: 'imGlebas', z: 392, aviso: 'Glebas do crédito rural aparecem a partir do zoom 11: aproxime o mapa.' },
-  outorgas: { on: false, camada: null, seq: 0, zoom: 9, pane: 'imOutorgas', z: 396, aviso: 'Outorgas de água aparecem a partir do zoom 9: aproxime o mapa.' }
+  outorgas: { on: false, camada: null, seq: 0, zoom: 9, pane: 'imOutorgas', z: 396, aviso: 'Outorgas de água aparecem a partir do zoom 9: aproxime o mapa.' },
+  pivos: { on: false, camada: null, seq: 0, zoom: 8, pane: 'imPivos', z: 394, aviso: 'Pivôs centrais aparecem a partir do zoom 8: aproxime o mapa.' }
 }
 function camadaExtra(nome, on, { salvar = true } = {}) {
   const map = V.state.map, c = EXTRA[nome]
@@ -517,7 +525,12 @@ async function carregarExtra(nome) {
     const r = await V.api(`/api/geo/${nome}?bbox=${bbox}`)
     if (seq !== c.seq || !c.on) return
     c.camada.clearLayers()
-    if (nome === 'glebas') {
+    if (nome === 'pivos') {
+      // pivô central (ANA e Embrapa): azul se aparece no último levantamento, cinza tracejado se não aparece mais
+      for (const p of r.itens) L.polygon(p.anel.map(([lng, lat]) => [lat, lng]), { pane: c.pane, renderer: c.rend, color: p.ativo ? '#0369a1' : '#64748b', weight: 1.3, fillColor: p.ativo ? '#38bdf8' : '#94a3b8', fillOpacity: p.ativo ? 0.35 : 0.15, dashArray: p.ativo ? null : '4 4' })
+        .bindTooltip(`<b>Pivô central · ${fmt(p.ha)} ha</b><span>${esc(p.municipio)} · desde ${p.primeiroAno || '?'}</span><span class="im-tip-v">${p.ativo ? `no levantamento de ${r.ultimoLevantamento}` : `não aparece em ${r.ultimoLevantamento}`}</span>`, { className: 'im-tip', sticky: true })
+        .addTo(c.camada)
+    } else if (nome === 'glebas') {
       L.geoJSON(r, { pane: c.pane, renderer: c.rend, style: f => { const p = f.properties, cor = COR_FIN[p.finalidade] || '#6b7280'; return { color: cor, weight: 1.4, fillColor: cor, fillOpacity: p.ativa ? 0.32 : 0.1, dashArray: p.ativa ? null : '4 3' } },
         onEachFeature: (f, l) => { const p = f.properties; l.bindTooltip(`<b>${esc(p.produto || p.finalidade || 'Operação de crédito')}</b><span>${esc(p.finalidade || '')}${p.banco ? ` · ${esc(p.banco)}` : ''}</span><span class="im-tip-v">${p.valor ? real(p.valor) : ''}${p.areaHa ? ` · ${fmt(p.areaHa, 1)} ha` : ''}${p.emissao ? ` · ${dataBr(p.emissao)} a ${dataBr(p.vencimento)}` : ''}${p.ativa ? ' · em aberto' : ''}</span>`, { className: 'im-tip', sticky: true }) } }).addTo(c.camada)
     } else {

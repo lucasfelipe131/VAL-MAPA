@@ -1610,6 +1610,250 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Pivôs centrais de irrigação (ANA e Embrapa, por satélite: scripts/geo-pivos.mjs). Para cada pivô: o imóvel do CAR
+  // onde fica o centro, quem é pela base (cliente do VAL pela área vinculada, produtor da base pelo nome na área) e a
+  // outorga de irrigação mais perto (até 1,5 km). Escopo: municipios | lugar ou lat/lng + km | bbox (camada do mapa).
+  // ---------------------------------------------------------------------------------------------
+  let pivosDados = null
+  function pivosBase() {
+    if (pivosDados !== null) return pivosDados
+    try {
+      const d = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(dataDir, 'pivos-rs.json.gz'))).toString('utf8'))
+      const grade = new Map()
+      d.pivos.forEach((p, i) => { const k = `${Math.floor(p[0] / 0.1)}|${Math.floor(p[1] / 0.1)}`; if (!grade.has(k)) grade.set(k, []); grade.get(k).push(i) })
+      pivosDados = { ...d, grade }
+    } catch { pivosDados = false }
+    return pivosDados
+  }
+  function pivosNaCaixa([w, s, e, n]) {
+    const d = pivosBase(); if (!d) return []
+    const out = []
+    for (let x = Math.floor(w / 0.1); x <= Math.floor(e / 0.1); x++) for (let y = Math.floor(s / 0.1); y <= Math.floor(n / 0.1); y++)
+      for (const i of d.grade.get(`${x}|${y}`) || []) { const p = d.pivos[i]; if (p[0] >= w && p[0] <= e && p[1] >= s && p[1] <= n) out.push(i) }
+    return out
+  }
+  const anelPivo = p => { const a = []; for (let k = 0; k + 1 < p[6].length; k += 2) a.push([p[6][k], p[6][k + 1]]); return a }
+  async function pivosNaArea(f = {}) {
+    const b = carregar(), d = pivosBase()
+    if (!d) throw domainError('A base de pivôs ainda não foi gerada neste servidor (scripts/geo-pivos.mjs).', 503)
+    const ctx = await clientes(), P = prospectos()
+    let idx = [], escopo = '', centro = null, km = 0, cods = null
+    if (f.todos === true || f.todos === '1') { idx = d.pivos.map((_, i) => i); escopo = 'Rio Grande do Sul' }
+    else if (Array.isArray(f.bbox) && f.bbox.length === 4) { idx = pivosNaCaixa(f.bbox); escopo = 'área do mapa' }
+    else if (f.lugar || (f.lat !== undefined && f.lat !== '' && Number.isFinite(Number(f.lat)))) {
+      km = Math.min(100, Math.max(1, Number(f.km) || 30))
+      const { centros } = await centrosDoPedido({ lugar: f.lugar || '', municipio: f.municipio || '', lat: Number(f.lat), lng: Number(f.lng), todas_as_unidades: false })
+      centro = { ...centros[0], ...(f.nome && centros[0].tipo === 'ponto' ? { nome: String(f.nome).slice(0, 80) } : {}) }
+      escopo = `${km} km de ${centro.nome}`
+      const [x0, y0] = centro.ponto, dLng = km / (111.32 * Math.cos(y0 * Math.PI / 180)), dLat = km / 110.57
+      idx = pivosNaCaixa([x0 - dLng, y0 - dLat, x0 + dLng, y0 + dLat]).filter(i => kmReta(centro.ponto, d.pivos[i]) <= km)
+    } else {
+      const lista = Array.isArray(f.municipios) ? f.municipios : String(f.municipios || f.municipio || '').split(',').map(s => s.trim()).filter(Boolean)
+      cods = new Set(lista.map(m => codigoDe(b, m)).filter(cd => b.cab.municipios[cd]))
+      if (!cods.size) throw domainError('Diga os municípios ("entre São Luiz Gonzaga e São Miguel das Missões"), um raio ("a 30 km de Cruz Alta") ou aproxime o mapa.', 422)
+      escopo = [...cods].map(cd => b.cab.municipios[cd]).join(', ')
+      d.pivos.forEach((p, i) => { if (cods.has(p[3])) idx.push(i) })
+    }
+    const r2 = v => Math.round(v * 100) / 100
+    // potencial produtivo irrigado: área × produtividade de ano bom do município (IBGE), soja no verão e trigo no
+    // inverno; com água garantida o ano bom vira o normal. O ganho da irrigação é a diferença para o ano médio.
+    const potencialPivo = (ha, cod) => {
+      const m = b.mercado[b.cab.municipios[cod]] || {}, s = m.soja || {}, t = m.trigo || {}, mi = m.milho || {}
+      const sojaT = ha * (s.bom || 0), trigoT = ha * (t.bom || 0)
+      return { sojaT: Math.round(sojaT), trigoT: Math.round(trigoT), totalT: Math.round(sojaT + trigoT), milhoT: Math.round(ha * (mi.bom || 0)),
+        ganhoIrrigacaoT: Math.round(ha * (Math.max(0, (s.bom || 0) - (s.med || 0)) + Math.max(0, (t.bom || 0) - (t.med || 0)))), tHaSoja: Math.round((s.bom || 0) * 100) / 100, tHaTrigo: Math.round((t.bom || 0) * 100) / 100 }
+    }
+    const comDono = !f.leve
+    const itens = idx.map(i => {
+      const p = d.pivos[i], pt = [p[0], p[1]]
+      const rs = comDono ? buscarPonto(p[0], p[1], 0.05).dentro.map(x => x.r) : []
+      const car = rs.find(r => r.f === 'CAR' && !r.gem) || rs.find(r => r.f === 'CAR') || null, sig = rs.find(r => r.f !== 'CAR') || null, area = car || sig
+      let dono = null
+      if (area) {
+        const ids = [area.id, ...(area.parcelas || []), ...(sig && sig !== area ? [sig.id] : [])]
+        const vId = ids.map(id => ctx.vinc.get(id)?.[0]).find(Boolean)
+        if (vId) { const pv = ctx.produtores.find(x => x.id === vId); dono = { ref: 'v', id: vId, nome: pv?.name || ctx.nomes.get(vId) || vId, cliente: pv?.name || 'sim' } }
+        else { const pr = ids.map(id => P.porArea.get(id)).find(Boolean); if (pr) { const cl = ctx.clienteDe(pr); dono = { ref: 'p', id: pr.id, nome: pr.nome, tipo: pr.tipo, cliente: cl ? (cl.nome || 'sim') : '' } } }
+      }
+      // outorga de irrigação mais perto do centro do pivô (a captação costuma ficar na beira do rio ou do açude)
+      const dLat = 1.5 / 110.57, dLng = 1.5 / (111.32 * Math.cos(p[1] * Math.PI / 180))
+      let outorga = null
+      if (comDono) for (const o of outorgasNaCaixa([p[0] - dLng, p[1] - dLat, p[0] + dLng, p[1] + dLat])) {
+        if (!/irriga/i.test(o[3] || '')) continue
+        const k = kmReta(pt, [o[1], o[0]]); if (k <= 1.5 && (!outorga || k < outorga.km)) outorga = { km: r2(k), valida: Boolean(o[7]), validaAte: o[8] || '', origem: o[2] || '' }
+      }
+      const pos = centro ? rumoKm(centro.ponto, pt) : null
+      return { id: `pv:${i}`, lng: p[0], lat: p[1], ha: p[2], codigoIbge: p[3], municipio: b.cab.municipios[p[3]] || '', primeiroAno: p[4], ultimoAno: p[5], ativo: p[5] === d.ultimoLevantamento,
+        imovel: area ? { id: area.id, fonte: area.f, nome: area.nome || '', car: area.f === 'CAR' ? area.car : (area.lk ? b.porId.get(area.lk)?.car : '') || '', areaHa: r2(area.a || 0), matriculas: (area.mats?.length ? area.mats : area.mat ? [area.mat] : []).join(', ') } : null,
+        dono, outorga, potencial: potencialPivo(p[2], p[3]), ...(pos ? { km: pos.km, rumo: pos.rumo } : {}), mapa: linkMapa(p[1], p[0]), anel: anelPivo(p) }
+    }).sort((x, y) => y.ha - x.ha)
+    const soma = l => r2(l.reduce((s, x) => s + x.ha, 0)), somaPot = (l, k) => l.reduce((s, x) => s + (x.potencial[k] || 0), 0)
+    const porMun = new Map(); for (const x of itens) { const m = porMun.get(x.codigoIbge) || { codigoIbge: x.codigoIbge, municipio: x.municipio, pivos: 0, ha: 0, ativos: 0, potencialT: 0, ganhoIrrigacaoT: 0, lavouraVeraoHa: Math.round(b.mercado[x.municipio]?.verao || 0) }; m.pivos++; m.ha += x.ha; if (x.ativo) m.ativos++; m.potencialT += x.potencial.totalT; m.ganhoIrrigacaoT += x.potencial.ganhoIrrigacaoT; porMun.set(x.codigoIbge, m) }
+    // municípios pedidos sem nenhum pivô também aparecem (zero é resposta)
+    if (cods) for (const cd of cods) if (!porMun.has(cd)) porMun.set(cd, { codigoIbge: cd, municipio: b.cab.municipios[cd], pivos: 0, ha: 0, ativos: 0, potencialT: 0, ganhoIrrigacaoT: 0, lavouraVeraoHa: Math.round(b.mercado[b.cab.municipios[cd]]?.verao || 0) })
+    const porAno = new Map(); for (const x of itens) { const a = x.primeiroAno || 0; const v = porAno.get(a) || { ano: a, pivos: 0, ha: 0 }; v.pivos++; v.ha += x.ha; porAno.set(a, v) }
+    const donos = new Map(); for (const x of itens) if (x.dono) { const k = `${x.dono.ref}:${x.dono.id}`; const g = donos.get(k) || { ...x.dono, pivos: 0, ha: 0, municipios: new Set() }; g.pivos++; g.ha += x.ha; g.municipios.add(x.municipio); donos.set(k, g) }
+    return {
+      escopo, km, centro: centro ? { id: centro.id, nome: centro.nome, tipo: centro.rotulo, municipio: centro.municipio || '', lat: centro.ponto[1], lng: centro.ponto[0] } : null,
+      total: { pivos: itens.length, ha: soma(itens), ativos: itens.filter(x => x.ativo).length, haAtivos: soma(itens.filter(x => x.ativo)), comDono: itens.filter(x => x.dono).length, clientes: itens.filter(x => x.dono?.cliente).length,
+        outorgaValida: itens.filter(x => x.outorga?.valida).length, outorgaVencida: itens.filter(x => x.outorga && !x.outorga.valida).length, semOutorga: itens.filter(x => !x.outorga).length,
+        potencialT: somaPot(itens, 'totalT'), sojaT: somaPot(itens, 'sojaT'), trigoT: somaPot(itens, 'trigoT'), milhoT: somaPot(itens, 'milhoT'), ganhoIrrigacaoT: somaPot(itens, 'ganhoIrrigacaoT') },
+      porMunicipio: [...porMun.values()].map(m => ({ ...m, ha: r2(m.ha), irrigadoPct: m.lavouraVeraoHa ? Math.round(m.ha / m.lavouraVeraoHa * 1000) / 10 : null })).sort((x, y) => y.ha - x.ha),
+      porAno: [...porAno.values()].sort((x, y) => x.ano - y.ano).map(a => ({ ...a, ha: r2(a.ha) })),
+      donos: [...donos.values()].map(g => ({ ...g, ha: r2(g.ha), municipios: [...g.municipios] })).sort((x, y) => y.ha - x.ha),
+      itens, ultimoLevantamento: d.ultimoLevantamento, fonte: d.fonte
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Origem do grão de uma empresa (ou de uma unidade): modelo de gravidade (Huff). Cada imóvel com lavoura tende a
+  // entregar nos armazéns maiores e mais perto: a chance de ir para o armazém j é capacidade_j ÷ distância² sobre a soma
+  // de todos os armazéns da CONAB a até `alcance` km dele. O que a empresa recebe é, imóvel a imóvel, o potencial na
+  // safra média × a chance dela. É estimativa para orientar a prospecção: não é dado de entrega.
+  // ---------------------------------------------------------------------------------------------
+  const ORIGEM_ALCANCE = 60, ORIGEM_DMIN = 3
+  let gradeArmazens = null
+  const armazensNaCaixa = ([w, s, e, n]) => {
+    if (!gradeArmazens) { gradeArmazens = new Map(); armazensTodos().forEach((a, i) => { const k = `${Math.floor(a[1] / 0.1)}|${Math.floor(a[0] / 0.1)}`; if (!gradeArmazens.has(k)) gradeArmazens.set(k, []); gradeArmazens.get(k).push(i) }) }
+    const out = []
+    for (let x = Math.floor(w / 0.1); x <= Math.floor(e / 0.1); x++) for (let y = Math.floor(s / 0.1); y <= Math.floor(n / 0.1); y++) for (const i of gradeArmazens.get(`${x}|${y}`) || []) out.push(i)
+    return out
+  }
+  async function origemDoGrao(pd = {}) {
+    const b = carregar(), A = armazensTodos(), ctx = await clientes(), P = prospectos()
+    const alcance = Math.min(100, Math.max(15, Number(pd.km) || ORIGEM_ALCANCE))
+    const { centros, alternativas } = await centrosDoPedido({ lugar: pd.lugar || '', municipio: pd.municipio || '', todas_as_unidades: true })
+    const c0 = centros[0]
+    if (c0.tipo !== 'armazem') throw domainError(`A origem do grão sai dos armazéns da CONAB, e "${c0.nome}" não é um armazém com capacidade cadastrada. Diga o nome da empresa como está no armazém (ex.: "Cotrijal", "Viera Agrocereais").`, 422)
+    // as unidades: todas as da empresa; com município, só as dele
+    const C = armazensComNome()
+    const nossas = pd.municipio ? centros.filter(c => /^a:\d+$/.test(c.id)).map(c => Number(c.id.slice(2))) : C.filter(x => x.chave === c0.empresa).map(x => x.i)
+    const doGrupo = new Set(nossas), chave = i => C[i].chave
+    // imóveis a até `alcance` km de alguma unidade
+    const pts = nossas.map(i => [A[i][1], A[i][0]])
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), dLat = alcance / 110.57, dLng = alcance / (111.32 * Math.cos(ys[0] * Math.PI / 180))
+    const caixa = [Math.min(...xs) - dLng, Math.min(...ys) - dLat, Math.max(...xs) + dLng, Math.max(...ys) + dLat]
+    // a unidade mais perto e a chance de cada armazém saem por célula de ~2 km (~4 km para empresa com muitas
+    // unidades): o centro da célula vale para os imóveis dela, erro pequeno numa conta de até `alcance` km com
+    // distância mínima de 3 km; os concorrentes somam por célula no fim
+    const CEL = nossas.length > 10 ? 0.04 : 0.02, celulas = new Map(), unidCel = new Map()
+    const unidadeDaCelula = (gx, gy) => {
+      const k = `${gx}|${gy}`; let u = unidCel.get(k)
+      if (!u) { const pc = [(gx + 0.5) * CEL, (gy + 0.5) * CEL]; let dm = Infinity; u = { k: 0 }; pts.forEach((p, k2) => { const d = kmReta(p, pc); if (d < dm) { dm = d; u = { k: k2 } } }); unidCel.set(k, u) }
+      return u
+    }
+    const imoveis = []
+    for (const r of b.imoveis) {
+      if (r.dup || !r.c || !(r.pot?.med > 0)) continue
+      if (r.c[0] < caixa[0] || r.c[0] > caixa[2] || r.c[1] < caixa[1] || r.c[1] > caixa[3]) continue
+      const u = unidadeDaCelula(Math.floor(r.c[0] / CEL), Math.floor(r.c[1] / CEL)), dmin = kmReta(pts[u.k], r.c)
+      if (dmin <= alcance) imoveis.push({ r, dmin, perto: nossas[u.k] })
+    }
+    const celula = r => {
+      const gx = Math.floor(r.c[0] / CEL), gy = Math.floor(r.c[1] / CEL), k = `${gx}|${gy}`
+      let c = celulas.get(k)
+      if (!c) {
+        const pc = [(gx + 0.5) * CEL, (gy + 0.5) * CEL], m = alcance / 110.57, mx = alcance / (111.32 * Math.cos(pc[1] * Math.PI / 180))
+        let soma = 0; const pesos = []
+        for (const j of armazensNaCaixa([pc[0] - mx, pc[1] - m, pc[0] + mx, pc[1] + m])) { const a = A[j], d = kmReta(pc, [a[1], a[0]]); if (d > alcance) continue; const w = (a[2] || 0) / Math.max(ORIGEM_DMIN, d) ** 2; if (w > 0) { soma += w; pesos.push([j, w]) } }
+        const nossasP = soma ? pesos.filter(([j]) => doGrupo.has(j)).map(([j, w]) => [j, w / soma]) : []
+        c = { pesos: soma ? pesos.map(([j, w]) => [j, w / soma]) : [], nossas: nossasP, pNossa: nossasP.reduce((s, x) => s + x[1], 0), pot: 0 }
+        celulas.set(k, c)
+      }
+      return c
+    }
+    const porUnidade = new Map(nossas.map(i => [i, 0])), porMun = new Map(), porConc = new Map(), linhas = []
+    const passoF = alcance <= 30 ? 5 : 10, faixas = []; for (let a = 0; a < alcance; a += passoF) faixas.push({ deKm: a, ateKm: Math.min(alcance, a + passoF), t: 0, potencialT: 0 })
+    let total = 0, totalBom = 0, mercado = 0
+    for (const { r, dmin, perto } of imoveis) {
+      const c = celula(r); if (!c.pesos.length) continue
+      c.pot += r.pot.med
+      const pNossa = c.pNossa
+      for (const [j, pj] of c.nossas) porUnidade.set(j, porUnidade.get(j) + pj * r.pot.med)
+      const t = pNossa * r.pot.med
+      mercado += r.pot.med; total += t; totalBom += pNossa * (r.pot.bom || 0)
+      const m = porMun.get(r.mun) || { codigoIbge: r.mun, municipio: r.municipio, t: 0, potencialT: 0, imoveis: 0 }; m.t += t; m.potencialT += r.pot.med; m.imoveis++; porMun.set(r.mun, m)
+      const f = faixas[Math.min(faixas.length - 1, Math.floor(dmin / passoF))]; f.t += t; f.potencialT += r.pot.med
+      if (t > 0) linhas.push({ r, t, p: pNossa, dmin, perto })
+    }
+    for (const c of celulas.values()) if (c.pot) for (const [j, pj] of c.pesos) if (!doGrupo.has(j)) { const k = chave(j), x = porConc.get(k) || { nome: C[j].nome, dono: ROT_DONO[A[j][4]] || 'Empresa', t: 0, unidades: new Set() }; x.t += pj * c.pot; x.unidades.add(j); porConc.set(k, x) }
+    // distância que concentra metade e 80% do grão estimado
+    const porDist = [...linhas].sort((x, y) => x.dmin - y.dmin); let acum = 0, km50 = 0, km80 = 0
+    for (const l of porDist) { acum += l.t; if (!km50 && acum >= total * 0.5) km50 = l.dmin; if (!km80 && acum >= total * 0.8) { km80 = l.dmin; break } }
+    // quem entrega: os imóveis agrupados pelo dono (cliente do VAL, produtor da base ou o imóvel sem nome)
+    const grupos = new Map()
+    for (const l of linhas) {
+      const r = l.r, ids = [r.id, ...(r.parcelas || [])]
+      const vId = ids.map(id => ctx.vinc.get(id)?.[0]).find(Boolean), pr = !vId ? ids.map(id => P.porArea.get(id)).find(Boolean) : null
+      const k = vId ? `v:${vId}` : pr ? `p:${pr.id}` : `i:${r.id}`
+      const g = grupos.get(k) || (vId ? { ref: 'v', id: vId, nome: ctx.nomes.get(vId) || vId, cliente: ctx.nomes.get(vId) || 'sim', ponto: r.c } : pr ? { ref: 'p', id: pr.id, nome: pr.nome, cliente: ctx.clienteDe(pr)?.nome || '', ponto: pr.ponto || r.c } : { ref: 'i', id: r.id, nome: r.nome || 'Imóvel sem nome no CAR', cliente: '', ponto: r.c })
+      g.t = (g.t || 0) + l.t; g.potencialT = (g.potencialT || 0) + r.pot.med; g.imoveis = (g.imoveis || 0) + 1; g.municipio ||= r.municipio
+      g.areaHa = (g.areaHa || 0) + (r.a || 0); (g.ids ||= []).push(r.id)
+      if (g.km == null || l.dmin < g.km) { g.km = l.dmin; g.unidade = C[l.perto].nome + (A[l.perto][6] ? ` (${b.cab.municipios[A[l.perto][6]] || ''})` : '') }
+      grupos.set(k, g)
+    }
+    const r0 = v => Math.round(v), r1 = v => Math.round(v * 10) / 10
+    const cap = nossas.reduce((s, i) => s + (A[i][2] || 0), 0)
+    // os 300 que mais entregam: crédito rural vencendo nos próximos 6 meses (operação contada uma vez) e a unidade do
+    // VAL cadastrada mais perto, para o plano de ação
+    const cred = creditoBase(), hoje = hojeIso(), seisMeses = maisDias(hoje, 183)
+    const nossasVal = (await store.all('unidades')).filter(u => u.tipo === 'val' && Number.isFinite(u.lat) && Number.isFinite(u.lng))
+    const quem = [...grupos.values()].sort((x, y) => y.t - x.t).slice(0, 300).map(g => {
+      let credito = null
+      if (cred) {
+        const ops = new Map()
+        for (const id of g.ids) { const r = b.porId.get(id), car = r?.f === 'CAR' ? r.car : r?.lk ? b.porId.get(r.lk)?.car : ''; for (const o of (car && cred.porCar[normCar(car)]) || []) if (o[1] >= hoje && o[1] <= seisMeses) ops.set(o[7], o) }
+        if (ops.size) { const l = [...ops.values()]; credito = { operacoes: l.length, valor: r0(l.reduce((s, o) => s + (o[5] || 0), 0)), primeiroVencimento: l.map(o => o[1]).sort()[0] } }
+      }
+      const nv = g.ponto && nossasVal.length ? nossasVal.map(u => ({ u, ...rumoKm(g.ponto, [u.lng, u.lat]) })).sort((x, y) => x.km - y.km)[0] : null
+      const { ids: _i, ...resto } = g
+      return { ...resto, t: r0(g.t), potencialT: r0(g.potencialT), areaHa: r0(g.areaHa || 0), chancePct: g.potencialT ? Math.round(g.t / g.potencialT * 100) : 0, km: r1(g.km), credito,
+        ...(nv ? { nossaUnidade: nv.u.nome, kmNossaUnidade: nv.km } : {}), imovelPrincipal: g.ids[0] }
+    })
+    return {
+      empresa: c0.nome, dono: c0.rotulo, alcanceKm: alcance, alternativas: (alternativas || []).filter(a => a.empresa !== c0.empresa).slice(0, 4).map(a => ({ nome: a.nome, municipio: a.municipio || '' })),
+      unidades: nossas.map(i => ({ id: `a:${i}`, nome: C[i].nome, municipio: b.cab.municipios[A[i][6]] || '', lat: A[i][0], lng: A[i][1], capacidadeT: r0(A[i][2] || 0), recebeT: r0(porUnidade.get(i) || 0) })).sort((x, y) => y.capacidadeT - x.capacidadeT),
+      capacidadeT: r0(cap), estimativaT: r0(total), estimativaAnoBomT: r0(totalBom), giro: cap ? Math.round(total / cap * 100) / 100 : null, mercadoT: r0(mercado), fatiaPct: mercado ? r1(total / mercado * 100) : 0, km50: r1(km50), km80: r1(km80),
+      porMunicipio: [...porMun.values()].map(m => ({ ...m, t: r0(m.t), potencialT: r0(m.potencialT), fatiaPct: m.potencialT ? r1(m.t / m.potencialT * 100) : 0 })).filter(m => m.t >= 1).sort((x, y) => y.t - x.t),
+      porFaixa: faixas.map(f => ({ ...f, t: r0(f.t), potencialT: r0(f.potencialT), pct: total ? Math.round(f.t / total * 100) : 0 })),
+      concorrentes: [...porConc.values()].map(x => ({ nome: x.nome, dono: x.dono, unidades: x.unidades.size, capacidadeT: r0([...x.unidades].reduce((s, j) => s + (A[j][2] || 0), 0)), t: r0(x.t), pct: mercado ? r1(x.t / mercado * 100) : 0 })).sort((x, y) => y.t - x.t).slice(0, 12),
+      quem, clientesVal: quem.filter(x => x.cliente), totalImoveis: linhas.length, nossasUnidades: nossasVal.length,
+      modelo: { alcanceKm: alcance, distanciaMinimaKm: ORIGEM_DMIN, expoente: 2, potencial: 'safra média (IBGE) da lavoura de cada imóvel' }
+    }
+  }
+
+  // Plano de ação para atender os produtores da área de um concorrente: quem defender, quem conquistar, o que fazer,
+  // quando (o crédito rural vencendo adianta a visita) e as metas. Prioridade A: nossos clientes na área dele;
+  // B: grão dividido (chance do concorrente abaixo de 25%: numa região com muitos armazéns, ninguém passa muito disso)
+  // e muito potencial; C: dividido, menor; D: um quarto ou mais do grão tende a ir para ele.
+  const PRIORIDADES = {
+    A: { titulo: 'Defender', descricao: 'clientes do VAL na área do concorrente' },
+    B: { titulo: 'Conquistar primeiro', descricao: 'grão dividido entre armazéns e potencial alto (1.000 t ou mais na safra média)' },
+    C: { titulo: 'Conquistar aos poucos', descricao: 'grão dividido, potencial menor' },
+    D: { titulo: 'Relacionamento de longo prazo', descricao: 'um quarto ou mais do grão tende a ir para o concorrente' }
+  }
+  function planoDeAcao(o) {
+    const itens = o.quem.filter(q => q.t >= 30).map(q => {
+      const dividido = q.chancePct < 25, perto = q.km <= 10
+      const prioridade = q.cliente ? 'A' : dividido && q.potencialT >= 1000 ? 'B' : dividido ? 'C' : 'D'
+      const acao = { A: 'Visita de relacionamento; rever condições de recebimento, frete e armazenagem antes da colheita.',
+        B: 'Visita comercial com proposta de recebimento e frete; mostrar a unidade mais perto.',
+        C: 'Contato do consultor e oferta de insumos ou recebimento de parte da safra.',
+        D: perto ? 'Fica perto da unidade do concorrente: relacionamento, assistência técnica e insumos.' : 'Abordar com diferencial (preço, frete, prazo de pagamento).' }[prioridade]
+      const quando = q.credito?.primeiroVencimento ? `antes de ${dataBr(q.credito.primeiroVencimento)} (vence o custeio)` : { A: 'nas próximas 2 semanas', B: 'nas próximas 4 semanas', C: 'neste trimestre', D: 'no próximo semestre' }[prioridade]
+      return { ...q, prioridade, acao, quando }
+    }).sort((x, y) => x.prioridade.localeCompare(y.prioridade) || (y.credito ? 1 : 0) - (x.credito ? 1 : 0) || y.t - x.t)
+    const resumo = Object.entries(PRIORIDADES).map(([k, p]) => { const l = itens.filter(x => x.prioridade === k); return { prioridade: k, ...p, produtores: l.length, t: l.reduce((s, x) => s + x.t, 0), potencialT: l.reduce((s, x) => s + x.potencialT, 0), comCreditoVencendo: l.filter(x => x.credito).length } })
+    const contestavel = resumo.filter(r => r.prioridade === 'B' || r.prioridade === 'C').reduce((s, r) => s + r.t, 0)
+    const metas = [
+      ...(resumo[0].produtores ? [`Manter ${resumo[0].produtores === 1 ? 'o cliente' : `os ${resumo[0].produtores} clientes`} do VAL da área (${Math.round(resumo[0].t).toLocaleString('pt-BR')} t que hoje tendem a ir para o concorrente).`] : []),
+      `Trazer 10% do grão disputado (prioridades B e C): ${Math.round(contestavel * 0.1).toLocaleString('pt-BR')} t por safra média.`,
+      `Visitar as prioridades A e B em até 4 semanas, começando por quem tem crédito vencendo.`
+    ]
+    return { prioridades: resumo, metas, itens }
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Roteiro de visitas: os produtores do raio escolhidos pelos filtros (os de maior potencial, ou os clientes do VAL
   // mais perto) na ordem mais curta a partir da unidade, ida e volta, com km e tempo estimados e os links de navegação.
   // Pedido: lugar/municipio ou lat/lng, km, paradas (até 20), quem=base|clientes, nc, tp, potMin, areaMin, volta=0,
@@ -1626,7 +1870,20 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     // com credito=1: as paradas são quem tem mais crédito rural vencendo na janela (de/ate, finalidade, produto)
     const porCredito = pd.credito === '1' || pd.credito === true
     const cred = porCredito ? await vencimentosCredito({ lat: c.ponto[1], lng: c.ponto[0], nome: c.nome, km, de: pd.de, ate: pd.ate, finalidade: pd.finalidade || '', produto: pd.produto || '', nc, soClientes }) : null
-    const escolhidos = cred
+    // ids=p:…,v:…,i:… (vindos do plano de ação): as paradas são exatamente esses produtores ou imóveis
+    const porIds = pd.ids ? String(pd.ids).split(',').map(s => s.trim()).filter(Boolean).slice(0, 20) : null
+    const escolhidosIds = porIds ? await (async () => {
+      const b = carregar(), P = prospectos(), ctx = await clientes(), links = await vinculos()
+      return porIds.map(ref => {
+        const tp = ref.slice(0, 1), id = ref.slice(2)
+        if (tp === 'p') { const pr = P.porId.get(id); const cl = pr && ctx.clienteDe(pr); return pr?.ponto ? { ref: 'p', id, nome: pr.nome, tipo: pr.tipo, municipio: b.cab.municipios[pr.mun] || '', ponto: pr.ponto, cliente: cl ? (cl.nome || 'sim') : '' } : null }
+        if (tp === 'v') { const pv = ctx.produtores.find(x => x.id === id); if (!pv) return null; const pt = Number.isFinite(pv.lat) && Number.isFinite(pv.lng) ? [pv.lng, pv.lat] : links.filter(l => l.producerId === id).map(l => b.porId.get(l.imovelId)?.c).find(Boolean); return pt ? { ref: 'v', id, nome: pv.name, tipo: 'cliente', municipio: pv.municipality || '', ponto: pt, cliente: 'sim' } : null }
+        if (tp === 'i') { const r = b.porId.get(id); return r?.c ? { ref: 'i', id, nome: r.nome || 'Imóvel sem nome no CAR', tipo: 'imovel', municipio: r.municipio, ponto: r.c, cliente: '' } : null }
+        return null
+      }).filter(Boolean)
+    })() : null
+    const escolhidos = escolhidosIds ? escolhidosIds
+      : cred
       ? cred.itens.filter(x => x.ponto).slice(0, n).map(x => ({ ref: x.ref, id: x.id, nome: x.nome, tipo: x.tipo, municipio: x.municipio, ponto: x.ponto, cliente: x.cliente, creditoVencendo: x.valor, vence: x.primeiroVencimento, produtosCredito: x.produtos }))
       : soClientes
         ? r.clientesVal.slice(0, n).map(x => ({ ref: 'v', id: x.id, nome: x.nome, tipo: 'cliente', municipio: x.municipio, ponto: x.ponto, cliente: 'sim', relacionamento: x.relacionamento || '' }))
@@ -1642,13 +1899,14 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       return { ordem: i + 1, ...x, lat, lng, kmDaSaida: r1(kmReta(c.ponto, x.ponto)), kmTrecho: r1(m.trechos[i].kmTrecho), kmAcumulado: r1(m.trechos[i].kmAcumulado), chegadaMin, chegada: horasTxt(chegadaMin), mapa: linkMapa(lat, lng) }
     })
     const fmtN = v => Math.round(v).toLocaleString('pt-BR')
-    const criterio = cred ? `os ${paradas.length} com mais crédito rural vencendo de ${dataBr(cred.de)} a ${dataBr(cred.ate)}${pd.finalidade || pd.produto ? ` (${[pd.finalidade, pd.produto].filter(Boolean).join(' de ')})` : ''}, a até ${km} km${nc ? ', que ainda não são clientes' : soClientes ? ', só clientes do VAL' : ''}`
+    const criterio = escolhidosIds ? `os ${paradas.length} produtores escolhidos${pd.criterio ? ` (${String(pd.criterio).slice(0, 120)})` : ''}`
+      : cred ? `os ${paradas.length} com mais crédito rural vencendo de ${dataBr(cred.de)} a ${dataBr(cred.ate)}${pd.finalidade || pd.produto ? ` (${[pd.finalidade, pd.produto].filter(Boolean).join(' de ')})` : ''}, a até ${km} km${nc ? ', que ainda não são clientes' : soClientes ? ', só clientes do VAL' : ''}`
       : soClientes ? `os ${paradas.length} clientes do VAL mais perto, a até ${km} km`
       : `os ${paradas.length} de maior potencial a até ${km} km${nc ? ' que ainda não são clientes' : ''}${pd.tp === 'empresa' ? ', só empresas' : pd.tp === 'pessoa' ? ', só pessoas' : ''}${Number(pd.areaMin) ? `, acima de ${fmtN(pd.areaMin)} ha` : ''}${Number(pd.potMin) ? `, acima de ${fmtN(pd.potMin)} t` : ''}`
     return {
       inicio: { id: c.id, nome: c.nome, tipo: c.rotulo, municipio: c.municipio || '', lat: r6(c.ponto[1]), lng: r6(c.ponto[0]), ...(c.alerta ? { alerta: c.alerta } : {}) },
       alternativas: (alternativas || []).slice(0, 4).map(a => ({ nome: a.nome, municipio: a.municipio || '' })),
-      km, criterio, soClientes, porCredito, voltar, minutosPorVisita: minVisita, candidatos: cred ? cred.itens.length : soClientes ? r.clientesVal.length : r.total, paradas,
+      km, criterio, soClientes, porCredito, voltar, minutosPorVisita: minVisita, candidatos: escolhidosIds ? escolhidosIds.length : cred ? cred.itens.length : soClientes ? r.clientesVal.length : r.total, paradas,
       ...(cred ? { creditoVencendo: paradas.reduce((s, x) => s + (x.creditoVencendo || 0), 0) } : {}),
       voltaKm: r1(m.voltaKm), totalKm: r1(m.totalKm), minutosEstrada: Math.round(m.minutosEstrada), minutosVisitas: Math.round(m.minutosVisitas), minutosTotal: Math.round(m.minutosTotal),
       potencialT: paradas.reduce((s, x) => s + (x.potencialT || 0), 0),
@@ -1880,8 +2138,114 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       'Content-Disposition': `attachment; filename="${nomeArq}.${formato}"; filename*=UTF-8''${encodeURIComponent(`${nomeArq}.${formato}`)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
     return response.end(corpo)
   }
+  const cabecalhoArquivo = (response, formato, nomeArq) => response.writeHead(200, formato === 'pdf' ? { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
+    : { 'Content-Type': formato === 'csv' ? 'text/csv; charset=utf-8' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="${nomeArq}.${formato}"; filename*=UTF-8''${encodeURIComponent(`${nomeArq}.${formato}`)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
+  const COLS_PAR = [{ titulo: 'Item', chave: 'item', largura: 34 }, { titulo: 'Valor', chave: 'valor', largura: 110 }]
+  const tBr = v => `${Math.round(v || 0).toLocaleString('pt-BR')} t`, haBr = v => `${(Math.round((v || 0) * 10) / 10).toLocaleString('pt-BR')} ha`
+  const OUTORGA_TXT = o => (o ? `${o.valida ? 'válida' : 'vencida'} (a ${String(o.km).replace('.', ',')} km)` : 'sem outorga a até 1,5 km')
+
+  // pivôs centrais em arquivo: Excel (Resumo, Municípios, Pivôs, Donos), CSV dos pivôs e página para PDF
+  async function enviarPivos(response, pd, formato) {
+    const d = await pivosNaArea({ municipios: pd.municipio || '', lugar: pd.lugar || '', km: pd.km, lat: pd.lat, lng: pd.lng, nome: pd.nome || '', todos: pd.todos === '1' }), t = d.total
+    const titulo = `Pivôs centrais: ${d.escopo}`, subtitulo = `ANA e Embrapa, levantamentos por satélite até ${d.ultimoLevantamento} · potencial irrigado = área × produtividade de ano bom do município (soja no verão e trigo no inverno)`
+    const resumo = `${t.pivos} pivôs com ${haBr(t.ha)} irrigados (${t.ativos} no levantamento de ${d.ultimoLevantamento}); potencial de ${tBr(t.potencialT)} por ano (${tBr(t.sojaT)} de soja e ${tBr(t.trigoT)} de trigo), ${tBr(t.ganhoIrrigacaoT)} a mais que no ano médio graças à irrigação. ${t.comDono} pivôs em imóvel com dono conhecido na base; ${t.outorgaValida} com outorga de irrigação válida perto.`
+    const notas = [d.fonte + '.', 'O pivô que não aparece no último levantamento pode ter sido desativado ou estar fora de uso na data da imagem. O dono é pista da base (área vinculada ao cliente do VAL ou nome na parcela): confirme no campo.',
+      'Outorga: a captação de irrigação (ANA/SEMA) mais perto do centro do pivô, a até 1,5 km.']
+    const nomeArq = `val-pivos-${slugArq(d.escopo)}-${new Date().toISOString().slice(0, 10)}`
+    const linhas = d.itens.map(x => ({ municipio: x.municipio, ha: x.ha, primeiroAno: x.primeiroAno, ultimoAno: x.ultimoAno, ativoTxt: x.ativo ? 'sim' : 'não', sojaT: x.potencial.sojaT, trigoT: x.potencial.trigoT, totalT: x.potencial.totalT, milhoT: x.potencial.milhoT, ganhoT: x.potencial.ganhoIrrigacaoT,
+      car: x.imovel?.car || '', imovel: x.imovel?.nome || (x.imovel ? 'sem nome' : ''), matriculas: x.imovel?.matriculas || '', dono: x.dono?.nome || '', quem: x.dono ? ROT_DONO_CRED[x.dono.ref] : '', cliente: x.dono?.cliente || '', outorga: OUTORGA_TXT(x.outorga),
+      km: x.km ?? null, lat: x.lat, lng: x.lng, mapa: x.mapa, latlng: `${x.lat.toFixed(5)}, ${x.lng.toFixed(5)}` }))
+    if (formato === 'pdf') {
+      cabecalhoArquivo(response, 'pdf')
+      const cols = [{ titulo: 'Município', chave: 'municipio' }, { titulo: 'Área (ha)', chave: 'ha', tipo: 'numero' }, { titulo: 'Desde', chave: 'primeiroAno', classe: 'nw' }, { titulo: `Em ${d.ultimoLevantamento}`, chave: 'ativoTxt', classe: 'nw' },
+        { titulo: 'Potencial (t/ano)', chave: 'totalT', tipo: 'numero' }, { titulo: 'Imóvel', chave: 'imovel' }, { titulo: 'Dono (pista)', chave: 'dono' }, { titulo: 'Cliente do VAL', chave: 'cliente' }, { titulo: 'Outorga', chave: 'outorga' }, { titulo: 'Latitude, longitude', chave: 'latlng', classe: 'cod nw' }, { titulo: 'Mapa', chave: 'mapa', tipo: 'link' }]
+      return response.end(paginaPdf({ titulo, subtitulo, resumo,
+        kpis: [['Pivôs', t.pivos], ['Hectares irrigados', haBr(t.ha)], [`No levantamento de ${d.ultimoLevantamento}`, t.ativos], ['Potencial por ano', tBr(t.potencialT)], ['Ganho da irrigação', tBr(t.ganhoIrrigacaoT)], ['Outorga válida perto', t.outorgaValida]],
+        secoes: [{ titulo: 'Por município', pares: d.porMunicipio.slice(0, 14).map(m => [m.municipio, `${m.pivos} pivôs · ${haBr(m.ha)} · ${tBr(m.potencialT)}${m.irrigadoPct != null ? ` · ${String(m.irrigadoPct).replace('.', ',')}% da lavoura de verão` : ''}`]) },
+          { titulo: 'Quando foram instalados (primeiro levantamento)', pares: d.porAno.filter(a => a.ano).map(a => [String(a.ano), `${a.pivos} pivôs · ${haBr(a.ha)}`]) },
+          ...(d.donos.length ? [{ titulo: 'Quem tem mais pivôs (pista da base)', itens: d.donos.slice(0, 10).map(g => `${g.nome}: ${g.pivos} pivôs, ${haBr(g.ha)}${g.cliente ? ' · cliente do VAL' : ''}`) }] : [])],
+        tituloTabela: `Pivôs (${linhas.length})`, colunas: cols, linhas: linhas.slice(0, 1500), notas }))
+    }
+    const colunas = [{ titulo: 'Município', chave: 'municipio', largura: 20 }, { titulo: 'Área (ha)', chave: 'ha', tipo: 'numero', largura: 10 }, { titulo: 'Primeiro levantamento', chave: 'primeiroAno', tipo: 'numero', largura: 12 }, { titulo: 'Último levantamento', chave: 'ultimoAno', tipo: 'numero', largura: 12 },
+      { titulo: `No levantamento de ${d.ultimoLevantamento}`, chave: 'ativoTxt', largura: 12 }, { titulo: 'Soja ano bom (t)', chave: 'sojaT', tipo: 'numero', largura: 12 }, { titulo: 'Trigo ano bom (t)', chave: 'trigoT', tipo: 'numero', largura: 12 }, { titulo: 'Potencial por ano (t)', chave: 'totalT', tipo: 'numero', largura: 13 },
+      { titulo: 'Milho no verão (t, alternativa)', chave: 'milhoT', tipo: 'numero', largura: 14 }, { titulo: 'Ganho da irrigação (t)', chave: 'ganhoT', tipo: 'numero', largura: 13 }, { titulo: 'CAR do imóvel', chave: 'car', largura: 44 }, { titulo: 'Imóvel', chave: 'imovel', largura: 28 }, { titulo: 'Matrícula(s)', chave: 'matriculas', largura: 16 },
+      { titulo: 'Dono (pista)', chave: 'dono', largura: 30 }, { titulo: 'Quem é', chave: 'quem', largura: 16 }, { titulo: 'Cliente do VAL', chave: 'cliente', largura: 18 }, { titulo: 'Outorga de irrigação', chave: 'outorga', largura: 26 },
+      ...(d.centro ? [{ titulo: 'Distância (km)', chave: 'km', tipo: 'numero', largura: 11 }] : []), { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 12 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 12 }, { titulo: 'Google Maps', chave: 'mapa', tipo: 'link', largura: 44 }]
+    let corpo
+    if (formato === 'csv') corpo = planilhaCsv({ colunas, linhas })
+    else {
+      const res = [{ secao: true, item: titulo, valor: subtitulo }, { item: 'Resumo', valor: resumo }, { secao: true, item: 'Quando foram instalados', valor: '' }, ...d.porAno.filter(a => a.ano).map(a => ({ item: String(a.ano), valor: `${a.pivos} pivôs, ${haBr(a.ha)}` })), { secao: true, item: 'Notas', valor: '' }, ...notas.map(n => ({ item: '', valor: n }))]
+      corpo = planilhaXlsx({ abas: [{ titulo: 'Resumo', colunas: COLS_PAR, linhas: res },
+        { titulo: 'Municípios', colunas: [{ titulo: 'Município', chave: 'municipio', largura: 24 }, { titulo: 'Pivôs', chave: 'pivos', tipo: 'numero', largura: 8 }, { titulo: `No levantamento de ${d.ultimoLevantamento}`, chave: 'ativos', tipo: 'numero', largura: 12 }, { titulo: 'Área irrigada (ha)', chave: 'ha', tipo: 'numero', largura: 14 },
+          { titulo: 'Lavoura de verão IBGE (ha)', chave: 'lavouraVeraoHa', tipo: 'numero', largura: 14 }, { titulo: 'Irrigado (% da lavoura de verão)', chave: 'irrigadoPct', tipo: 'numero', largura: 14 }, { titulo: 'Potencial irrigado por ano (t)', chave: 'potencialT', tipo: 'numero', largura: 16 }, { titulo: 'Ganho da irrigação (t)', chave: 'ganhoIrrigacaoT', tipo: 'numero', largura: 14 }], linhas: d.porMunicipio },
+        { titulo: 'Pivôs', colunas, linhas },
+        { titulo: 'Donos', colunas: [{ titulo: 'Dono (pista)', chave: 'nome', largura: 34 }, { titulo: 'Quem é', chave: 'quem', largura: 16 }, { titulo: 'Pivôs', chave: 'pivos', tipo: 'numero', largura: 8 }, { titulo: 'Área (ha)', chave: 'ha', tipo: 'numero', largura: 10 }, { titulo: 'Municípios', chave: 'munTxt', largura: 30 }, { titulo: 'Cliente do VAL', chave: 'cliente', largura: 18 }],
+          linhas: d.donos.map(g => ({ ...g, quem: ROT_DONO_CRED[g.ref], munTxt: g.municipios.join(', ') })) }] })
+    }
+    cabecalhoArquivo(response, formato, nomeArq)
+    return response.end(corpo)
+  }
+
+  // análise de concorrente: unidades, de onde vem o grão, quem disputa a região, produtores perto das unidades e o
+  // plano de ação para atendimento (com o roteiro da primeira semana). PDF de relatório e Excel com as tabelas.
+  async function analiseConcorrente(pd) {
+    const o = await origemDoGrao(pd), plano = planoDeAcao(o)
+    // roteiro da primeira semana: as 8 primeiras do plano (A, B e C), saindo da unidade do VAL mais perto da maior
+    // unidade do concorrente, ou da região dela
+    const principal = o.unidades[0], nossas = (await store.all('unidades')).filter(u => u.tipo === 'val' && Number.isFinite(u.lat))
+    const saida = nossas.map(u => ({ u, km: kmReta([principal.lng, principal.lat], [u.lng, u.lat]) })).sort((x, y) => x.km - y.km)[0]
+    const semana = plano.itens.filter(x => x.prioridade !== 'D' && x.ponto).slice(0, 8)
+    const qs = new URLSearchParams({ formato: 'pdf', tipo: 'roteiro', ...(saida && saida.km <= 100 ? { lat: String(saida.u.lat), lng: String(saida.u.lng), nome: saida.u.nome } : { lat: String(principal.lat), lng: String(principal.lng), nome: `região de ${principal.nome}${principal.municipio ? ` (${principal.municipio})` : ''}` }),
+      km: '100', ids: semana.map(x => `${x.ref}:${x.id}`).join(','), criterio: `plano de ação contra ${o.empresa}` })
+    return { o, plano, roteiroUrl: semana.length ? `/api/geo/val/arquivo?${qs.toString()}` : '' }
+  }
+  async function enviarConcorrente(response, pd, formato) {
+    const { o, plano, roteiroUrl } = await analiseConcorrente(pd)
+    const titulo = `Análise de concorrente: ${o.empresa}`, subtitulo = `${o.unidades.length} ${o.unidades.length === 1 ? 'unidade' : 'unidades'} com ${tBr(o.capacidadeT)} de capacidade (CONAB) · região de até ${o.alcanceKm} km`
+    const resumo = `Pelo modelo de gravidade, ${o.empresa} recebe perto de ${tBr(o.estimativaT)} por safra média (${tBr(o.estimativaAnoBomT)} em ano bom), ${String(o.giro ?? '—').replace('.', ',')} vez a capacidade. Metade do grão vem de até ${String(o.km50).replace('.', ',')} km das unidades e 80% de até ${String(o.km80).replace('.', ',')} km; a empresa fica com ${String(o.fatiaPct).replace('.', ',')}% do grão da região. ${o.clientesVal.length ? (o.clientesVal.length === 1 ? '1 cliente do VAL está na área dela.' : `${o.clientesVal.length} clientes do VAL estão na área dela.`) : 'Nenhum cliente do VAL aparece na área dela.'}`
+    const notas = ['Modelo de gravidade (Huff): cada imóvel tende a entregar nos armazéns maiores e mais perto, na proporção capacidade ÷ distância² entre todos os armazéns da CONAB a até ' + o.alcanceKm + ' km dele. É estimativa para orientar a prospecção, não dado de entrega. Potencial: safra média (IBGE) da lavoura de cada imóvel.',
+      'Nomes de produtores são pistas de cadastros públicos (SIGEF, CONAB, CNPJ, outorga): confirme com o produtor. Crédito vencendo: operações do SICOR nos CARs dele nos próximos 6 meses.']
+    const nomeArq = `val-concorrente-${slugArq(o.empresa)}-${new Date().toISOString().slice(0, 10)}`
+    const linhaPlano = x => ({ ...x, quemTxt: ROT_DONO_CRED[x.ref], credTxt: x.credito ? `${realBr(x.credito.valor)} até ${dataBr(x.credito.primeiroVencimento)}` : '', lat: x.ponto ? Math.round(x.ponto[1] * 1e6) / 1e6 : null, lng: x.ponto ? Math.round(x.ponto[0] * 1e6) / 1e6 : null, mapa: x.ponto ? linkMapa(x.ponto[1], x.ponto[0]) : '' })
+    const itens = plano.itens.map(linhaPlano)
+    if (formato === 'pdf') {
+      cabecalhoArquivo(response, 'pdf')
+      const cols = [{ titulo: 'Prior.', chave: 'prioridade', classe: 'nw' }, { titulo: 'Produtor', chave: 'nome' }, { titulo: 'Município', chave: 'municipio' }, { titulo: 'Potencial (t)', chave: 'potencialT', tipo: 'numero' }, { titulo: 'Vai p/ concorrente (t)', chave: 't', tipo: 'numero' },
+        { titulo: 'Chance', chave: 'chanceTxt', classe: 'nw' }, { titulo: 'Km da unidade dele', chave: 'km', tipo: 'numero' }, ...(o.nossasUnidades ? [{ titulo: 'Km da nossa', chave: 'kmNossaUnidade', tipo: 'numero' }] : []), { titulo: 'Crédito vencendo', chave: 'credTxt' }, { titulo: 'Ação', chave: 'acao' }, { titulo: 'Quando', chave: 'quando' }, { titulo: 'Mapa', chave: 'mapa', tipo: 'link' }]
+      return response.end(paginaPdf({ titulo, subtitulo, resumo,
+        kpis: [['Unidades', o.unidades.length], ['Capacidade', tBr(o.capacidadeT)], ['Grão por safra média', tBr(o.estimativaT)], ['Metade do grão até', `${String(o.km50).replace('.', ',')} km`], ['Fatia da região', `${String(o.fatiaPct).replace('.', ',')}%`], ['Clientes do VAL na área', o.clientesVal.length]],
+        secoes: [
+          { titulo: 'Unidades', itens: o.unidades.map(u => `${u.municipio || u.nome}: ${tBr(u.capacidadeT)} de capacidade, ~${tBr(u.recebeT)} por safra`) },
+          { titulo: 'De onde vem o grão (por município)', pares: o.porMunicipio.slice(0, 10).map(m => [m.municipio, `${tBr(m.t)} · ${String(m.fatiaPct).replace('.', ',')}% do grão do município na região`]) },
+          { titulo: 'Por distância das unidades', pares: o.porFaixa.filter(f => f.t).map(f => [`${f.deKm}–${f.ateKm} km`, `${f.pct}% · ${tBr(f.t)}`]) },
+          { titulo: 'Quem disputa a mesma região', itens: o.concorrentes.slice(0, 8).map(c => `${c.nome} (${c.dono.toLowerCase()}, ${c.unidades} un.): ${String(c.pct).replace('.', ',')}% · ${tBr(c.t)}`) },
+          { titulo: 'Plano de ação: prioridades', pares: plano.prioridades.map(p => [`${p.prioridade}. ${p.titulo}`, `${p.produtores} ${p.produtores === 1 ? 'produtor' : 'produtores'} · ${tBr(p.t)} para o concorrente${p.comCreditoVencendo ? ` · ${p.comCreditoVencendo} com crédito vencendo` : ''}`]) },
+          { titulo: 'Metas', itens: plano.metas, ...(roteiroUrl ? { links: [{ rotulo: 'Roteiro da primeira semana (PDF)', url: roteiroUrl }] } : {}) }
+        ],
+        tituloTabela: `Plano de ação para atendimento (${Math.min(itens.length, 150)} de ${itens.length})`, colunas: cols, linhas: itens.slice(0, 150).map(x => ({ ...x, chanceTxt: `${x.chancePct}%` })), notas }))
+    }
+    const colPlano = [{ titulo: 'Prioridade', chave: 'prioridade', largura: 9 }, { titulo: 'Produtor', chave: 'nome', largura: 34 }, { titulo: 'Quem é', chave: 'quemTxt', largura: 16 }, { titulo: 'Cliente do VAL', chave: 'cliente', largura: 18 }, { titulo: 'Município', chave: 'municipio', largura: 20 },
+      { titulo: 'Área (ha)', chave: 'areaHa', tipo: 'numero', largura: 10 }, { titulo: 'Potencial safra média (t)', chave: 'potencialT', tipo: 'numero', largura: 14 }, { titulo: 'Estimativa para o concorrente (t)', chave: 't', tipo: 'numero', largura: 16 }, { titulo: 'Chance do concorrente (%)', chave: 'chancePct', tipo: 'numero', largura: 12 },
+      { titulo: 'Unidade dele mais perto', chave: 'unidade', largura: 30 }, { titulo: 'Km da unidade dele', chave: 'km', tipo: 'numero', largura: 11 }, { titulo: 'Unidade do VAL mais perto', chave: 'nossaUnidade', largura: 24 }, { titulo: 'Km da nossa', chave: 'kmNossaUnidade', tipo: 'numero', largura: 11 },
+      { titulo: 'Crédito vencendo (6 meses)', chave: 'credTxt', largura: 24 }, { titulo: 'Ação', chave: 'acao', largura: 60 }, { titulo: 'Quando', chave: 'quando', largura: 30 }, { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 12 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 12 }, { titulo: 'Google Maps', chave: 'mapa', tipo: 'link', largura: 44 }]
+    let corpo
+    if (formato === 'csv') corpo = planilhaCsv({ colunas: colPlano, linhas: itens })
+    else {
+      const res = [{ secao: true, item: titulo, valor: subtitulo }, { item: 'Resumo', valor: resumo }, { secao: true, item: 'Plano de ação', valor: '' }, ...plano.prioridades.map(p => ({ item: `${p.prioridade}. ${p.titulo}`, valor: `${p.descricao}: ${p.produtores} produtores, ${tBr(p.t)} para o concorrente` })),
+        { secao: true, item: 'Metas', valor: '' }, ...plano.metas.map(m => ({ item: '', valor: m })), { secao: true, item: 'Notas', valor: '' }, ...notas.map(n => ({ item: '', valor: n }))]
+      corpo = planilhaXlsx({ abas: [{ titulo: 'Resumo', colunas: COLS_PAR, linhas: res },
+        { titulo: 'Plano de ação', colunas: colPlano, linhas: itens },
+        { titulo: 'Unidades', colunas: [{ titulo: 'Unidade', chave: 'nome', largura: 34 }, { titulo: 'Município', chave: 'municipio', largura: 20 }, { titulo: 'Capacidade (t)', chave: 'capacidadeT', tipo: 'numero', largura: 13 }, { titulo: 'Grão estimado por safra média (t)', chave: 'recebeT', tipo: 'numero', largura: 16 }, { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 12 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 12 }], linhas: o.unidades },
+        { titulo: 'Municípios', colunas: [{ titulo: 'Município', chave: 'municipio', largura: 24 }, { titulo: 'Grão para o concorrente (t)', chave: 't', tipo: 'numero', largura: 15 }, { titulo: 'Potencial do município na região (t)', chave: 'potencialT', tipo: 'numero', largura: 17 }, { titulo: 'Fatia do concorrente (%)', chave: 'fatiaPct', tipo: 'numero', largura: 12 }, { titulo: 'Imóveis', chave: 'imoveis', tipo: 'numero', largura: 9 }], linhas: o.porMunicipio },
+        { titulo: 'Concorrência', colunas: [{ titulo: 'Empresa', chave: 'nome', largura: 40 }, { titulo: 'Tipo', chave: 'dono', largura: 12 }, { titulo: 'Unidades na região', chave: 'unidades', tipo: 'numero', largura: 10 }, { titulo: 'Capacidade (t)', chave: 'capacidadeT', tipo: 'numero', largura: 13 }, { titulo: 'Grão estimado (t)', chave: 't', tipo: 'numero', largura: 13 }, { titulo: 'Fatia (%)', chave: 'pct', tipo: 'numero', largura: 9 }], linhas: o.concorrentes }] })
+    }
+    cabecalhoArquivo(response, formato, nomeArq)
+    return response.end(corpo)
+  }
   async function enviarArquivoVal(response, sp) {
     const pd = Object.fromEntries(sp), formato = ['xlsx', 'csv', 'pdf'].includes(pd.formato) ? pd.formato : 'xlsx'
+    if (pd.tipo === 'pivos') return enviarPivos(response, pd, formato)
+    if (pd.tipo === 'concorrente') return enviarConcorrente(response, pd, formato)
     if (pd.tipo === 'ficha') return enviarFicha(response, pd, formato)
     if (pd.tipo === 'credito') return enviarCredito(response, pd, formato)
     if (pd.tipo === 'roteiro') return enviarRoteiro(response, pd, formato)
@@ -2197,7 +2561,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     municipios: () => Object.entries(carregar().cab.municipios).map(([cod, nome]) => ({ cod, nome })),
     produtoresRaio: e => produtoresRaioIA(e), raioLugar: e => raioLugarIA(e), produtoresBase: e => produtoresBaseIA(e), produtoresVal: e => produtoresValIA(e),
     lugares: e => lugaresIA(e), matricula: e => matriculaIA(e), buscarNome: e => buscarNomeGeral(e), referencias: e => referencias(e),
-    ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e), vencimentos: e => vencimentosCredito(e)
+    ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e), vencimentos: e => vencimentosCredito(e), pivos: e => pivosNaArea(e), origem: e => origemDoGrao(e), concorrente: e => analiseConcorrente(e)
   } })
   const motorDaVal = () => (motorIA || (clienteIA ? 'claude' : process.env.VAL_IA_MOTOR === 'claude' ? 'claude' : 'local')) === 'claude' && ia.status().disponivel ? 'claude' : 'local'
   // lugares pelos IDs da IA: u:<cadastro>, a:<armazém da CONAB>, m:<município>
@@ -2334,6 +2698,20 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     // ficha do produtor: ?p=<produtor da base> ou ?v=<cliente do VAL> (a mesma que a VAL monta e que vai para Excel e PDF)
     // roteiro de visitas: ?lugar=&municipio= (ou lat,lng)&km=&paradas=&quem=base|clientes&nc=1&tp=&potMin=&areaMin=&volta=0&minVisita=
     if (rota === 'roteiro' && method === 'GET') return json(response, 200, await roteiroVisitas(Object.fromEntries(url.searchParams)))
+    // pivôs centrais: ?bbox=w,s,e,n (camada do mapa, leve) ou ?municipio=A,B | lugar=&km= (com imóvel, dono e outorga)
+    if (rota === 'pivos' && method === 'GET') {
+      const bb = String(url.searchParams.get('bbox') || '').split(',').map(Number)
+      if (bb.length === 4 && bb.every(Number.isFinite)) {
+        const d = pivosBase(); if (!d) throw domainError('A base de pivôs ainda não foi gerada neste servidor (scripts/geo-pivos.mjs).', 503)
+        const idx = pivosNaCaixa(bb).slice(0, 4000)
+        return json(response, 200, { ultimoLevantamento: d.ultimoLevantamento, fonte: d.fonte, total: idx.length, itens: idx.map(i => { const p = d.pivos[i]; return { id: `pv:${i}`, ha: p[2], municipio: carregar().cab.municipios[p[3]] || '', primeiroAno: p[4], ultimoAno: p[5], ativo: p[5] === d.ultimoLevantamento, anel: anelPivo(p) } }) })
+      }
+      return json(response, 200, await pivosNaArea(Object.fromEntries(url.searchParams)))
+    }
+    // origem do grão de uma empresa (modelo de gravidade sobre os armazéns da CONAB): ?lugar=&municipio=&km=
+    if (rota === 'origem-grao' && method === 'GET') return json(response, 200, await origemDoGrao(Object.fromEntries(url.searchParams)))
+    // análise de concorrente com o plano de ação: ?lugar=&municipio=&km=
+    if (rota === 'concorrente' && method === 'GET') { const a = await analiseConcorrente(Object.fromEntries(url.searchParams)); return json(response, 200, { ...a.o, plano: { ...a.plano, itens: a.plano.itens.slice(0, 200) }, roteiroUrl: a.roteiroUrl }) }
     // crédito rural vencendo: ?de=&ate=&(municipio= | lugar=&km= | lat=&lng=&km= | carteira=1)&nc=1&cli=1&finalidade=&produto=&ord=data
     if (rota === 'credito-vencendo' && method === 'GET') {
       const d = await vencimentosCredito(pedidoCredito(Object.fromEntries(url.searchParams)))

@@ -31,6 +31,23 @@ const RE_NAO_CLIENTE = /\b(nao (sao|e|sejam|forem) (nossos |meus )?clientes?|sem
 // palavras que encerram o nome do lugar dentro da frase
 const FIM_LUGAR = /\s(?:que |e gere|e gera|gere|gerar|em pdf|em excel|numa planilha|na planilha|com (?:as |os )?matr|com coord|ordenad|mais perto|so os|so as|somente|apenas|acima de|com mais de|com pelo menos|e (?:me )?(?:mostre|liste|mande)|para (?:o|um) (?:excel|pdf)|com (?:os |as )?(?:\d|maiores|principais|clientes|meus|nossos)|para (?:os |as )?\d|visitando|para visitar|pra visitar|sem voltar?|so ida|vencendo|vence|vencem|com (?:credito|custeio|financiamento|vencimento)|de (?:credito|custeio)|nos proxim|no proxim|na proxim|ate (?:o fim|o final|janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|em (?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|entre (?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|e volta|ida e volta|num raio|no raio|em um raio|ate \d)\b.*$/
 const RE_ROTEIRO = /\b(roteiro|rota|itinerario|percurso|visitas|visitar)\b/
+const RE_PIVO = /\b(pivos?|pivot|pivots|irrigacao|irrigad[oa]s?)\b/
+const RE_CONCORRENTE = /\b(concorrentes?|concorrencia|analis[ea]r?|avali[ae]r?|de onde (vem|vi?em|sai|saem|chega|chegam|recebe|recebem|compra|compram)|origem d[oa]s? (grao|graos|safra|soja|milho|trigo)|captacao|area de influencia|quem (entrega|vende) (para|pra|na|no)|plano de acao)\b/
+// o nome da empresa (ou lugar) numa frase livre: separa pelos trechos que não são nome ("de onde vem o grão",
+// "e gere um relatório", vírgulas) e tira as palavras do pedido; fica o trecho com mais palavras
+const SEPARA_EMPRESA = /\b(?:de onde (?:vem|vi?em|sai|saem|chega|chegam|recebe|recebem|compra|compram)|origem|bacia de captacao|area de captacao|area de influencia|captacao|quem (?:entrega|vende)|plano de acao|e (?:gere|gera|faca|faz|monte|mostre|me|tambem|um|uma|os|as)|gere|gerar|com|para|pra|que|num raio|no raio|em um raio|perto|proximos?|ao redor|em volta)\b|[,;:.!?()]/g
+const FORA_DO_NOME = new Set(('onde sao estao ficam fica esta tem quais qual me mostre mostra mostrar liste lista listar ver veja quero queria preciso saber faca faz fazer analise analisa analisar avalie avaliar avaliacao estude estudar estudo levante levantar mapeie mapear entender conhecer ' +
+  'relatorio relatorios pdf excel planilha arquivo do da de dos das o a os as um uma e unidades unidade filiais filial armazens armazem silos silo concorrente concorrentes concorrencia empresa empresas sobre deles delas dele dela eles elas ' +
+  'grao graos safra vem vi chega recebe compra mim nos nosso nossa produtores produtor atender atendimento atendermos acao plano raio km completo completa geral detalhado detalhada favor por ' +
+  'seja possivel eu voce vc gostaria consegue conseguir pode poderia isso este esse esta essa aqui agora hoje entao tambem ai la so apenas sempre').split(' '))
+// trechos da frase que podem ser o nome, do mais comprido ao mais curto (quem chama tenta um por um)
+export function candidatosEmpresa(t, m = null) {
+  let s = ` ${t} `
+  if (m) s = s.replace(new RegExp(`\\s(?:em|de|no|na|do|da)?\\s*${m.chave.trim().replace(/ /g, '[ -]')}\\b`), ' ')
+  const partes = s.replace(RE_KM, ' ').split(SEPARA_EMPRESA).map(p => (p || '').split(/\s+/).filter(w => w && !FORA_DO_NOME.has(w) && !/^\d+$/.test(w)).join(' ')).filter(p => p.length >= 3)
+  return [...new Set(partes)].sort((a, b) => b.split(' ').length - a.split(' ').length || b.length - a.length).slice(0, 4)
+}
+export const empresaDaFrase = (t, m = null) => candidatosEmpresa(t, m)[0] || ''
 const RE_CREDITO = /\b(credito|custeio|financiamentos?|vencimentos?|vencendo|vence|vencem|pronaf|pronamp|emprestimos?|dividas?)\b/
 const MESES_NOME = ['janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro']
 const RE_MES = '(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)'
@@ -79,6 +96,12 @@ export function createValLocal({ consultas }) {
   let muns = null
   const municipios = () => (muns ||= consultas.municipios().map(m => ({ ...m, chave: ` ${limpo(m.nome).replace(/-/g, ' ')} ` })).sort((a, b) => b.chave.length - a.chave.length))
   const acharMunicipio = t => { const s = ` ${t.replace(/-/g, ' ')} `; return municipios().find(m => s.includes(m.chave)) || null }
+  // todos os municípios citados ("entre São Luiz Gonzaga e São Miguel das Missões"), na ordem da frase
+  const acharMunicipios = t => {
+    let s = ` ${t.replace(/-/g, ' ')} `; const achados = []
+    for (const m of municipios()) { const i = s.indexOf(m.chave); if (i >= 0) { achados.push({ m, i }); s = s.slice(0, i + 1) + '#'.repeat(m.chave.length - 2) + s.slice(i + m.chave.length - 1) } }
+    return achados.sort((a, b) => a.i - b.i).map(x => x.m)
+  }
 
   function filtros(t) {
     const f = {}
@@ -114,17 +137,19 @@ export function createValLocal({ consultas }) {
     const querArquivo = RE_ARQUIVO.test(t)
     let r
     if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz|como (funciona|usar))\b/.test(t) || t.length < 3) r = ajuda()
+    else if (RE_PIVO.test(t) && !RE_FICHA.test(t)) r = await pivos(original, t, passo)
+    else if (RE_CONCORRENTE.test(t) && !(RE_ROTEIRO.test(t) && !/\b(plano de acao|analis|concorren)/.test(t)) && !RE_CREDITO.test(t) && !RE_FICHA.test(t)) r = await concorrente(original, t, passo)
     else if (RE_ROTEIRO.test(t) && !RE_FICHA.test(t)) r = await roteiro(original, t, passo)
     else if (RE_CREDITO.test(t) && !RE_FICHA.test(t)) r = await creditoVencendo(original, t, passo)
     else if (RE_FICHA.test(t) && !RE_KM.test(t)) r = await fichaPorNome(original, t, passo)
     else if (/\bmatricula\b/.test(t) && /\d/.test(t)) r = await porMatricula(original, t, passo)
     else if (RE_KM.test(t) || RE_RAIO.test(t)) r = /\b(quanto|potencial|grao|graos|armazem|armazenagem|safra|fatia|participacao|mercado)\b/.test(t) && !/\bprodutor/.test(t) ? await graoNoRaio(original, t, passo) : await produtoresNoRaio(original, t, passo)
-    else if (/\b(onde fica[m]?|unidades|filiais|armazens)\b/.test(t) && !/\bprodutor/.test(t)) r = await lugares(original, t, passo)
+    else if (/\b(onde (fica|ficam|sao|estao|esta|tem)|unidades|filiais|armazens|silos)\b/.test(t) && !/\bprodutor/.test(t)) r = await lugares(original, t, passo)
     else if (/\b(meus clientes|nossos clientes|clientes do val|carteira)\b/.test(t)) r = await carteira(t, passo)
     else if (/\b(produtor|produtores|prospect|maiores|quem planta|potencial)\b/.test(t) && acharMunicipio(t)) r = await produtoresMunicipio(t, passo)
     else r = await porNome(original, t, passo)
     const refs = await consultas.referencias({ i: r.marcas?.i || [], p: r.marcas?.p || [], v: r.marcas?.v || [], u: r.marcas?.u || [], m: r.marcas?.m || [] })
-    const mapa = { i: Object.keys(refs.i), p: Object.keys(refs.p), v: Object.keys(refs.v || {}), u: Object.keys(refs.u || {}), circulos: r.circulos || [], ...(r.rota ? { rota: r.rota } : {}) }
+    const mapa = { i: Object.keys(refs.i), p: Object.keys(refs.p), v: Object.keys(refs.v || {}), u: Object.keys(refs.u || {}), circulos: r.circulos || [], ...(r.rota ? { rota: r.rota } : {}), ...(r.contornos ? { contornos: r.contornos } : {}) }
     let texto = r.texto.replace(/\[\[([imepvu]):([^\]\s|]{1,80})\]\]/g, (tudo, tp, id) => (refs[tp]?.[id] ? tudo : ''))
     if (r.arquivos?.length && querArquivo) texto += '\n\nOs arquivos estão prontos nos botões abaixo.'
     return { resposta: texto, referencias: refs, mapa, arquivos: r.arquivos || [], navegacao: r.navegacao || [], passos, motor: 'local', ms: Date.now() - t0, cortada: false, recusou: false, uso: null, modelo: 'VAL' }
@@ -192,8 +217,7 @@ export function createValLocal({ consultas }) {
 
   async function lugares(original, t, passo) {
     const m = acharMunicipio(t)
-    let nome = t.replace(/\b(onde ficam?|quais sao|mostre|liste|as|os|unidades?|filiais|armazens?|da|do|de|das|dos|no mapa)\b/g, ' ').replace(/\s+/g, ' ').trim()
-    if (m) nome = (' ' + nome + ' ').replace(m.chave.trim(), ' ').replace(/\s(em|no|na)\s*$/, '').trim()
+    const nome = empresaDaFrase(t, m)
     passo(`Procurando “${nome || m?.nome}” entre unidades e armazéns`)
     let d
     try { d = await consultas.lugares({ nome, municipio: m?.nome || '' }) } catch (e) { return { texto: e.message } }
@@ -271,6 +295,82 @@ export function createValLocal({ consultas }) {
       circulos: d.centro ? [{ lat: d.centro.lat, lng: d.centro.lng, km: d.km, nome: d.centro.nome }] : [],
       arquivos: [{ rotulo: 'Vencimentos em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${q}`, descricao: 'produtores e cada operação: vencimento, produto, banco, valor, CAR e coordenadas', legenda: 'Resumo por mês e produto, produtores e cada operação (vencimento, produto, banco, valor, CAR, coordenadas)' },
         { rotulo: 'Vencimentos em PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&${q}`, descricao: 'página pronta para imprimir ou salvar em PDF' }]
+    }
+  }
+
+  // análise de concorrente: unidades, de onde vem o grão (modelo de gravidade), quem disputa a região, produtores perto
+  // das unidades e o plano de ação para atendimento; relatório em PDF, plano em Excel e o roteiro da primeira semana
+  const pctTxt = v => `${fmt(v, 1)}%`
+  async function concorrente(original, t, passo) {
+    const m = acharMunicipio(t), nomes = candidatosEmpresa(t, m), km = Number((t.match(RE_KM) || [])[1]?.replace(',', '.')) || ''
+    if (!nomes.length) return { texto: 'Qual concorrente? Diga o nome como aparece no armazém. Ex.: "analise o concorrente Viera Agrocereais", "de onde vem o grão da Três Tentos", "plano de ação para os produtores perto da Cotrijal em Não-Me-Toque".' }
+    // tenta os trechos da frase até achar uma empresa com armazém ("que seja possível analisar: a Viera Agrocereais")
+    let a = null, nome = nomes[0], erro = null
+    for (const n of nomes) {
+      passo(`Achando as unidades de “${n}”${m ? ` em ${m.nome}` : ''} nos armazéns da CONAB`)
+      try { a = await consultas.concorrente({ lugar: n, municipio: m?.nome || '', km }); nome = n; break } catch (e) { erro ||= e; if (!/Não achei|não é um armazém/i.test(e.message)) break }
+    }
+    if (!a) return { texto: erro?.message || 'Não achei esse concorrente nos armazéns da CONAB.' }
+    passo('Estimando de onde vem o grão (modelo de gravidade) e montando o plano de ação')
+    const o = a.o, pl = a.plano, top = pl.itens.filter(x => x.prioridade !== 'D').slice(0, 10)
+    const L = [`**Análise de concorrente: ${o.empresa}** — ${plural(o.unidades.length, 'unidade', 'unidades')}, ${tCurto(o.capacidadeT)} de capacidade (CONAB):`,
+      ...o.unidades.slice(0, 8).map(u => `- ${u.municipio || u.nome} [[u:${u.id}]] · ${tCurto(u.capacidadeT)} · recebe ~${tCurto(u.recebeT)} por safra`), '',
+      `**De onde vem o grão** (estimativa pelo modelo de gravidade): ~${tCurto(o.estimativaT)} por safra média (${tCurto(o.estimativaAnoBomT)} em ano bom), ${fmt(o.giro, 1)} vez a capacidade. Metade vem de até ${fmt(o.km50, 1)} km das unidades e 80% de até ${fmt(o.km80, 1)} km; fica com ${pctTxt(o.fatiaPct)} do grão da região.`,
+      `Por município: ${o.porMunicipio.slice(0, 6).map(x => `${x.municipio} ${tCurto(x.t)} (${pctTxt(x.fatiaPct)})`).join(' · ')}.`,
+      `Quem disputa a região: ${o.concorrentes.slice(0, 5).map(c => `${c.nome} ${pctTxt(c.pct)}`).join(' · ')}.`, '',
+      '**Produtores perto das unidades** (os que mais tendem a entregar para eles):',
+      ...o.quem.slice(0, 8).map((q, i) => `${i + 1}. ${q.nome} [[${q.ref}:${q.id}]] — ${q.municipio}${q.areaHa ? ` · ${fmt(q.areaHa)} ha` : ''} · ~${tCurto(q.t)} para o concorrente (${q.chancePct}% do potencial) · ${fmt(q.km, 1)} km da unidade${q.credito ? ` · crédito de ${realC(q.credito.valor)} vence em ${dataC(q.credito.primeiroVencimento)}` : ''}${q.cliente ? ' · **cliente do VAL**' : ''}`), '',
+      `**Plano de ação para atendimento**: ${pl.prioridades.map(p => `${p.prioridade}. ${p.titulo} — ${plural(p.produtores, 'produtor', 'produtores')} (${tCurto(p.t)})`).join(' · ')}.`,
+      ...(top.length ? ['Começar por:', ...top.slice(0, 6).map(x => `- **${x.prioridade}** ${x.nome} [[${x.ref}:${x.id}]] — ${x.acao} Quando: ${x.quando}.`)] : []),
+      `Metas: ${pl.metas.join(' ')}`]
+    if (o.alternativas?.length) L.push('', `Também achei: ${o.alternativas.map(x => `${x.nome}${x.municipio ? ` (${x.municipio})` : ''}`).join('; ')}.`)
+    L.push('', 'O relatório em PDF traz as unidades, a origem do grão por município e por distância, quem disputa a região e o plano com a ação e o prazo de cada produtor; o roteiro da primeira semana sai pronto. É estimativa para orientar a prospecção, não dado de entrega.')
+    const q = new URLSearchParams(Object.entries({ tipo: 'concorrente', lugar: nome, municipio: m?.nome || '', km }).filter(([, v]) => v !== '' && v != null).map(([k, v]) => [k, String(v)])).toString()
+    const pinos = [...new Map([...o.quem.slice(0, 25), ...top].map(x => [`${x.ref}:${x.id}`, x])).values()]
+    return {
+      texto: L.join('\n'),
+      marcas: { u: o.unidades.map(u => u.id), p: pinos.filter(x => x.ref === 'p').map(x => x.id), v: pinos.filter(x => x.ref === 'v').map(x => x.id), i: pinos.filter(x => x.ref === 'i').map(x => x.id) },
+      circulos: o.unidades.slice(0, 8).map(u => ({ lat: u.lat, lng: u.lng, km: o.km50 || 10, nome: `${u.nome}: metade do grão` })),
+      arquivos: [{ rotulo: 'Relatório em PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&${q}`, descricao: 'análise do concorrente e plano de ação', legenda: 'Unidades, origem do grão, concorrência, produtores perto das unidades e plano de ação com prazo' },
+        { rotulo: 'Plano em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${q}`, descricao: 'plano de ação, unidades, municípios e concorrência' },
+        ...(a.roteiroUrl ? [{ rotulo: 'Roteiro da 1ª semana', formato: 'pdf', url: a.roteiroUrl, descricao: 'as primeiras visitas do plano na ordem mais curta' }] : [])]
+    }
+  }
+
+  // pivôs centrais (ANA e Embrapa): por município, num raio ou no estado; área, potencial irrigado, quando apareceram,
+  // imóvel, dono (pista da base) e outorga de irrigação; os contornos no mapa
+  async function pivos(original, t, passo) {
+    const ms = acharMunicipios(t)
+    let pd = null
+    if (RE_KM.test(t) || /\b(raio|ao redor|em volta|perto d)\b/.test(t)) { const { lugar, municipio } = lugarDoRaio(original, t); if (lugar || municipio) pd = { lugar: lugar || municipio, municipio: lugar ? municipio : '', km: Number((t.match(RE_KM) || [])[1]?.replace(',', '.')) || 30 } }
+    if (!pd && ms.length) pd = { municipios: ms.map(m => m.nome) }
+    if (!pd && /\b(rs|rio grande do sul|estado|ranking|municipios|onde (tem|ha|existem))\b/.test(t)) pd = { todos: true, leve: true }
+    if (!pd) return { texto: 'Onde procuro os pivôs? Diga os municípios ("pivôs entre São Luiz Gonzaga e São Miguel das Missões"), um raio ("pivôs a 30 km de Cruz Alta") ou "municípios com mais pivôs no RS".' }
+    passo(pd.todos ? 'Somando os pivôs centrais do RS por município' : `Mapeando os pivôs ${pd.municipios ? `em ${pd.municipios.join(', ')}` : `a ${fmt(pd.km)} km de ${pd.lugar}`}`)
+    let d
+    try { d = await consultas.pivos(pd) } catch (e) { return { texto: e.message } }
+    const tt = d.total
+    const L = [`**Pivôs centrais** ${pd.todos ? 'no **Rio Grande do Sul**' : pd.municipios ? `em **${d.escopo}**` : `a ${fmt(d.km)} km de **${d.centro.nome}**${d.centro.id ? ` [[u:${d.centro.id}]]` : ''}`} (ANA e Embrapa, levantamentos por satélite até ${d.ultimoLevantamento}): **${plural(tt.pivos, 'pivô', 'pivôs')}**, **${fmt(tt.ha)} ha** irrigados (${fmt(tt.ativos)} no levantamento de ${d.ultimoLevantamento}).`]
+    if (tt.pivos) L.push(`Potencial produtivo irrigado: ~**${tCurto(tt.potencialT)} por ano** (${tCurto(tt.sojaT)} de soja no verão e ${tCurto(tt.trigoT)} de trigo no inverno, na produtividade de ano bom), ${tCurto(tt.ganhoIrrigacaoT)} a mais que no ano médio graças à irrigação.`)
+    L.push('', pd.todos ? 'Municípios com mais área em pivôs:' : 'Por município:', ...d.porMunicipio.slice(0, pd.todos ? 15 : 10).map((m, i) => `${pd.todos ? `${i + 1}. ` : '- '}${m.municipio}: ${plural(m.pivos, 'pivô', 'pivôs')}, ${fmt(m.ha)} ha${m.irrigadoPct != null && m.pivos ? ` (${fmt(m.irrigadoPct, 1)}% da lavoura de verão)` : ''}${m.potencialT ? ` · ~${tCurto(m.potencialT)} por ano` : ''}`))
+    const anos = d.porAno.filter(a => a.ano)
+    if (anos.length > 1) L.push('', `Quando apareceram: ${anos.map(a => `${a.ano} +${fmt(a.pivos)}`).join(' · ')}.`)
+    if (!pd.todos && d.itens.length) {
+      L.push('', 'Maiores pivôs:', ...d.itens.slice(0, 8).map((x, i) => `${i + 1}. ${fmt(x.ha, 1)} ha — ${x.municipio}${x.imovel ? ` · no imóvel ${x.imovel.nome ? `“${x.imovel.nome}”` : 'sem nome'} [[i:${x.imovel.id}]]` : ''}${x.dono ? ` · ${x.dono.nome} [[${x.dono.ref}:${x.dono.id}]]${x.dono.cliente ? ' (**cliente**)' : ''}` : ''} · desde ${x.primeiroAno || '?'}${x.ativo ? '' : ` · não aparece em ${d.ultimoLevantamento}`} · outorga ${x.outorga ? (x.outorga.valida ? 'válida' : 'vencida') : 'não achada'}`))
+      if (d.donos.length) L.push('', `Quem tem mais pivôs (pista da base): ${d.donos.slice(0, 5).map(g => `${g.nome} [[${g.ref}:${g.id}]] ${plural(g.pivos, 'pivô', 'pivôs')}, ${fmt(g.ha)} ha`).join(' · ')}.`)
+      L.push('', `Outorga de irrigação perto do pivô: ${fmt(tt.outorgaValida)} válidas, ${fmt(tt.outorgaVencida)} vencidas, ${fmt(tt.semOutorga)} sem outorga achada a até 1,5 km.`)
+    }
+    L.push('', `Potencial: área × produtividade de ano bom do município (IBGE); com água garantida o ano bom vira o normal. Os pivôs estão desenhados no mapa${pd.todos ? ' (aproxime para ver; ligue a camada Pivôs centrais)' : ''}. O Excel traz cada pivô com imóvel, matrícula, dono, outorga e coordenadas.`)
+    const arq = { tipo: 'pivos', municipio: pd.municipios ? pd.municipios.join(',') : '', lugar: pd.lugar || '', km: pd.lugar ? pd.km : '', todos: pd.todos ? '1' : '' }
+    const q = new URLSearchParams(Object.entries(arq).filter(([, v]) => v !== '' && v != null).map(([k, v]) => [k, String(v)])).toString()
+    const mostrar = pd.todos ? [] : d.itens.slice(0, 400)
+    return {
+      texto: L.join('\n'),
+      marcas: { i: d.itens.slice(0, 8).filter(x => x.imovel).map(x => x.imovel.id), p: d.donos.slice(0, 5).filter(g => g.ref === 'p').map(g => g.id), v: d.donos.slice(0, 5).filter(g => g.ref === 'v').map(g => g.id), u: d.centro?.id ? [d.centro.id] : [] },
+      circulos: d.centro ? [{ lat: d.centro.lat, lng: d.centro.lng, km: d.km, nome: d.centro.nome }] : [],
+      contornos: mostrar.map(x => ({ anel: x.anel.map(([lng, lat]) => [lat, lng]), rot: `Pivô de ${fmt(x.ha, 1)} ha`, sub: `${x.municipio} · desde ${x.primeiroAno || '?'}${x.ativo ? '' : ` · não aparece em ${d.ultimoLevantamento}`}${x.dono ? ` · ${x.dono.nome}` : ''}`, ativo: x.ativo })),
+      arquivos: [{ rotulo: 'Pivôs em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${q}`, descricao: 'municípios, cada pivô e os donos', legenda: 'Por município (área, % da lavoura, potencial irrigado), cada pivô com imóvel, matrícula, dono, outorga e coordenadas' },
+        { rotulo: 'Pivôs em PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&${q}`, descricao: 'relatório para imprimir ou salvar em PDF' }]
     }
   }
 
