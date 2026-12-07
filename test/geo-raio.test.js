@@ -19,7 +19,7 @@ test('raio de captação: grão, fatia do VAL, armazéns, faixas e maiores área
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'geo-raio-'))
   fs.writeFileSync(path.join(dir, 'imoveis-teste.ndjson.gz'), zlib.gzipSync([
     JSON.stringify({ v: 1, geradoEm: '2026-12-05', regiao: 'Teste', fontes: ['t'], municipios: { 4318903: 'São Luiz Gonzaga' }, contagem: { car: 5, sigef: 1 },
-      // mercado do município: 1.000 ha de verão, rendimento bom 4 t/ha (soja e milho), trigo 0
+      // mercado do município: 1.000 ha de verão, rendimento bom 4 t/ha e médio 3 t/ha (soja e milho), trigo 0
       mercado: { 'São Luiz Gonzaga': { soja: [800, 4, 3, 2, 0, 0, 0, 0, 0, 0], milho: [200, 4, 3, 2, 0, 0, 0, 0, 0, 0], trigo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] } } }),
     im({ id: 'CAR:PERTO', f: 'CAR', car: 'RS-4318903-PERTO', a: 100, ac: 100, st: 'Ativo', dc: '2020-01-01', nome: 'Fazenda Perto' }, -54.005, -28.005),   // ~0 km
     im({ id: 'CAR:MEIO', f: 'CAR', car: 'RS-4318903-MEIO', a: 300, ac: 300, st: 'Ativo', dc: '2020-01-01' }, -53.9, -28.0),                                // ~10 km
@@ -48,7 +48,7 @@ test('raio de captação: grão, fatia do VAL, armazéns, faixas e maiores área
   assert.equal(d.passoKm, 10); assert.deepEqual(d.faixas.map(f => [f.deKm, f.ateKm, f.imoveis]), [[0, 10, 1], [10, 20, 1], [20, 30, 1]])
   // a lavoura do município (1.000 ha) se divide pela área-base: PERTO 100, MEIO 300 (o repetido MEIO2 não soma), LONGE 600,
   // FORA 1000 → fator 1000/2000
-  const fator = 1000 / 2000, potPerto = 100 * fator * 4
+  const fator = 1000 / 2000, potPerto = 100 * fator * 3   // potencial na safra média
   assert.ok(Math.abs(d.imoveis.lavouraHa - Math.round(1000 * fator)) <= 1, `${d.imoveis.lavouraHa}`)
   assert.equal(d.val.potencialT, Math.round(potPerto)); assert.equal(d.val.produtoresComArea, 1); assert.equal(d.val.produtoresComPino, 1)
   assert.equal(d.val.fatiaPct, Math.round(100 / 1000 * 1000) / 10, 'PERTO tem 10% da área-base do raio')
@@ -56,7 +56,7 @@ test('raio de captação: grão, fatia do VAL, armazéns, faixas e maiores área
   // armazéns: 3 no raio, 2 da mesma cooperativa somados; cobertura = capacidade ÷ potencial
   assert.equal(d.armazens.unidades, 3); assert.equal(d.armazens.capacidadeT, 2300); assert.equal(d.armazens.granelT, 1500)
   assert.deepEqual(d.armazens.empresas.map(e => [e.nome, e.unidades, e.capacidadeT, e.dono]), [['Cooperativa Teste Ltda', 2, 1500, 'Cooperativa'], ['Cerealista Sul', 1, 800, 'Empresa']])
-  assert.equal(d.armazens.coberturaPct, Math.round(2300 / d.potencialT.anoBom * 100))
+  assert.equal(d.armazens.coberturaPct, Math.round(2300 / d.potencialT.media * 100), 'quanto da safra média cabe')
   // maiores sem cliente: LONGE (600) antes de MEIO (300); o vinculado não entra
   assert.deepEqual(d.oportunidades.itens.map(x => x.id), ['CAR:LONGE', 'CAR:MEIO']); assert.equal(d.oportunidades.total, 2)
   assert.equal(d.oportunidades.itens[0].nome, 'Estância Longe'); assert.ok(d.oportunidades.itens[0].km > 18 && d.oportunidades.itens[0].km < 21)

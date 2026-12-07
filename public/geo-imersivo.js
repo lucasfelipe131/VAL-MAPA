@@ -137,7 +137,7 @@ async function sugerir(texto) {
   for (const p of prods) itens.push({ tipo: 'produtor', grupo: 'Produtores do VAL', ico: ICO.pessoa, titulo: p.name, sub: `${p.municipality}/${p.uf || ''}${p.areaHa ? ` · ${fmt(p.areaHa)} ha` : ''}`, id: p.id })
   // municípios (malha do IBGE)
   const muns = I.feicoes.filter(f => { const s = f.slug; return s.startsWith(n) || palavras.every(w => s.split(' ').some(x => x.startsWith(w))) }).slice(0, 4)
-  for (const f of muns) { const d = I.porCodigo.get(f.code); itens.push({ tipo: 'municipio', grupo: 'Municípios', ico: ICO.cidade, titulo: f.name, sub: d ? `${abrev(d.potencialAnoBomT)} em ano bom · ${fmt(d.car)} imóveis no CAR` : 'Rio Grande do Sul', code: f.code }) }
+  for (const f of muns) { const d = I.porCodigo.get(f.code); itens.push({ tipo: 'municipio', grupo: 'Municípios', ico: ICO.cidade, titulo: f.name, sub: d ? `${abrev(d.potencialMediaT || d.potencialAnoBomT)} na safra média · ${fmt(d.car)} imóveis no CAR` : 'Rio Grande do Sul', code: f.code }) }
   // matrícula: número com pouca letra
   if (!c && /\d/.test(texto) && texto.replace(/[^a-zA-Z]/g, '').length <= 3) {
     const mun = document.getElementById('geo-mun')?.value || ''
@@ -380,9 +380,9 @@ async function armazens(on, { salvar = true } = {}) {
 // Panorama do RS: municípios pintados por um indicador
 // ---------------------------------------------------------------------------------------------
 const METRICAS = {
-  potencial: { rotulo: 'Potencial', titulo: 'Potencial de grãos em ano bom', fonte: 'IBGE PAM · soja, milho e trigo', rampa: ['#d3eee0', '#9fd8bd', '#5fbb95', '#25916c', '#0b6247'], valor: d => d?.potencialAnoBomT || 0, texto: v => abrev(v), curto: v => abrev(v).replace(/ (t|sc)$/, '') },
+  potencial: { rotulo: 'Potencial', titulo: 'Potencial de grãos na safra média', fonte: 'IBGE PAM · soja, milho e trigo', rampa: ['#d3eee0', '#9fd8bd', '#5fbb95', '#25916c', '#0b6247'], valor: d => d?.potencialMediaT || 0, texto: v => abrev(v), curto: v => abrev(v).replace(/ (t|sc)$/, '') },
   alertas: { rotulo: 'Alertas', titulo: '% dos imóveis do CAR com alerta crítico', fonte: 'INPE, IBAMA e ICMBio', rampa: ['#fbe6c8', '#f6c88f', '#ee9f55', '#d4722a', '#9c4612'], valor: d => (d?.car ? d.criticos / d.car * 100 : 0), texto: v => `${fmt(v, v < 10 ? 1 : 0)}%`, curto: v => `${fmt(v, v < 10 ? 1 : 0)}%` },
-  armazem: { rotulo: 'Armazém', titulo: 'Quanto da safra (ano bom) cabe nos armazéns', fonte: 'CONAB (SICARM) e IBGE PAM', rampa: ['#ece4f7', '#cdb8ec', '#a587d9', '#7a57bf', '#4f2d94'], valor: d => (d?.potencialAnoBomT > 0 && d.armazemT > 0 ? d.armazemT / d.potencialAnoBomT * 100 : 0), texto: v => `${fmt(v)}% da safra`, curto: v => `${fmt(v)}%` },
+  armazem: { rotulo: 'Armazém', titulo: 'Quanto da safra média cabe nos armazéns', fonte: 'CONAB (SICARM) e IBGE PAM', rampa: ['#ece4f7', '#cdb8ec', '#a587d9', '#7a57bf', '#4f2d94'], valor: d => (d?.potencialMediaT > 0 && d.armazemT > 0 ? d.armazemT / d.potencialMediaT * 100 : 0), texto: v => `${fmt(v)}% da safra`, curto: v => `${fmt(v)}%` },
   terra: { rotulo: 'Terra', titulo: 'Valor da terra nua, lavoura boa (R$/ha)', fonte: 'Receita Federal (VTN do ITR, 2026 e 2025)', rampa: ['#f3efd6', '#e2d79b', '#c9b85c', '#a08f2e', '#6e6216'], valor: d => d?.vtnLavouraBoa || 0, texto: v => `R$ ${fmt(v)}/ha`, curto: v => `${fmt(v / 1000, 0)} mil` },
   carteira: { rotulo: 'Carteira VAL', titulo: 'Produtores do VAL no município', fonte: 'Cadastro do VAL', rampa: ['#d6e7fd', '#a9cbf8', '#6ea5ef', '#3a7fdc', '#1555b0'], valor: d => d?.produtoresVal || 0, texto: v => `${fmt(v)} produtor${v === 1 ? '' : 'es'}`, curto: v => fmt(v) }
 }
@@ -607,7 +607,7 @@ function htmlTopoMun(d) {
     </header>
     <nav class="im-fm-nav" aria-label="Seções da ficha">${SECOES.map(s => `<button type="button" data-fm-ir="${s.id}">${s.rotulo}</button>`).join('')}</nav>
     <div class="im-fm-kpis">
-      <div><span>Potencial ano bom</span><b>${d.potencialAnoBomT ? abrev(d.potencialAnoBomT) : '—'}</b><small>${d.potencialMediaT ? `média com secas: ${abrev(d.potencialMediaT)}` : 'IBGE PAM'}</small></div>
+      <div><span>Potencial na safra média</span><b>${d.potencialMediaT ? abrev(d.potencialMediaT) : '—'}</b><small>${d.potencialAnoBomT ? `ano bom: ${abrev(d.potencialAnoBomT)}` : 'IBGE PAM'}</small></div>
       <div><span>Lavoura de verão</span><b>${d.lavouraVeraoHa ? `${fmt(d.lavouraVeraoHa)} ha` : '—'}</b><small>soja + milho (IBGE)</small></div>
       <div><span>Imóveis</span><b>${fmt(d.car)} no CAR</b><small>${fmt(d.sigef)} parcelas SIGEF${d.moduloFiscalHa ? ` · MF ${fmt(d.moduloFiscalHa)} ha` : ''}</small></div>
       <div class="${d.criticos ? 'risco' : ''}"><span>Alerta crítico</span><b>${fmt(d.criticos)}</b><small>${d.car ? `${fmt(pctCrit, pctCrit < 10 ? 1 : 0)}% dos imóveis do CAR` : '—'}${d.atencao ? ` · ${fmt(d.atencao)} em atenção` : ''}</small></div>
@@ -797,14 +797,14 @@ function htmlTerra(r) {
     ${fonteFm(`${esc(r.fontesEstrutura?.vtn || '')}. Valor de ${v.ano}, informado pelo ${esc(v.informadoPor || 'município')}. É a referência fiscal do ITR para a terra sem benfeitorias, não laudo de avaliação; serve de piso para conversar sobre garantia.`)}`
 }
 function htmlArmazenagem(r) {
-  const a = r.estrutura?.armazens, c = r.estrutura?.censo, l = r.estrutura?.logistica, prod = r.producaoAnoBomT || 0
+  const a = r.estrutura?.armazens, c = r.estrutura?.censo, l = r.estrutura?.logistica, prod = r.producaoMediaT || r.producaoAnoBomT || 0
   const cap = a?.capacidadeT || 0, fazenda = c?.armazemFazendaT || 0
   const cobre = prod ? Math.round(cap / prod * 100) : null
   const donos = a ? [['Cooperativas', a.coop, '#1555b0'], ['Empresas privadas', a.priv, '#c2410c'], ['Oficiais (CONAB e outros)', a.ofic, '#5f6b66']].filter(x => x[1][0]) : []
   return `
     <div class="im-fm-kpis tres">
       <div><span>Armazéns (CONAB)</span><b>${a ? tMil(cap) : '—'}</b><small>${a ? `${fmt(a.unidades)} unidades · ${fmt(a.granelT / Math.max(cap, 1) * 100, 0)}% a granel` : 'nenhuma unidade cadastrada'}</small></div>
-      <div class="${cobre != null && cobre < 60 ? 'atencao' : cobre >= 120 ? 'bom' : ''}"><span>Cabe da safra</span><b>${cobre != null ? `${fmt(cobre)}%` : '—'}</b><small>${prod ? `capacidade ÷ ${tMil(prod)} em ano bom` : 'sem produção de grãos no IBGE'}</small></div>
+      <div class="${cobre != null && cobre < 60 ? 'atencao' : cobre >= 120 ? 'bom' : ''}"><span>Cabe da safra</span><b>${cobre != null ? `${fmt(cobre)}%` : '—'}</b><small>${prod ? `capacidade ÷ ${tMil(prod)} na safra média` : 'sem produção de grãos no IBGE'}</small></div>
       <div><span>Nas fazendas</span><b>${fazenda ? tMil(fazenda) : '—'}</b><small>${c?.comArmazem ? `${fmt(c.comArmazem)} estabelecimentos (Censo 2017)` : 'Censo Agro 2017'}</small></div>
     </div>
     ${cobre != null ? `<p class="im-fm-lead">${cobre < 60 ? 'Pouco armazém para a safra do município: o produtor precisa vender ou levar o grão para fora logo na colheita.' : cobre < 100 ? 'O armazém do município não cabe a safra inteira de um ano bom.' : 'O município tem armazém para a safra inteira de um ano bom: a venda pode esperar o preço.'}</p>` : ''}

@@ -87,7 +87,7 @@ export function montarProspectos({ imoveis, armazensPF = [], outorgasPts = [], l
     const toks = tokens(n.nome); if (toks.length < 2) continue
     const p = achar(r.mun, toks) || novo(r.mun, n.nome, n.tipo, toks)
     p.areas.push(r.id); p.fontes.sigef++
-    p.areaHa += r.a || 0; p.lavouraHa += r.lav || 0; p.potT += r.pot?.bom || 0
+    p.areaHa += r.a || 0; p.lavouraHa += r.lav || 0; p.potT += r.pot?.med || 0
     if ((r.a || 0) > p.maior) { p.maior = r.a || 0; p.ponto = r.c }
     if (NIV[r.risco?.nivel] > NIV[p.risco]) p.risco = r.risco.nivel
   }
@@ -115,7 +115,7 @@ export function montarProspectos({ imoveis, armazensPF = [], outorgasPts = [], l
       p.ponto = [lng, lat]
       // o CAR da captação só vira área dele se ninguém tem esse CAR nem parcela com nome dentro dele
       const car = localizar(lng, lat).find(r => r.f === 'CAR' && !r.dup && !porArea.has(r.id) && !(r.parcelas || []).some(id => porArea.has(id)))
-      if (car) { p.areas.push(car.id); p.areaHa += car.a || 0; p.lavouraHa += car.lav || 0; p.potT += car.pot?.bom || 0; porArea.set(car.id, p); if (NIV[car.risco?.nivel] > NIV[p.risco]) p.risco = car.risco.nivel }
+      if (car) { p.areas.push(car.id); p.areaHa += car.a || 0; p.lavouraHa += car.lav || 0; p.potT += car.pot?.med || 0; porArea.set(car.id, p); if (NIV[car.risco?.nivel] > NIV[p.risco]) p.risco = car.risco.nivel }
     }
     p.fontes.outorga++; if (p.outorgas.length < 10) p.outorgas.push([lat, lng, finalidade, vazao, valida])
     if (!p.ponto) p.ponto = [lng, lat]

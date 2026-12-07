@@ -46,15 +46,15 @@ export function resumirCarteira(itens) {
   const mun = new Map()
   for (const x of itens) {
     const k = x.municipio || 'Sem município'
-    const m = mun.get(k) || { municipio: k, produtores: 0, comAreas: 0, areaHa: 0, lavouraHa: 0, potencialAnoBomT: 0, bloqueio: 0, conferir: 0, pendenciasCriticas: 0 }
+    const m = mun.get(k) || { municipio: k, produtores: 0, comAreas: 0, areaHa: 0, lavouraHa: 0, potencialAnoBomT: 0, potencialMediaT: 0, bloqueio: 0, conferir: 0, pendenciasCriticas: 0 }
     m.produtores++; if (x.areas) m.comAreas++
-    m.areaHa += x.areaHa || 0; m.lavouraHa += x.lavouraHa || 0; m.potencialAnoBomT += x.potencial?.anoBom || 0
+    m.areaHa += x.areaHa || 0; m.lavouraHa += x.lavouraHa || 0; m.potencialAnoBomT += x.potencial?.anoBom || 0; m.potencialMediaT += x.potencial?.media || 0
     if (x.eudr?.nivel === 'bloqueio') m.bloqueio++; else if (x.eudr?.nivel === 'conferir') m.conferir++
     if (x.pendencias?.some(p => p.nivel === 'critico')) m.pendenciasCriticas++
     mun.set(k, m)
   }
-  const porMunicipio = [...mun.values()].map(m => ({ ...m, areaHa: r0(m.areaHa), lavouraHa: r0(m.lavouraHa), potencialAnoBomT: r1(m.potencialAnoBomT) }))
-    .sort((a, b) => b.potencialAnoBomT - a.potencialAnoBomT || b.produtores - a.produtores || a.municipio.localeCompare(b.municipio, 'pt-BR'))
+  const porMunicipio = [...mun.values()].map(m => ({ ...m, areaHa: r0(m.areaHa), lavouraHa: r0(m.lavouraHa), potencialAnoBomT: r1(m.potencialAnoBomT), potencialMediaT: r1(m.potencialMediaT) }))
+    .sort((a, b) => b.potencialMediaT - a.potencialMediaT || b.produtores - a.produtores || a.municipio.localeCompare(b.municipio, 'pt-BR'))
   const comCredito = itens.filter(x => x.credito?.operacoes)
   return {
     produtores: itens.length, comAreas: com.length, semAreas: itens.length - com.length,

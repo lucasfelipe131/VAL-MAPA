@@ -92,10 +92,10 @@ test('busca de empresas por sócio, por grupo e resumo do município', () => {
 
 test('produtores da base juntam SIGEF, CONAB e CNPJ pelo nome no município', () => {
   const imoveis = [
-    { id: 'S1', f: 'SIGEF', nome: 'Fazenda X - João da Costa Beber', mun: SLG, a: 300, lav: 200, pot: { bom: 700 }, c: [-54.9, -28.4] },
-    { id: 'S2', f: 'SIGEF', nome: 'JOAO DA COSTA BEBER - Parte 2', mun: SLG, a: 120, lav: 90, pot: { bom: 300 }, c: [-54.7, -28.4], risco: { nivel: 'critico' } },
+    { id: 'S1', f: 'SIGEF', nome: 'Fazenda X - João da Costa Beber', mun: SLG, a: 300, lav: 200, pot: { bom: 700, med: 500 }, c: [-54.9, -28.4] },
+    { id: 'S2', f: 'SIGEF', nome: 'JOAO DA COSTA BEBER - Parte 2', mun: SLG, a: 120, lav: 90, pot: { bom: 300, med: 200 }, c: [-54.7, -28.4], risco: { nivel: 'critico' } },
     { id: 'S3', f: 'SIGEF', nome: 'Fazenda São João', mun: SLG, a: 80, c: [-54.6, -28.4] },
-    { id: 'S4', f: 'SIGEF', nome: 'PEDRO ALVES SEIBT - Parte 1', mun: SLG, a: 50, lav: 30, pot: { bom: 100 }, c: [-54.8, -28.4] },
+    { id: 'S4', f: 'SIGEF', nome: 'PEDRO ALVES SEIBT - Parte 1', mun: SLG, a: 50, lav: 30, pot: { bom: 100, med: 70 }, c: [-54.8, -28.4] },
     { id: 'C1', f: 'CAR', mun: SLG, a: 600, c: [-54.95, -28.4], parcelas: ['S1'] }
   ]
   // CONAB sem nome: liga pelo lugar (na parcela S2; num CAR com a parcela S1 dentro; e um em lugar nenhum)
@@ -110,7 +110,7 @@ test('produtores da base juntam SIGEF, CONAB e CNPJ pelo nome no município', ()
   ]
   const { lista, porArea } = montarProspectos({ imoveis, armazensPF, localizar, empresas, tokens: tokensNome, primeiros: primeirosNomes() })
   const joao = lista.find(p => p.nome === 'João da Costa Beber')
-  assert.deepEqual(joao.areas, ['S1', 'S2']); assert.equal(joao.areaHa, 420); assert.equal(joao.potT, 1000)
+  assert.deepEqual(joao.areas, ['S1', 'S2']); assert.equal(joao.areaHa, 420); assert.equal(joao.potT, 700, 'potencial na safra média')
   assert.deepEqual(joao.ponto, [-54.9, -28.4], 'pin na maior parcela'); assert.equal(joao.risco, 'critico')
   assert.equal(joao.fontes.conab, 2, 'os dois armazéns que caem nas áreas dele'); assert.equal(joao.armazemT, 1700)
   assert.ok(!lista.some(p => /pessoa/i.test(p.nome)), 'armazém sem nome não vira produtor')
