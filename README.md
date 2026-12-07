@@ -231,6 +231,26 @@ Para cada produtor, a partir das áreas vinculadas (sem contar duas vezes a parc
 
 A página tem indicadores, resumo, barra dos produtores por situação na EUDR, filtros (nome, município, EUDR, pendências, consultor), tabela ordenável com links para o dossiê EUDR e o relatório de cada um, mapa das áreas colorido pela EUDR (segue os filtros), quadro por município e a planilha CSV do que está filtrado (ponto e vírgula, vírgula decimal e BOM, para abrir direto no Excel). Na impressão sai em A4 deitado, sem filtros.
 
+### VAL, a assistente sem custo por pergunta (`server/geo-val.js`)
+
+A VAL agora responde no próprio servidor, **sem modelo de linguagem e sem usar tokens da Anthropic**: entende os pedidos mais comuns em português, consulta a base direto (em milissegundos) e responde no mesmo formato da tela, com as marcações no mapa e os arquivos prontos. O Claude só entra se a variável `VAL_IA_MOTOR=claude` estiver definida (com a `ANTHROPIC_API_KEY`). A leitura de matrícula em PDF continua usando o Claude (ler documento escaneado precisa de um modelo de visão).
+
+Pedidos que ela entende:
+- **Produtores num raio:** "produtores num raio de 30 km da Cotrijal em Não-Me-Toque", "ao redor da nossa unidade de Santo Ângelo", "a 20 km de Ijuí"; filtros "que não são clientes", "só empresas/pessoas", "acima de 100 ha", "acima de 2 mil t", "mais perto primeiro", "10 maiores". Concorrente sem município: o raio vale em volta de todas as unidades dele com armazém na CONAB. Se a coordenada da CONAB cai fora do município da unidade, ela avisa.
+- **Grão no raio:** "quanto grão há a 20 km de Santo Ângelo" (potencial, fatia do VAL, armazéns, faixas, maiores áreas sem cliente).
+- **Município e carteira:** "maiores produtores de Cruz Alta que não são clientes", "meus clientes em Ijuí".
+- **Lugares:** "onde ficam as unidades da Cotrisal".
+- **Matrícula e nome:** "matrícula 17622 em São Luiz Gonzaga", "Fazenda Santa Clara em São Luiz Gonzaga", "Costa Beber".
+
+O mapa recebe o círculo do raio, os produtores da base (verde), os clientes do VAL (azul) e as unidades e armazéns (losango). As listas trazem os botões **Excel (.xlsx)** e **PDF**: `GET /api/geo/val/arquivo?formato=xlsx|csv|pdf&tipo=raio|municipio|nome|matricula&...` gera uma linha por área de cada produtor com cliente do VAL, distância e rumo, imóvel, código do CAR, parcela SIGEF, **matrículas**, cartório (CNS), município, área, lavoura, potencial, **latitude e longitude** e link do Google Maps. O Excel é um `.xlsx` de verdade (cabeçalho fixo, filtro, larguras), feito sem biblioteca (`server/geo-planilha.js`); o PDF é uma página A4 deitada pronta para imprimir ou salvar em PDF.
+
+### Unidades de referência e produtores num raio
+
+- **Unidades:** clique direito no mapa → **Marcar unidade aqui** (nome; do VAL ou concorrente; observação). Ficam no mapa como losango com o nome (verde = VAL, vermelho = concorrente); o clique abre o raio de 10/20/30/50 km. Rotas `GET/POST /api/geo/unidades`, `DELETE /api/geo/unidades/:id` (coleção `unidades`, tabela `mapa_unidades`).
+- **Lugares:** `GET /api/geo/lugares?nome=&municipio=` acha unidades cadastradas, armazéns da CONAB pelo nome do armazenador e municípios (a mesma busca que a VAL usa).
+- **Raio de captação** ganhou a seção **Produtores no raio**: produtores da base com pino (distância, rumo, área, potencial, se já é cliente) e clientes do VAL, com os pinos no mapa e no relatório para imprimir.
+- **Pesquisa com o Claude** (quando ligada): ferramentas `produtores_no_raio` e `buscar_lugares`, marcação `[[u:ID]]` para unidades e armazéns, círculo e pinos de clientes na resposta.
+
 ### Embargos do IBAMA ao vivo (`server/geo-embargos.js`)
 
 A camada pública de áreas embargadas do IBAMA (PAMGIA) é atualizada todo dia e traz só os embargos **ativos**: o desembargado sai dela. O servidor baixa a camada do RS depois de carregar a base e a cada 12 horas (cerca de 900 embargos, ~2 s), cruza com os imóveis e atualiza a triagem socioambiental, o panorama, as fichas, a carteira e o dossiê EUDR:

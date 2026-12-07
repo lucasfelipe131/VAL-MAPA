@@ -1,0 +1,192 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import zlib from 'node:zlib'
+import { Readable } from 'node:stream'
+import { createStore } from '../server/store.js'
+import { createGeoIntel } from '../server/geo-inteligencia.js'
+import { ferramentas, marcacoes } from '../server/geo-ia.js'
+import { createValLocal } from '../server/geo-val.js'
+import { domainError } from '../server/rules.js'
+
+const SLG = '4318903'
+const quadrado = (x, y, d) => JSON.stringify({ type: 'Polygon', coordinates: [[[x, y], [x, y + d], [x + d, y + d], [x + d, y], [x, y]]] })
+const MERC = { soja: [800, 3, 1.8, 0.5, 100, 2500, 120, 2600, 10, 12], milho: [200, 9, 7, 5, 0, 0, 0, 0, 0, 0], trigo: [250, 3, 2.5, 2, 0, 0, 0, 0, 0, 0] }
+
+// mesma base da pesquisa (nomes de parcela SIGEF viram produtores da base) + armazéns de um concorrente com 2 unidades
+function montar() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'geo-praio-'))
+  const reg = (o, x, d = 0.02) => `${JSON.stringify({ mun: SLG, c: [x + d / 2, -28.45], b: [x, -28.46, x + d, -28.44], ...o })}\t${quadrado(x, -28.46, d)}`
+  fs.writeFileSync(path.join(dir, 'imoveis-teste.ndjson.gz'), zlib.gzipSync([
+    JSON.stringify({ v: 1, geradoEm: '2026-11-19', regiao: 'Teste', fontes: ['teste'], municipios: { [SLG]: 'São Luiz Gonzaga' }, mercado: { 'São Luiz Gonzaga': MERC }, contagem: { car: 2, sigef: 3 } }),
+    reg({ id: 'CAR:A', f: 'CAR', car: 'RS-A', a: 600, ac: 500, mf: 30, st: 'Ativo' }, -54.96),
+    reg({ id: 'CAR:B', f: 'CAR', car: 'RS-B', a: 60, ac: 50, mf: 3, st: 'Ativo' }, -54.86),
+    reg({ id: 'SIGEF:1', f: 'SIGEF', nome: 'Fazenda Boa Vista - João da Costa Beber - Parcela 1', a: 300, lk: 'CAR:A', parcela: 'p1' }, -54.96, 0.01),
+    reg({ id: 'SIGEF:2', f: 'SIGEF', nome: 'JOAO DA COSTA BEBER - Parte 2', a: 120, parcela: 'p2', mat: '17.622', cns: '09.961-4' }, -54.7, 0.01),
+    reg({ id: 'SIGEF:3', f: 'SIGEF', nome: 'Fazenda São João', a: 80, parcela: 'p3' }, -54.6, 0.01),
+    reg({ id: 'SIGEF:4', f: 'SIGEF', nome: 'PEDRO ALVES SEIBT - Parte 1', a: 50, parcela: 'p4' }, -54.5, 0.01)
+  ].join('\n')))
+  fs.writeFileSync(path.join(dir, 'produtores-armazem.json'), JSON.stringify({ fonte: 'CONAB teste', pontos: [[-28.455, -54.695, 1200, 'g', SLG]] }))
+  fs.writeFileSync(path.join(dir, 'empresas-rs.json.gz'), zlib.gzipSync(JSON.stringify({
+    v: 1, fonte: 'Receita teste', edicao: '2026-11', geradoEm: '2026-11-19', cnaes: { '0115600': 'Cultivo de soja' }, naturezas: { 2062: 'Sociedade Empresária Limitada' }, qualificacoes: { 49: 'Sócio-Administrador' },
+    socios: { 11111111: [['PEDRO ALVES SEIBT', 'F', '49', '2010']], 22222222: [['MARIA SOUZA', 'F', '49', '2015']], 33333333: [['FULANO TAL', 'F', '49', '2001']] },
+    itens: [{ c: '11111111000101', m: '1', f: '', d: '2010-03-01', a: '0115600', s: [], g: 'lavoura', mun: SLG, l: { lg: 'ESTRADA GERAL', b: 'INTERIOR', cep: '97800000' }, r: 'SEIBT AGRICOLA LTDA', n: '2062', k: 2500000, p: '05' }]
+  })))
+  // concorrente com duas unidades: uma em São Luiz Gonzaga, outra num município fora da base de teste
+  fs.writeFileSync(path.join(dir, 'armazens-rs.json'), JSON.stringify({ fonte: 'CONAB teste', campos: [], pontos: [
+    [-28.45, -54.69, 30000, 'g', 'coop', 'COTRIJAL COOPERATIVA AGROPECUARIA E INDUSTRIAL', SLG],
+    [-28.45, -54.49, 20000, 'g', 'coop', 'COTRIJAL COOPERATIVA AGROPECUARIA E INDUSTRIAL', '4399999'],
+    [-28.45, -54.95, 9000, 'c', 'priv', 'CEREALISTA OUTRA LTDA', SLG]] }))
+  return { dir, store: createStore({ dataDir: path.join(dir, 'dados') }) }
+}
+function resposta() {
+  return { status: 0, headers: {}, body: null, raw: null, partes: [], writableEnded: false, writableFinished: false,
+    writeHead(s, h) { this.status = s; this.headers = h }, write(t) { this.partes.push(t) }, end(b) { this.raw = b; this.writableEnded = this.writableFinished = true }, on() {} }
+}
+async function chamar(geo, metodo, caminho, corpo) {
+  const url = new URL(caminho, 'http://localhost'), request = Readable.from([]); request.method = metodo
+  const res = resposta()
+  await geo.handle({ request, response: res, url, segments: url.pathname.split('/').filter(Boolean), json: (r, s, b) => { r.status = s; r.body = b }, readBody: async () => corpo || {} })
+  return res
+}
+const dist = (a, b) => Math.hypot((a[0] - b[0]) * 111.32 * Math.cos(b[1] * Math.PI / 180), (a[1] - b[1]) * 110.57)
+
+test('unidades de referência: cadastro, validação, município achado pelo ponto e exclusão', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  await assert.rejects(chamar(geo, 'POST', '/api/geo/unidades', { nome: 'X', lat: -28.45, lng: -54.69 }), /Dê um nome/)
+  await assert.rejects(chamar(geo, 'POST', '/api/geo/unidades', { nome: 'Unidade SP', lat: -23.5, lng: -46.6 }), /Rio Grande do Sul/)
+  const u = (await chamar(geo, 'POST', '/api/geo/unidades', { nome: '  Unidade   Central ', tipo: 'val', lat: -28.455, lng: -54.695, obs: 'recebe soja e milho' })).body
+  assert.equal(u.nome, 'Unidade Central'); assert.equal(u.tipo, 'val'); assert.equal(u.municipio, 'São Luiz Gonzaga', 'município pelo imóvel no ponto'); assert.match(u.id, /^u:/)
+  const conc = (await chamar(geo, 'POST', '/api/geo/unidades', { nome: 'Graos Rival', tipo: 'concorrente', lat: -28.45, lng: -54.5, municipio: 'Caibaté' })).body
+  assert.equal(conc.rotulo, 'Concorrente'); assert.equal(conc.municipio, 'Caibaté')
+  assert.deepEqual((await chamar(geo, 'GET', '/api/geo/unidades')).body.itens.map(x => x.nome), ['Unidade Central', 'Graos Rival'])
+  assert.equal((await chamar(geo, 'DELETE', `/api/geo/unidades/${conc.id.slice(2)}`)).body.ok, true)
+  await assert.rejects(chamar(geo, 'DELETE', `/api/geo/unidades/${conc.id.slice(2)}`), /não encontrada/)
+  assert.equal((await chamar(geo, 'GET', '/api/geo/unidades')).body.itens.length, 1)
+})
+
+test('produtores no raio pela IA: concorrente (todas as unidades ou uma), unidade cadastrada e município, com círculos e pinos', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const cliente = await store.insert('producers', { name: 'Cliente Perto', municipality: 'São Luiz Gonzaga', lat: -28.46, lng: -54.70 })
+  await store.insert('producers', { name: 'Cliente Longe', municipality: 'Santa Maria', lat: -29.7, lng: -53.8 })
+  // a IA (cliente falso) chama produtores_no_raio e responde sem marcar nada: a tela recebe todos os pinos do raio
+  const roteiro = []
+  const pedidos = []
+  const clienteIA = { beta: { messages: { create: async req => {
+    pedidos.push(structuredClone(req))
+    const passo = roteiro.shift()
+    return passo || { stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'text', text: 'Pronto.' }] }
+  } } } }
+  const geo = createGeoIntel({ dataDir: dir, store, domainError, clienteIA })
+  await chamar(geo, 'POST', '/api/geo/unidades', { nome: 'Unidade Central', tipo: 'val', lat: -28.45, lng: -54.70 })
+  const pins = (await chamar(geo, 'GET', `/api/geo/produtores-base?municipio=${SLG}`)).body.itens.filter(p => p.ponto)
+  assert.ok(pins.length >= 2, 'a base de teste tem produtores com pino')
+  const perguntar = async (entrada, texto = 'Pronto.') => {
+    roteiro.push({ stop_reason: 'tool_use', usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'tool_use', id: `t${pedidos.length}`, name: 'produtores_no_raio', input: entrada }] },
+      { stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 }, content: [{ type: 'text', text: texto }] })
+    const res = await chamar(geo, 'POST', '/api/geo/ia', { pergunta: 'Mapeie os produtores num raio' })
+    const fim = res.partes.filter(p => p.startsWith('event: fim')).map(p => JSON.parse(p.match(/data: (.+)/)[1]))[0]
+    const r = pedidos.at(-1).messages.at(-1).content[0]
+    return { fim, saida: r.is_error ? { erro: r.content } : JSON.parse(r.content) }
+  }
+  // 1) concorrente sem município: raio em volta das 2 unidades da empresa
+  const a = await perguntar({ lugar: 'Cotrijal', km: 8 })
+  assert.equal(a.saida.centros.length, 2); assert.equal(a.saida.unidadesDaEmpresa, 2); assert.match(a.saida.centros[0].nome, /^Cotrijal Cooperativa Agropecuária e Industrial$/)
+  const esperado = pins.filter(p => Math.min(dist(p.ponto, [-54.69, -28.45]), dist(p.ponto, [-54.49, -28.45])) <= 8).map(p => p.id).sort()
+  assert.deepEqual(a.saida.produtoresDaBase.itens.map(x => x.id).sort(), esperado)
+  assert.ok(a.saida.produtoresDaBase.itens.every(x => x.km <= 8 && x.rumo && x.unidadeMaisPerto))
+  assert.deepEqual(a.saida.clientesVal.map(x => x.nome), ['Cliente Perto'], 'o cliente longe fica fora')
+  // a tela recebe os círculos, os produtores, o cliente e as unidades, mesmo sem marcação no texto
+  assert.equal(a.fim.mapa.circulos.length, 2); assert.equal(a.fim.mapa.circulos[0].km, 8)
+  assert.deepEqual(a.fim.mapa.p.sort(), esperado); assert.deepEqual(a.fim.mapa.v, [cliente.id]); assert.ok(a.fim.referencias.v[cliente.id].ponto)
+  assert.equal(a.fim.mapa.u.length, 2); assert.equal(a.fim.referencias.u[a.fim.mapa.u[0]].tipo, 'armazem')
+  // 2) a mesma empresa, só a unidade de São Luiz Gonzaga
+  const b = await perguntar({ lugar: 'unidade da Cotrijal', municipio: 'São Luiz Gonzaga', km: 8 })
+  assert.equal(b.saida.centros.length, 1); assert.equal(b.saida.centros[0].municipio, 'São Luiz Gonzaga')
+  assert.ok(b.saida.produtoresDaBase.itens.every(x => dist(pins.find(p => p.id === x.id).ponto, [-54.69, -28.45]) <= 8))
+  // 3) unidade cadastrada do VAL, com a marcação no texto
+  const c = await perguntar({ lugar: 'Unidade Central', km: 30, ordenar: 'distancia' }, 'Centro [[u:x]] e produtores.')
+  assert.equal(c.saida.centros[0].tipo, 'Unidade do VAL'); assert.match(c.saida.centros[0].id, /^u:/)
+  const kms = c.saida.produtoresDaBase.itens.map(x => x.km); assert.deepEqual(kms, [...kms].sort((x, y) => x - y), 'ordenado por distância')
+  // 4) município como centro; 5) lugar que não existe
+  const d = await perguntar({ lugar: 'São Luiz Gonzaga', km: 50 })
+  assert.equal(d.saida.centros[0].tipo, 'Município (centro)')
+  const e = await perguntar({ lugar: 'Cooperativa Inexistente', km: 20 })
+  assert.match(e.saida.erro, /Não achei .*Marcar unidade aqui/)
+  // marcação de unidade aceita o ID com prefixo
+  assert.deepEqual(marcacoes('Cotrijal [[u:a:0]] e [[u:u:abc]]').u, ['a:0', 'u:abc'])
+  assert.ok(ferramentas({}).some(f => f.name === 'buscar_lugares'))
+})
+
+test('raio de captação traz os produtores com pino e os clientes do VAL', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  await store.insert('producers', { name: 'Cliente Perto', municipality: 'São Luiz Gonzaga', lat: -28.46, lng: -54.70 })
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  const d = (await chamar(geo, 'GET', '/api/geo/raio?lat=-28.45&lng=-54.69&km=30')).body
+  assert.ok(d.produtores.total >= 2); assert.ok(d.produtores.itens.every(x => x.ponto && x.km <= 30 && x.rumo))
+  assert.deepEqual(d.produtores.clientesVal.map(x => x.nome), ['Cliente Perto']); assert.ok(d.produtores.clientesVal[0].ponto)
+})
+
+// lê uma entrada do ZIP (xlsx) pelo nome
+function lerZip(buf, nome) {
+  let o = 0
+  while (buf.readUInt32LE(o) === 0x04034b50) {
+    const n = buf.readUInt16LE(o + 26), extra = buf.readUInt16LE(o + 28), comp = buf.readUInt32LE(o + 18), metodo = buf.readUInt16LE(o + 8)
+    const arq = buf.toString('utf8', o + 30, o + 30 + n), dados = buf.subarray(o + 30 + n + extra, o + 30 + n + extra + comp)
+    if (arq === nome) return (metodo === 8 ? zlib.inflateRawSync(dados) : dados).toString('utf8')
+    o += 30 + n + extra + comp
+  }
+  return null
+}
+
+test('VAL local (sem tokens): entende os pedidos, marca o mapa e gera Excel, CSV e PDF com matrículas e coordenadas', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  await store.insert('producers', { name: 'Cliente Perto', municipality: 'São Luiz Gonzaga', lat: -28.46, lng: -54.70 })
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })   // sem cliente da Anthropic: a VAL é a local
+  const st = (await chamar(geo, 'GET', '/api/geo/ia')).body
+  assert.equal(st.disponivel, true); assert.equal(st.motor, 'local')
+  const perguntar = async pergunta => {
+    const res = await chamar(geo, 'POST', '/api/geo/ia', { pergunta })
+    const ev = res.partes.filter(p => p.startsWith('event:')).map(p => ({ tipo: p.match(/^event: (\w+)/)[1], dado: JSON.parse(p.match(/data: (.+)/)[1]) }))
+    return ev.find(e => e.tipo === 'fim')?.dado || { erro: ev.find(e => e.tipo === 'erro')?.dado }
+  }
+  // raio em volta do concorrente (todas as unidades), com pedido de planilha
+  const a = await perguntar('Mapeie os produtores num raio de 8 km da Cotrijal e gere uma planilha')
+  assert.equal(a.motor, 'local'); assert.match(a.resposta, /Num raio de \*\*8 km\*\* de \*\*Cotrijal Cooperativa Agropecuária e Industrial\*\* \(todas as 2 unidades/)
+  assert.equal(a.mapa.circulos.length, 2); assert.ok(a.mapa.p.length >= 1); assert.equal(a.mapa.v.length, 1); assert.equal(a.mapa.u.length, 2)
+  assert.deepEqual(a.arquivos.map(x => x.formato), ['xlsx', 'pdf']); assert.match(a.arquivos[0].url, /tipo=raio&lugar=cotrijal&km=8/i); assert.match(a.resposta, /arquivos estão prontos/)
+  // uma unidade só (município no fim), só quem não é cliente
+  const b = await perguntar('produtores num raio de 8 km da unidade da Cotrijal em São Luiz Gonzaga que não são clientes')
+  assert.equal(b.mapa.circulos.length, 1); assert.match(b.resposta, /só os que ainda não são clientes/); assert.match(b.arquivos[0].url, /municipio=S%C3%A3o\+Luiz\+Gonzaga.*nc=1/)
+  // quanto grão no raio; produtores do município; carteira; unidades; matrícula; nome; ajuda
+  assert.match((await perguntar('Quanto grão há a 20 km de São Luiz Gonzaga?')).resposta, /Num raio de \*\*20 km\*\* de \*\*São Luiz Gonzaga\*\*: \d+ imóveis no CAR/)
+  const m = await perguntar('maiores produtores de São Luiz Gonzaga')
+  assert.match(m.resposta, /Em \*\*São Luiz Gonzaga\*\* \[\[m:4318903\]\] há/); assert.ok(m.mapa.p.length >= 1); assert.match(m.arquivos[0].url, /tipo=municipio/)
+  assert.match((await perguntar('meus clientes em São Luiz Gonzaga')).resposta, /Cliente Perto \[\[v:/)
+  const u = await perguntar('onde ficam as unidades da Cotrijal?')
+  assert.equal(u.mapa.u.length, 2); assert.match(u.resposta, /Achei 2 lugares/)
+  const mt = await perguntar('matrícula 17622 em São Luiz Gonzaga')
+  assert.deepEqual(mt.mapa.i, ['SIGEF:2']); assert.match(mt.resposta, /cartório 09\.961-4/)
+  assert.ok((await perguntar('Costa Beber')).mapa.p.length >= 1)
+  assert.match((await perguntar('oi')).resposta, /Sou a \*\*VAL\*\*/)
+  assert.match((await perguntar('produtores num raio de 10 km da Cooperativa Inexistente')).resposta, /Não achei/)
+  // arquivos: Excel de verdade, CSV e página para PDF, com matrícula, cartório e coordenadas
+  const x = await chamar(geo, 'GET', '/api/geo/val/arquivo?formato=xlsx&tipo=raio&lugar=Cotrijal&km=30')
+  assert.equal(x.headers['Content-Type'], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); assert.match(x.headers['Content-Disposition'], /attachment; filename="val-produtores-a-30-km-de-cotrijal/)
+  const sheet = lerZip(x.raw, 'xl/worksheets/sheet1.xml')
+  assert.match(sheet, /Matrícula\(s\)/); assert.match(sheet, /17622/); assert.match(sheet, /09\.961-4/); assert.match(sheet, /<v>-28\.45<\/v>/); assert.match(sheet, /google\.com\/maps/)
+  assert.ok(lerZip(x.raw, '[Content_Types].xml') && lerZip(x.raw, 'xl/workbook.xml'))
+  const csv = (await chamar(geo, 'GET', '/api/geo/val/arquivo?formato=csv&tipo=municipio&municipio=S%C3%A3o%20Luiz%20Gonzaga')).raw
+  assert.ok(csv.startsWith('\ufeffProdutor;Tipo;Cliente do VAL')); assert.match(csv, /Cliente Perto;cliente;sim/)
+  const pdf = (await chamar(geo, 'GET', '/api/geo/val/arquivo?formato=pdf&tipo=matricula&numero=17622')).raw
+  assert.match(pdf, /<h1>Matrícula 17622<\/h1>/); assert.match(pdf, /Imprimir ou salvar em PDF/); assert.match(pdf, /size:A4 landscape/)
+  await assert.rejects(chamar(geo, 'GET', '/api/geo/val/arquivo?formato=xlsx&tipo=outro'), /inválido/)
+  // o que a VAL extrai da frase
+  const v = createValLocal({ consultas: { municipios: () => [{ cod: '4312658', nome: 'Não-Me-Toque' }, { cod: '4310207', nome: 'Ijuí' }] } })
+  assert.deepEqual(v.lugarDoRaio('', 'produtores num raio de 30 km da cotrijal em nao-me-toque que nao sao clientes'), { lugar: 'cotrijal', municipio: 'Não-Me-Toque' })
+  assert.deepEqual(v.lugarDoRaio('', 'quem esta a 20 km de ijui e gere um pdf'), { lugar: 'ijui', municipio: '' })
+  assert.deepEqual(v.filtros('so empresas acima de 100 ha e mais de 2 mil t, mais perto primeiro, 10 maiores'), { tipo: 'empresa', area_min_ha: 100, potencial_min_t: 2000, ordenar: 'distancia', limite: 10 })
+})

@@ -17,6 +17,8 @@ import { createGeoIA } from './geo-ia.js'
 import { perimetro, memorial, memorialSimples, memorialTecnico, usoDoSolo, kml, geojson, gpx, csvVertices, memorialHtml, zip, shapefileZip, direcao } from './geo-exportar.js'
 import { nomeHumano, marcarRepetidos, repararPoligono } from './geo-qualidade.js'
 import { baixarEmbargos, cruzarEmbargos, juntarEmbargos, chaveTad } from './geo-embargos.js'
+import { planilhaXlsx, planilhaCsv, paginaPdf } from './geo-planilha.js'
+import { createValLocal } from './geo-val.js'
 import { createRasterMB, usoMapBiomas, resumoCobertura, CLASSES_MB, GRUPOS_MB } from './geo-mapbiomas.js'
 import { createLeitorMatricula, analisarMatricula, juntarEnroscos, TIPOS_ARQ_MATRICULA, MAX_MATRICULA, MAX_ARQUIVOS } from './geo-matricula.js'
 import { createRastros } from './geo-rastros.js'
@@ -241,7 +243,7 @@ export function juntarCabecalhos(cabs) {
   return c
 }
 
-export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer = false, malhasDir = dataDir ? path.join(dataDir, '..', 'malhas') : null, fetchImpl = fetch, clienteIA = null }) {
+export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer = false, malhasDir = dataDir ? path.join(dataDir, '..', 'malhas') : null, fetchImpl = fetch, clienteIA = null, motorIA = null }) {
   // dados da ficha calculados antes (scripts/geo-municipios.mjs), embarcados ao lado da base
   const lerPre = nome => { try { return dataDir ? JSON.parse(fs.readFileSync(path.join(dataDir, `municipios-${nome}.json`), 'utf8')) : null } catch { return null } }
   const pre = { relevo: lerPre('relevo')?.itens || null, credito: lerPre('credito'), estrutura: lerPre('estrutura') }
@@ -1292,6 +1294,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const comPino = produtores.filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lng) && dist(p.lng, p.lat) <= km)
     const semCliente = dentro.filter(x => !vinc.get(x.r.id)?.length).sort((a, c) => (c.r.pot.bom || 0) - (a.r.pot.bom || 0))
     const pot = t.potencial.anoBom
+    // produtores com pino no raio: os da base (nome de área SIGEF, armazém, CNPJ, outorga) e os clientes do VAL
+    const prod = await produtoresNoRaio({ centros: [{ nome: 'centro', ponto: [lng, lat] }], km, limite: 40 })
     const arred1 = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v) : v]))
     return {
       centro: { lat, lng }, km, passoKm: passo, geradoEm: new Date().toISOString(),
@@ -1303,10 +1307,197 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       armazens: { ...arred1(arm), porDono: arred1(arm.porDono), coberturaPct: pot > 0 ? Math.round(arm.capacidadeT / pot * 100) : null,
         empresas: [...porEmpresa.values()].sort((a, c) => c.capacidadeT - a.capacidadeT).slice(0, 15).map(e => ({ ...e, capacidadeT: Math.round(e.capacidadeT), km: r1(e.km) })) },
       faixas: faixas.map(arred1),
+      produtores: { total: prod.total, potencialT: prod.potencialT, naoClientes: prod.naoClientes, potencialNaoClientesT: prod.potencialNaoClientesT,
+        itens: prod.itens.map(x => ({ id: x.id, nome: x.nome, tipo: x.tipo, municipio: x.municipio, km: x.km, rumo: x.rumo, areaHa: x.areaHa, potencialT: x.potencialT, cliente: x.cliente?.nome || null, ponto: x.ponto, fontes: x.fontes })),
+        clientesVal: prod.clientesVal.slice(0, 60).map(({ centro, ...x }) => x) },
       municipios: [...porMun.values()].sort((a, c) => c.potencialT - a.potencialT).slice(0, 20).map(m => ({ ...m, potencialT: Math.round(m.potencialT), valPotencialT: Math.round(m.valPotencialT) })),
       oportunidades: { total: semCliente.length, potencialT: Math.round(semCliente.reduce((s, x) => s + (x.r.pot.bom || 0), 0)),
         itens: semCliente.slice(0, 30).map(({ r, d }) => ({ id: r.id, fonte: r.f, nome: r.nome || '', municipio: r.municipio, areaHa: r1(r.a || 0), lavouraHa: r1(r.lav || 0), potencialT: Math.round(r.pot.bom || 0), km: r1(d), porte: porte(modulosDe(r))?.rotulo || '', risco: r.risco?.nivel || 'ok', car: r.car || '', ponto: r.c })) }
     }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Lugares de referência e produtores num raio. Centro: unidade cadastrada no Geomap (do VAL ou de concorrente),
+  // armazém da CONAB pelo nome do armazenador (todas as unidades da empresa), município, imóvel ou ponto.
+  // ---------------------------------------------------------------------------------------------
+  const TIPOS_UNIDADE = { val: 'Unidade do VAL', concorrente: 'Concorrente' }
+  // palavras que dizem o que é o lugar, não qual é ("unidade da Cotrijal em Não-Me-Toque")
+  const PALAVRAS_LUGAR_REF = new Set(['unidade', 'unidades', 'armazem', 'armazens', 'silo', 'silos', 'filial', 'filiais', 'matriz', 'deposito', 'concorrente', 'concorrentes', 'recebimento', 'posto', 'loja', 'planta', 'nossa', 'nosso'])
+  const tokensLugar = s => tokensNome(s).filter(t => !PALAVRAS_LUGAR_REF.has(t))
+  let armTok = null
+  const armazensComNome = () => (armTok ||= armazensTodos().map((a, i) => ({ i, a, t: tokensNome(a[5]), chave: slugNome(a[5]), nome: nomeHumano(a[5]) || a[5] })))
+  const lugarDeArmazem = x => ({ id: `a:${x.i}`, tipo: 'armazem', rotulo: `Armazém · ${ROT_DONO[x.a[4]] || 'Empresa'}`, nome: x.nome, empresa: x.chave, municipio: base.cab.municipios[x.a[6]] || '', ponto: [x.a[1], x.a[0]], capacidadeT: x.a[2] })
+  const lugarDeUnidade = u => ({ id: `u:${u.id}`, tipo: u.tipo, rotulo: TIPOS_UNIDADE[u.tipo] || 'Unidade', nome: u.nome, municipio: u.municipio || '', ponto: [u.lng, u.lat], obs: u.obs || '' })
+  async function centroDoMunicipio(cod) {
+    try { const g = await geometriaMunicipio(cod); if (g) return pontoCentral(g) } catch { /* sem malha */ }
+    const rs = base.imoveis.filter(r => r.mun === cod && r.c)
+    return rs.length ? [rs.reduce((s, r) => s + r.c[0], 0) / rs.length, rs.reduce((s, r) => s + r.c[1], 0) / rs.length] : null
+  }
+  // procura o lugar pelo nome: unidades cadastradas primeiro, depois armazéns da CONAB; o município filtra (ou é o lugar)
+  async function buscarLugares({ nome = '', municipio = '', tipo = '' } = {}, limite = 30) {
+    const b = carregar(), q = tokensLugar(nome), cod = municipio ? codigoDe(b, municipio) : ''
+    if (!q.length && !b.cab.municipios[cod]) throw domainError('Diga o nome da unidade, do concorrente ou o município.', 422)
+    const casa = t => { if (!q.length) return 1; const c = compararNome(q, t); return c.casou.every(v => v > 0) ? c.s : 0 }
+    const out = []
+    if (tipo !== 'armazem') for (const u of await store.all('unidades')) {
+      if (tipo && tipo !== u.tipo) continue
+      const s = casa(tokensNome(`${u.nome} ${u.municipio || ''}`)); if (!s) continue
+      const mesmoMun = cod && codigoDe(b, u.municipio) === cod
+      if (cod && !mesmoMun && !q.length) continue
+      out.push({ ...lugarDeUnidade(u), s: s + 1 + (mesmoMun ? 0.5 : 0) })
+    }
+    if (q.length && (!tipo || tipo === 'armazem' || tipo === 'concorrente')) for (const x of armazensComNome()) {
+      if (cod && x.a[6] !== cod) continue
+      const s = casa(x.t); if (s >= 0.66) out.push({ ...lugarDeArmazem(x), s })
+    }
+    // o próprio município ("num raio de 30 km de Ijuí")
+    // o próprio município: o nome inteiro (com ou sem acento) é o município → ele vence os armazéns que só o citam no nome
+    // ("Cotrisa Sto Ângelo"); unidade cadastrada com o nome continua na frente
+    const codNome = q.length ? [nome, q.join(' ')].map(x => codigoDe(b, x)).find(c => b.cab.municipios[c]) || '' : cod
+    if (b.cab.municipios[codNome] && (!tipo || tipo === 'municipio')) { const c = await centroDoMunicipio(codNome); if (c) out.push({ id: `m:${codNome}`, tipo: 'municipio', rotulo: 'Município (centro)', nome: b.cab.municipios[codNome], municipio: b.cab.municipios[codNome], ponto: c, s: q.length ? 1.5 : 0.5 }) }
+    out.sort((a, c) => c.s - a.s || (c.capacidadeT || 0) - (a.capacidadeT || 0))
+    return out.slice(0, limite).map(({ s, ...x }) => x)
+  }
+  // centros do raio a partir do pedido: ponto, lugar (melhor achado) ou todas as unidades da empresa achada
+  async function centrosDoPedido({ lugar = '', municipio = '', lat, lng, todas_as_unidades = null }) {
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return { centros: [{ id: '', tipo: 'ponto', rotulo: 'Ponto', nome: 'Ponto escolhido', municipio: '', ponto: [lng, lat] }], alternativas: [] }
+    const achados = await buscarLugares({ nome: lugar || municipio, municipio: lugar ? municipio : '' })
+    if (!achados.length) throw domainError(`Não achei "${lugar || municipio}" entre as unidades cadastradas, os armazéns da CONAB e os municípios. Cadastre a unidade no mapa (clique direito → Marcar unidade aqui) ou informe o município.`, 404)
+    const melhor = achados[0]
+    // empresa com várias unidades (armazéns da CONAB) e sem município: o raio vale em volta de todas, a não ser que peçam uma
+    const daEmpresa = melhor.tipo === 'armazem' ? achados.filter(x => x.tipo === 'armazem' && x.empresa === melhor.empresa) : [melhor]
+    const todas = todas_as_unidades ?? (melhor.tipo === 'armazem' && !municipio)
+    const centros = todas ? daEmpresa.slice(0, 25) : [melhor]
+    // coordenada da CONAB fora do próprio município (acontece: o ponto cai na cidade vizinha): avisa
+    for (const c of centros) {
+      if (c.tipo !== 'armazem' || !c.municipio) continue
+      const cod = codigoDe(carregar(), c.municipio)
+      try { const g = await geometriaMunicipio(cod); if (g && !contemPonto(g, c.ponto)) c.alerta = `a coordenada da CONAB para esta unidade fica fora de ${c.municipio}` } catch { /* sem malha */ }
+    }
+    // alternativas sem repetir a mesma unidade (a CONAB lista um registro por armazém no mesmo endereço)
+    const vistos = new Set(centros.map(c => `${c.nome}|${c.municipio}|${c.ponto.join(',')}`))
+    const alternativas = achados.filter(x => { const k = `${x.nome}|${x.municipio}|${x.ponto.join(',')}`; if (vistos.has(k)) return false; vistos.add(k); return true }).slice(0, 8)
+    return { centros, alternativas, unidadesDaEmpresa: daEmpresa.length }
+  }
+  // produtores da base com pino e clientes do VAL (pino ou área vinculada) a até `km` de algum centro
+  async function produtoresNoRaio({ centros, km = 30, tipo = '', soNaoClientes = false, potMin = 0, areaMin = 0, ordenar = 'potencial', limite = 40 }) {
+    const b = carregar(), ctx = await clientes(), P = prospectos()
+    const perto = pt => {
+      let d = Infinity, ci = -1
+      centros.forEach((c, i) => { const kx = 111.32 * Math.cos(c.ponto[1] * Math.PI / 180), x = Math.hypot((pt[0] - c.ponto[0]) * kx, (pt[1] - c.ponto[1]) * 110.57); if (x < d) { d = x; ci = i } })
+      const c = centros[ci], az = c ? (Math.atan2((pt[0] - c.ponto[0]) * 111.32 * Math.cos(c.ponto[1] * Math.PI / 180), (pt[1] - c.ponto[1]) * 110.57) * 180 / Math.PI + 360) % 360 : 0
+      return { d, ci, rumo: direcao(az) }
+    }
+    const achados = []
+    for (const p of P.lista) {
+      if (!p.ponto || (tipo && p.tipo !== tipo) || (potMin && (p.potT || 0) < potMin) || (areaMin && (p.areaHa || 0) < areaMin)) continue
+      const x = perto(p.ponto); if (x.d > km) continue
+      const cliente = ctx.clienteDe(p); if (soNaoClientes && cliente) continue
+      achados.push({ p, ...x, cliente })
+    }
+    achados.sort(ordenar === 'distancia' ? (a, c) => a.d - c.d : (a, c) => (c.p.potT || 0) - (a.p.potT || 0) || a.d - c.d)
+    // clientes do VAL: pino do cadastro ou o centro da primeira área vinculada
+    const areaDe = new Map(); for (const l of await vinculos()) if (!areaDe.has(l.producerId)) { const r = b.porId.get(l.imovelId); if (r?.c) areaDe.set(l.producerId, r.c) }
+    const val = []
+    for (const p of await store.all('producers')) {
+      const pt = Number.isFinite(p.lat) && Number.isFinite(p.lng) ? [p.lng, p.lat] : areaDe.get(p.id); if (!pt) continue
+      const x = perto(pt); if (x.d <= km) val.push({ id: p.id, nome: p.name, municipio: p.municipality || '', relacionamento: p.relationship || '', ponto: pt, km: Math.round(x.d * 10) / 10, rumo: x.rumo, centro: centros[x.ci]?.nome || '' })
+    }
+    val.sort((a, c) => a.km - c.km)
+    const soma = l => Math.round(l.reduce((s, x) => s + (x.p.potT || 0), 0))
+    return {
+      total: achados.length, potencialT: soma(achados), naoClientes: achados.filter(x => !x.cliente).length, potencialNaoClientesT: soma(achados.filter(x => !x.cliente)),
+      itens: achados.slice(0, limite).map(x => ({ ...resumoProspecto(x.p, x.cliente), km: Math.round(x.d * 10) / 10, rumo: x.rumo, centro: centros[x.ci]?.nome || '' })),
+      clientesVal: val
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Lista de produtores com as áreas, matrículas e coordenadas: o arquivo que a VAL gera (Excel, CSV ou PDF).
+  // Pedido (o mesmo da resposta da VAL): tipo raio | municipio | nome | matricula, com lugar, municipio, km e filtros.
+  // ---------------------------------------------------------------------------------------------
+  const COLUNAS_LISTA = [
+    { titulo: 'Produtor', chave: 'produtor', largura: 34 }, { titulo: 'Tipo', chave: 'tipo', largura: 9 }, { titulo: 'Cliente do VAL', chave: 'cliente', largura: 16 },
+    { titulo: 'Distância (km)', chave: 'km', tipo: 'numero', largura: 12 }, { titulo: 'Rumo', chave: 'rumo', largura: 10 },
+    { titulo: 'Imóvel', chave: 'imovel', largura: 32 }, { titulo: 'Fonte', chave: 'fonte', largura: 8 }, { titulo: 'Código do CAR', chave: 'car', largura: 44 },
+    { titulo: 'Parcela SIGEF', chave: 'parcela', largura: 38 }, { titulo: 'Matrícula(s)', chave: 'matriculas', largura: 20 }, { titulo: 'Cartório (CNS)', chave: 'cns', largura: 12 },
+    { titulo: 'Município', chave: 'municipio', largura: 20 }, { titulo: 'Área (ha)', chave: 'areaHa', tipo: 'numero', largura: 11 }, { titulo: 'Lavoura est. (ha)', chave: 'lavouraHa', tipo: 'numero', largura: 13 },
+    { titulo: 'Potencial do produtor (t)', chave: 'potencialT', tipo: 'numero', largura: 14 }, { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 12 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 12 },
+    { titulo: 'Google Maps', chave: 'mapa', tipo: 'link', largura: 44 }
+  ]
+  const linkMapa = (lat, lng) => `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lng.toFixed(6)}`
+  function linhaDeArea(r, base) {
+    const b = carregar(), car = r.f === 'CAR' ? r.car : (r.lk ? b.porId.get(r.lk)?.car : '') || ''
+    const lat = r.c ? Math.round(r.c[1] * 1e6) / 1e6 : null, lng = r.c ? Math.round(r.c[0] * 1e6) / 1e6 : null
+    return { ...base, imovel: r.nome || (r.f === 'CAR' ? `CAR ${r.car}` : `Parcela SIGEF ${r.parcela || r.id}`), fonte: r.f, car, parcela: r.parcela || '', matriculas: (r.mats?.length ? r.mats : r.mat ? [r.mat] : []).join(', '),
+      cns: r.cns || '', municipio: r.municipio, areaHa: Math.round((r.a || 0) * 100) / 100, lavouraHa: Math.round((r.lav || 0) * 10) / 10, lat, lng, mapa: lat != null ? linkMapa(lat, lng) : '' }
+  }
+  async function listaParaArquivo(pd) {
+    const b = carregar(), ctx = await clientes(), linhas = [], max = 4000
+    let titulo = '', subtitulo = '', resumo = ''
+    const prodLinhas = (p, extra = {}) => {
+      const base = { produtor: p.nome, tipo: p.tipo === 'empresa' ? 'empresa' : 'pessoa', cliente: p.cliente ? `sim (${p.cliente.nome || p.cliente})` : '', potencialT: Math.round(p.potencialT || 0), ...extra }
+      const areas = (prospectos().porId.get(p.id)?.areas || []).map(id => b.porId.get(id)).filter(Boolean)
+      if (!areas.length) { const lat = p.ponto ? Math.round(p.ponto[1] * 1e6) / 1e6 : null, lng = p.ponto ? Math.round(p.ponto[0] * 1e6) / 1e6 : null; linhas.push({ ...base, imovel: '(sem área no CAR/SIGEF)', municipio: p.municipio, lat, lng, mapa: lat != null ? linkMapa(lat, lng) : '' }); return }
+      for (const r of areas) linhas.push(linhaDeArea(r, base))
+    }
+    const valLinhas = async (lista, extra = x => ({})) => {
+      const links = await vinculos()
+      for (const c of lista) {
+        const base = { produtor: c.nome, tipo: 'cliente', cliente: 'sim', ...extra(c) }, ids = contaveis(links.filter(l => l.producerId === c.id).map(l => l.imovelId))
+        if (!ids.length) { const pt = c.ponto; linhas.push({ ...base, imovel: '(sem área vinculada)', municipio: c.municipio, lat: pt ? pt[1] : null, lng: pt ? pt[0] : null, mapa: pt ? linkMapa(pt[1], pt[0]) : '' }); continue }
+        for (const id of ids) linhas.push(linhaDeArea(b.porId.get(id), base))
+      }
+    }
+    if (pd.tipo === 'raio') {
+      const km = Math.min(100, Math.max(1, Number(pd.km) || 30))
+      const { centros, unidadesDaEmpresa } = await centrosDoPedido({ lugar: pd.lugar || '', municipio: pd.municipio || '', lat: Number(pd.lat), lng: Number(pd.lng), todas_as_unidades: pd.todas === '1' ? true : pd.todas === '0' ? false : null })
+      const r = await produtoresNoRaio({ centros, km, tipo: pd.tp || '', soNaoClientes: pd.nc === '1', potMin: Number(pd.potMin) || 0, areaMin: Number(pd.areaMin) || 0, ordenar: pd.ord === 'distancia' ? 'distancia' : 'potencial', limite: 1000 })
+      for (const p of r.itens) prodLinhas(p, { km: p.km, rumo: p.rumo })
+      await valLinhas(r.clientesVal, c => ({ km: c.km, rumo: c.rumo }))
+      titulo = `Produtores a ${km} km de ${centros.length > 1 ? `${centros[0].nome} (${centros.length} unidades)` : centros[0].nome}`
+      subtitulo = centros.length > 1 ? `Centro do raio: as ${centros.length} unidades com armazém na CONAB${unidadesDaEmpresa > centros.length ? ` (de ${unidadesDaEmpresa})` : ''}` : `${centros[0].rotulo}${centros[0].municipio ? ` · ${centros[0].municipio}` : ''}`
+      resumo = `${r.total} produtores da base com pino somam ${Math.round(r.potencialT).toLocaleString('pt-BR')} t em ano bom; ${r.naoClientes} ainda não são clientes. ${r.clientesVal.length} clientes do VAL no raio.`
+    } else if (pd.tipo === 'municipio') {
+      const cod = codigoDe(b, pd.municipio || ''); if (!b.cab.municipios[cod]) throw domainError('Município fora da base.', 404)
+      const lista = filtrarProspectos(prospectos().lista, { municipios: [cod], tipo: pd.tp || '', areaMin: Number(pd.areaMin) || 0, potMin: Number(pd.potMin) || 0, naoClientes: pd.nc === '1', ordenar: 'potencial' }, { clienteDe: ctx.clienteDe })
+      for (const x of lista.slice(0, 1000)) prodLinhas(resumoProspecto(x.p, x.cliente))
+      const clientesMun = ctx.produtores.filter(p => codigoDe(b, p.municipality) === cod).map(p => ({ id: p.id, nome: p.name, municipio: p.municipality, ponto: Number.isFinite(p.lat) && Number.isFinite(p.lng) ? [p.lng, p.lat] : null }))
+      if (pd.nc !== '1') await valLinhas(clientesMun)
+      titulo = `Produtores em ${b.cab.municipios[cod]}${pd.nc === '1' ? ' que ainda não são clientes' : ''}`
+      resumo = `${lista.length} produtores da base${pd.nc === '1' ? ' sem vínculo com o VAL' : ''} e ${pd.nc === '1' ? 0 : clientesMun.length} clientes do VAL no município.`
+    } else if (pd.tipo === 'nome' || pd.tipo === 'matricula') {
+      const achados = pd.tipo === 'nome' ? (await buscarTudo(pd.nome || '', pd.municipio || '')).itens.slice(0, 300).map(x => x.r) : buscarMatricula(pd.numero || '', pd.municipio || '').itens.slice(0, 300)
+      for (const r of achados) { const ps = ctx.vinc.get(r.id) || []; linhas.push(linhaDeArea(r, { produtor: r.nome || '', tipo: r.f === 'SIGEF' ? 'parcela' : 'imóvel', cliente: ps.length ? `sim (${ps.map(id => ctx.nomes.get(id) || id).join(', ')})` : '' })) }
+      titulo = pd.tipo === 'nome' ? `Áreas ligadas a “${pd.nome}”` : `Matrícula ${pd.numero}${pd.municipio ? ` em ${pd.municipio}` : ''}`
+      resumo = `${achados.length} ${achados.length === 1 ? 'área' : 'áreas'} na base.`
+    } else throw domainError('Pedido de arquivo inválido.', 422)
+    return { titulo, subtitulo, resumo, colunas: COLUNAS_LISTA, linhas: linhas.slice(0, max), cortada: linhas.length > max }
+  }
+  async function enviarArquivoVal(response, sp) {
+    const pd = Object.fromEntries(sp), formato = ['xlsx', 'csv', 'pdf'].includes(pd.formato) ? pd.formato : 'xlsx'
+    const l = await listaParaArquivo(pd)
+    const notas = ['Nomes de produtores são pistas de cadastros públicos (nome da parcela no SIGEF, armazém da CONAB, CNPJ do agro, outorga de água): o CAR não publica o proprietário. Confirme pela matrícula ou com o próprio produtor.',
+      'Coordenadas: centro do imóvel (SIRGAS 2000/WGS 84). Matrículas normalizadas a partir do SIGEF; parcela sem matrícula no registro fica em branco. Potencial em toneladas em ano bom (estimativa calibrada pelo IBGE).',
+      ...(l.cortada ? [`Lista cortada nas primeiras ${l.linhas.length} linhas.`] : [])]
+    const nomeArq = `val-${slugArq(l.titulo)}-${new Date().toISOString().slice(0, 10)}`
+    if (formato === 'pdf') {
+      // no papel: colunas que importam, o produtor só na primeira área dele, distância com rumo, lat/long juntas
+      // (o código da parcela SIGEF, longo, fica só no Excel)
+      const RUMO = { norte: 'N', nordeste: 'NE', leste: 'L', sudeste: 'SE', sul: 'S', sudoeste: 'SO', oeste: 'O', noroeste: 'NO' }
+      const cols = [{ titulo: 'Produtor', chave: 'produtor' }, { titulo: 'Cliente do VAL', chave: 'cliente' }, { titulo: 'Distância', chave: 'dist', classe: 'nw' }, { titulo: 'Imóvel', chave: 'imovel' },
+        { titulo: 'Código do CAR', chave: 'car', classe: 'cod' }, { titulo: 'Matrícula(s)', chave: 'matriculas' }, { titulo: 'CNS', chave: 'cns', classe: 'nw' }, { titulo: 'Município', chave: 'municipio' },
+        { titulo: 'Área (ha)', chave: 'areaHa', tipo: 'numero' }, { titulo: 'Potencial (t)', chave: 'potencialT', tipo: 'numero' }, { titulo: 'Latitude, longitude', chave: 'latlng', classe: 'cod' }, { titulo: 'Mapa', chave: 'mapa', tipo: 'link' }]
+      let ant = null
+      const linhasPdf = l.linhas.map(x => { const novo = x.produtor !== ant; ant = x.produtor
+        return { ...x, produtor: novo ? x.produtor : '', cliente: novo ? x.cliente : '', dist: novo && x.km != null ? `${x.km.toLocaleString('pt-BR')} km ${RUMO[x.rumo] || ''}`.trim() : '', potencialT: novo ? x.potencialT : '', latlng: x.lat != null ? `${x.lat.toFixed(5)}, ${x.lng.toFixed(5)}` : '', novo } })
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
+      return response.end(paginaPdf({ titulo: l.titulo, subtitulo: l.subtitulo, resumo: l.resumo, colunas: cols, linhas: linhasPdf, notas }))
+    }
+    const corpo = formato === 'csv' ? planilhaCsv(l) : planilhaXlsx({ titulo: 'Produtores', colunas: l.colunas, linhas: l.linhas })
+    response.writeHead(200, { 'Content-Type': formato === 'csv' ? 'text/csv; charset=utf-8' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="${nomeArq}.${formato}"; filename*=UTF-8''${encodeURIComponent(`${nomeArq}.${formato}`)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
+    return response.end(corpo)
   }
 
   // raio para a IA: centro no ponto ou no meio do município (o ponto dentro do limite do IBGE; sem a malha, a média dos
@@ -1455,9 +1646,9 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     return { total: out.length, soma: { areaHa: Math.round(soma.areaHa), lavouraHa: Math.round(soma.lavouraHa), potencialAnoBomT: arred(soma.potencialAnoBomT), ...(temMB ? { mataNativaMapBiomasHa: soma.mataNativaMapBiomasHa, lavouraMapBiomasHa: soma.lavouraMapBiomasHa } : {}) }, ...(faltam.length ? { municipiosNaoEncontrados: faltam } : {}),
       itens: out.slice(0, Math.min(50, f.limite || 20)).map(r => compacto(r, vinc, nomes)) }
   }
-  async function buscarNomeGeral({ nome, municipio = '' }) {
+  async function buscarNomeGeral({ nome, municipio = '', estrito = false }) {
     const b = carregar(), ctx = await clientes(), cod = municipio ? codigoDe(b, municipio) : ''
-    const tudo = await buscarTudo(nome, municipio)
+    const tudo = await buscarTudo(nome, municipio, { estrito: Boolean(estrito && municipio) })
     const imoveis = tudo.itens.slice(0, 15).map(x => ({ ...compacto(x.r, ctx.vinc, ctx.nomes), relacaoComONome: x.relacao, pistas: x.motivos.map(m => `${m.fonte}: ${m.texto}`) }))
     const rastrosSemImovel = tudo.pontos.slice(0, 15).map(p => ({ fonte: p.fonte, nome: p.nome, detalhe: p.detalhe, municipio: p.municipio, lat: p.ponto[1], lng: p.ponto[0], relacaoComONome: p.relacao }))
     const q = tokensNome(nome)
@@ -1577,17 +1768,64 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       historicoMapBiomas: d.historico ? historicoTexto(d.historico) : 'histórico do MapBiomas não gerado' }
   }
   // referências citadas na resposta da IA → dados para os chips e pins da tela
-  async function referencias({ i = [], m = [], e = [], p = [], v = [] }) {
+  async function referencias({ i = [], m = [], e = [], p = [], v = [], u = [] }) {
     const b = carregar(), vinc = await mapaVinculos(), ctx = p.length ? await clientes() : null, produtores = v.length ? await store.all('producers') : []
+    // ponto do cliente do VAL: o do cadastro ou o centro da primeira área vinculada
+    const areaDe = new Map(); if (v.length) for (const l of await vinculos()) if (!areaDe.has(l.producerId)) { const r = b.porId.get(l.imovelId); if (r?.c) areaDe.set(l.producerId, r.c) }
+    const lugares = u.length ? await lugaresPorId(u) : {}
     return {
+      u: lugares,
       i: Object.fromEntries(i.filter(id => b.porId.has(id)).slice(0, 200).map(id => [id, resumo(b.porId.get(id), vinc)])),
       m: Object.fromEntries(m.map(c => codigoDe(b, c)).filter(c => b.cab.municipios[c]).map(c => [c, { codigoIbge: c, municipio: b.cab.municipios[c] }])),
       e: Object.fromEntries(e.map(c => [c, empresas.porCnpj(c)]).filter(([, x]) => x).map(([c, x]) => [c, { ...x, socios: x.socios.slice(0, 6) }])),
       p: Object.fromEntries(p.map(id => prospectos().porId.get(id)).filter(Boolean).map(x => [x.id, resumoProspecto(x, ctx.clienteDe(x))])),
-      v: Object.fromEntries(produtores.filter(x => v.includes(x.id)).map(x => [x.id, { id: x.id, nome: x.name, municipio: x.municipality, lat: x.lat ?? null, lng: x.lng ?? null }]))
+      v: Object.fromEntries(produtores.filter(x => v.includes(x.id)).map(x => [x.id, { id: x.id, nome: x.name, municipio: x.municipality, lat: x.lat ?? null, lng: x.lng ?? null, ponto: Number.isFinite(x.lat) && Number.isFinite(x.lng) ? [x.lng, x.lat] : areaDe.get(x.id) || null }]))
     }
   }
-  const ia = createGeoIA({ cliente: clienteIA, consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, raio: raioIA, referencias, metricas: Object.keys(METRICAS_MUN), grupos: GRUPOS } })
+  // VAL local: responde no servidor, sem modelo de linguagem e sem custo por pergunta. É o padrão; o Claude só entra com
+  // VAL_IA_MOTOR=claude (e a chave) ou quando um cliente é injetado (testes)
+  const valLocal = createValLocal({ consultas: {
+    municipios: () => Object.entries(carregar().cab.municipios).map(([cod, nome]) => ({ cod, nome })),
+    produtoresRaio: e => produtoresRaioIA(e), raioLugar: e => raioLugarIA(e), produtoresBase: e => produtoresBaseIA(e), produtoresVal: e => produtoresValIA(e),
+    lugares: e => lugaresIA(e), matricula: e => matriculaIA(e), buscarNome: e => buscarNomeGeral(e), referencias: e => referencias(e)
+  } })
+  const motorDaVal = () => (motorIA || (clienteIA ? 'claude' : process.env.VAL_IA_MOTOR === 'claude' ? 'claude' : 'local')) === 'claude' && ia.status().disponivel ? 'claude' : 'local'
+  // lugares pelos IDs da IA: u:<cadastro>, a:<armazém da CONAB>, m:<município>
+  async function lugaresPorId(ids) {
+    const b = carregar(), out = {}, unidades = ids.some(x => x.startsWith('u:')) ? new Map((await store.all('unidades')).map(x => [`u:${x.id}`, x])) : new Map()
+    for (const id of ids.slice(0, 40)) {
+      if (id.startsWith('u:') && unidades.has(id)) out[id] = lugarDeUnidade(unidades.get(id))
+      else if (id.startsWith('a:')) { const x = armazensComNome()[Number(id.slice(2))]; if (x) out[id] = lugarDeArmazem(x) }
+      else if (id.startsWith('m:') && b.cab.municipios[id.slice(2)]) { const c = await centroDoMunicipio(id.slice(2)); if (c) out[id] = { id, tipo: 'municipio', rotulo: 'Município', nome: b.cab.municipios[id.slice(2)], municipio: b.cab.municipios[id.slice(2)], ponto: c } }
+    }
+    return out
+  }
+  async function produtoresRaioIA(e) {
+    const km = Math.min(100, Math.max(1, Number(e.km) || 30))
+    const { centros, alternativas, unidadesDaEmpresa } = await centrosDoPedido({ lugar: e.lugar || '', municipio: e.municipio || '', lat: Number(e.lat), lng: Number(e.lng), todas_as_unidades: typeof e.todas_as_unidades === 'boolean' ? e.todas_as_unidades : null })
+    const r = await produtoresNoRaio({ centros, km, tipo: e.tipo || '', soNaoClientes: e.so_nao_clientes === true, potMin: e.potencial_min_t || 0, areaMin: e.area_min_ha || 0, ordenar: e.ordenar || 'potencial', limite: Math.min(60, e.limite || 30) })
+    const lr = c => ({ id: c.id, nome: c.nome, tipo: c.rotulo, municipio: c.municipio, lat: Math.round(c.ponto[1] * 1e5) / 1e5, lng: Math.round(c.ponto[0] * 1e5) / 1e5, ...(c.capacidadeT ? { capacidadeT: c.capacidadeT } : {}), ...(c.alerta ? { alerta: c.alerta } : {}) })
+    return {
+      centros: centros.map(lr), ...(unidadesDaEmpresa > 1 ? { unidadesDaEmpresa } : {}), alternativas: alternativas.map(lr), km,
+      produtoresDaBase: { total: r.total, potencialT: r.potencialT, naoClientes: r.naoClientes, potencialNaoClientesT: r.potencialNaoClientesT,
+        itens: r.itens.map(x => ({ id: x.id, nome: x.nome, tipo: x.tipo, municipio: x.municipio, km: x.km, rumo: x.rumo, ...(centros.length > 1 ? { unidadeMaisPerto: x.centro } : {}), areaHa: x.areaHa, potencialT: x.potencialT, cliente: x.cliente ? x.cliente.nome : null, fontes: x.fontes })) },
+      clientesVal: r.clientesVal.slice(0, 40).map(x => ({ id: x.id, nome: x.nome, municipio: x.municipio, km: x.km, rumo: x.rumo, relacionamento: x.relacionamento }))
+    }
+  }
+  async function lugaresIA(e) {
+    const l = await buscarLugares({ nome: e.nome || '', municipio: e.municipio || '', tipo: e.tipo || '' }, 30)
+    return { total: l.length, itens: l.map(c => ({ id: c.id, nome: c.nome, tipo: c.rotulo, municipio: c.municipio, lat: Math.round(c.ponto[1] * 1e5) / 1e5, lng: Math.round(c.ponto[0] * 1e5) / 1e5, ...(c.capacidadeT ? { capacidadeT: c.capacidadeT } : {}), ...(c.obs ? { obs: c.obs } : {}) })) }
+  }
+  // grão no raio a partir de um lugar (unidade, armazém, município) para a VAL local
+  async function raioLugarIA({ lugar = '', municipio = '', km = 30 }) {
+    const { centros } = await centrosDoPedido({ lugar, municipio, todas_as_unidades: false })
+    const c = centros[0], d = await raioIA({ lat: c.ponto[1], lng: c.ponto[0], km })
+    return { ...d, centro: { id: c.id, nome: c.nome, tipo: c.rotulo, municipio: c.municipio, lat: c.ponto[1], lng: c.ponto[0] } }
+  }
+  function matriculaIA({ numero = '', municipio = '' }) {
+    return { itens: buscarMatricula(numero, municipio).itens.slice(0, 50).map(r => ({ id: r.id, nome: r.nome || '', fonte: r.f, municipio: r.municipio, areaHa: r.a, cns: r.cns || '', matricula: r.mat || '' })) }
+  }
+  const ia = createGeoIA({ cliente: clienteIA, consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, raio: raioIA, produtoresRaio: produtoresRaioIA, lugares: lugaresIA, referencias, metricas: Object.keys(METRICAS_MUN), grupos: GRUPOS } })
 
   // ---------------------------------------------------------------------------------------------
   // Leitura de matrícula (server/geo-matricula.js) e cruzamento com a base
@@ -1681,6 +1919,25 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     }
     // dossiê EUDR: ?producerId=… ou ?ids=a,b; formato=geojson baixa o arquivo do TRACES (incluir=todas, nome=0)
     if (rota === 'carteira' && method === 'GET') return json(response, 200, await painelCarteira())
+    // arquivo da VAL: lista de produtores com áreas, matrículas e coordenadas (Excel, CSV ou página para PDF)
+    if (rota === 'val' && id === 'arquivo' && method === 'GET') return enviarArquivoVal(response, url.searchParams)
+    // lugares pelo nome (unidades, armazéns da CONAB, municípios): a mesma busca que a VAL usa para o centro do raio
+    if (rota === 'lugares' && method === 'GET') return json(response, 200, { itens: await buscarLugares({ nome: String(url.searchParams.get('nome') || '').slice(0, 120), municipio: String(url.searchParams.get('municipio') || '').slice(0, 80), tipo: String(url.searchParams.get('tipo') || '') }) })
+    // unidades de referência (do VAL e de concorrentes): centro do raio e da pesquisa com IA
+    if (rota === 'unidades') {
+      if (method === 'GET' && !id) return json(response, 200, { itens: (await store.all('unidades')).map(lugarDeUnidade) })
+      if (method === 'POST' && !id) {
+        const body = await readBody(request), nome = String(body.nome || '').replace(/\s+/g, ' ').trim().slice(0, 80)
+        const tipo = body.tipo === 'concorrente' ? 'concorrente' : 'val', lat = Number(body.lat), lng = Number(body.lng)
+        if (nome.length < 2) throw domainError('Dê um nome para a unidade.', 422)
+        if (!(lat >= -34.5 && lat <= -26.5 && lng >= -58.5 && lng <= -48.5)) throw domainError('A unidade precisa estar no Rio Grande do Sul.', 422)
+        carregar()   // o município sai do imóvel que fica no ponto
+        const municipio = String(body.municipio || '').trim().slice(0, 80) || (buscarPonto(lng, lat, 0.02).dentro[0]?.r.municipio || '')
+        const u = await store.insert('unidades', { nome, tipo, lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6, municipio, obs: String(body.obs || '').trim().slice(0, 300) })
+        return json(response, 201, lugarDeUnidade(u))
+      }
+      if (method === 'DELETE' && id) { if (!await store.remove('unidades', id)) throw domainError('Unidade não encontrada.', 404); return json(response, 200, { ok: true }) }
+    }
     if (rota === 'raio' && method === 'GET') {
       const lat = Number(url.searchParams.get('lat')), lng = Number(url.searchParams.get('lng')), km = Number(url.searchParams.get('km') || 30)
       if (!(lat >= -34.5 && lat <= -26.5 && lng >= -58.5 && lng <= -48.5)) throw domainError('Escolha um ponto dentro do Rio Grande do Sul.', 422)
@@ -1807,10 +2064,12 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       return json(response, 200, { ...r, fonte: empresas.info()?.fonte })
     }
     // pesquisa com IA: GET diz se está ligada; POST responde em eventos (passos e resposta final)
-    if (rota === 'ia' && method === 'GET') return json(response, 200, ia.status())
+    if (rota === 'ia' && method === 'GET') return json(response, 200, motorDaVal() === 'claude' ? { ...ia.status(), motor: 'claude' } : valLocal.status())
     if (rota === 'ia' && method === 'POST') {
       const body = await readBody(request)
-      return ia.responder(request, response, body)
+      if (motorDaVal() === 'claude') return ia.responder(request, response, body)
+      carregar()
+      return valLocal.responder(request, response, body)
     }
     if (rota === 'imoveis' && method === 'GET' && id) {
       const b = carregar(), r = b.porId.get(id); if (!r) throw domainError('Imóvel não encontrado.', 404)

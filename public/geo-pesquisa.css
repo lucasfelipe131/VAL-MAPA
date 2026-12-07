@@ -198,3 +198,10 @@
 .gf-terreno li.gf-hist-alerta b,.gf-terreno li.gf-hist-alerta small{color:#8a5a00}
 .gf-terreno li.gf-hist-alerta > span{color:#b26b00}
 .gf-terreno li{padding-left:0}
+/* unidade ou armazém citado pela VAL: losango (verde = do VAL, vermelho = concorrente, roxo = armazém da CONAB) */
+.ia-lugar span{display:block;width:14px;height:14px;margin:2px;border:2.5px solid;border-radius:3px;transform:rotate(45deg);box-shadow:0 2px 6px rgba(0,0,0,.35)}
+/* arquivos que a VAL gera na resposta (Excel e PDF da lista) */
+.ia-arquivos{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:10px 0 2px;padding:8px 10px;border:1px dashed #bfd8ce;border-radius:12px;background:#f5faf7}
+.ia-arquivos .btn{display:inline-flex;align-items:center;gap:6px;text-decoration:none}
+.ia-arquivos .geo-svg{width:14px;height:14px}
+.ia-arquivos small{flex-basis:100%;color:var(--val-muted);font-size:11px}
