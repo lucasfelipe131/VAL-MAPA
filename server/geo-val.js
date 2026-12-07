@@ -29,8 +29,48 @@ const RE_FICHA = /\b(ficha|dossie|perfil|tudo sobre|me (fala|fale|conte|diga) (t
 const ANTES_DO_NOME = new Set(['me', 'nos', 'mostre', 'mostra', 'gere', 'gera', 'abra', 'abre', 'monte', 'monta', 'quero', 'preciso', 'traga', 'traz', 'faca', 'faz', 'ver', 'a', 'o', 'uma', 'um', 'ficha', 'dossie', 'perfil', 'completa', 'completo', 'tudo', 'informacoes', 'completas', 'resumo', 'sobre', 'de', 'do', 'da', 'dos', 'das', 'produtor', 'produtora', 'cliente', 'fala', 'fale', 'conte', 'diga', 'quem', 'e'])
 const RE_NAO_CLIENTE = /\b(nao (sao|e|sejam|forem) (nossos |meus )?clientes?|sem (vinculo|cliente)|ainda nao|prospec|nao clientes?|novos)\b/
 // palavras que encerram o nome do lugar dentro da frase
-const FIM_LUGAR = /\s(?:que |e gere|e gera|gere|gerar|em pdf|em excel|numa planilha|na planilha|com (?:as |os )?matr|com coord|ordenad|mais perto|so os|so as|somente|apenas|acima de|com mais de|com pelo menos|e (?:me )?(?:mostre|liste|mande)|para (?:o|um) (?:excel|pdf)|com (?:os |as )?(?:\d|maiores|principais|clientes|meus|nossos)|para (?:os |as )?\d|visitando|para visitar|pra visitar|sem voltar?|so ida|e volta|ida e volta|num raio|no raio|em um raio|ate \d)\b.*$/
+const FIM_LUGAR = /\s(?:que |e gere|e gera|gere|gerar|em pdf|em excel|numa planilha|na planilha|com (?:as |os )?matr|com coord|ordenad|mais perto|so os|so as|somente|apenas|acima de|com mais de|com pelo menos|e (?:me )?(?:mostre|liste|mande)|para (?:o|um) (?:excel|pdf)|com (?:os |as )?(?:\d|maiores|principais|clientes|meus|nossos)|para (?:os |as )?\d|visitando|para visitar|pra visitar|sem voltar?|so ida|vencendo|vence|vencem|com (?:credito|custeio|financiamento|vencimento)|de (?:credito|custeio)|nos proxim|no proxim|na proxim|ate (?:o fim|o final|janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|em (?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|entre (?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|e volta|ida e volta|num raio|no raio|em um raio|ate \d)\b.*$/
 const RE_ROTEIRO = /\b(roteiro|rota|itinerario|percurso|visitas|visitar)\b/
+const RE_CREDITO = /\b(credito|custeio|financiamentos?|vencimentos?|vencendo|vence|vencem|pronaf|pronamp|emprestimos?|dividas?)\b/
+const MESES_NOME = ['janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro']
+const RE_MES = '(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)'
+const mesDe = s => MESES_NOME.findIndex(m => m.startsWith(s.slice(0, 3)))
+const iso = d => d.toISOString().slice(0, 10)
+const fimDoMes = (a, m) => iso(new Date(Date.UTC(a, m + 1, 0)))
+// janela de vencimento dita na frase ("próximos 90 dias", "até março", "em maio de 2027", "até 31/03", "entre março e junho")
+export function janelaDaFrase(t, hoje = new Date()) {
+  const h = iso(hoje), ano = hoje.getUTCFullYear(), mesAtual = hoje.getUTCMonth()
+  const proximoAno = (m, a) => (a ? Number(a.length === 2 ? `20${a}` : a) : m >= mesAtual ? ano : ano + 1)
+  const mais = d => iso(new Date(Date.parse(`${h}T12:00:00Z`) + d * 864e5))
+  let m
+  if ((m = t.match(new RegExp(`\\bentre ${RE_MES}(?: de (\\d{4}))? e ${RE_MES}(?: de (\\d{4}))?`)))) {
+    const m1 = mesDe(m[1]), a1 = proximoAno(m1, m[2]), m2 = mesDe(m[3]), a2 = m[4] ? Number(m[4]) : m2 >= m1 ? a1 : a1 + 1
+    return { de: iso(new Date(Date.UTC(a1, m1, 1))) < h ? h : iso(new Date(Date.UTC(a1, m1, 1))), ate: fimDoMes(a2, m2), rotulo: `de ${MESES_NOME[m1].replace('marco', 'março')} a ${MESES_NOME[m2].replace('marco', 'março')}` }
+  }
+  if ((m = t.match(/\b(?:proxim[oa]s?|nos proxim[oa]s|nas proximas)\s+(\d{1,3})\s+(dias|semanas|meses)\b/))) { const n = Number(m[1]) * (m[2] === 'semanas' ? 7 : m[2] === 'meses' ? 30 : 1); return { de: h, ate: mais(n), rotulo: `nos próximos ${m[1]} ${m[2]}` } }
+  if (/\bproximo mes\b/.test(t)) return { de: h, ate: mais(30), rotulo: 'no próximo mês' }
+  if (/\bproxima semana\b/.test(t)) return { de: h, ate: mais(7), rotulo: 'na próxima semana' }
+  if (/\b(neste|este|esse|nesse) mes\b/.test(t)) return { de: h, ate: fimDoMes(ano, mesAtual), rotulo: 'neste mês' }
+  if (/\bate o (fim|final) do ano\b/.test(t)) return { de: h, ate: `${ano}-12-31`, rotulo: 'até o fim do ano' }
+  if ((m = t.match(/\bate (?:o dia |dia )?(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/))) {
+    const mm = Number(m[2]) - 1, a = proximoAno(mm, m[3]), d = iso(new Date(Date.UTC(a, mm, Number(m[1]))))
+    return { de: h, ate: d < h ? h : d, rotulo: `até ${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}` }
+  }
+  if ((m = t.match(new RegExp(`\\bate (?:o (?:fim|final) de |o mes de |fim de )?${RE_MES}(?: de (\\d{4}))?\\b`)))) { const mm = mesDe(m[1]), a = proximoAno(mm, m[2]); return { de: h, ate: fimDoMes(a, mm), rotulo: `até ${MESES_NOME[mm].replace('marco', 'março')}` } }
+  if ((m = t.match(new RegExp(`\\b(?:em|no mes de|durante|para) ${RE_MES}(?: de (\\d{4}))?\\b`)))) {
+    const mm = mesDe(m[1]), a = proximoAno(mm, m[2]), ini = iso(new Date(Date.UTC(a, mm, 1)))
+    return { de: ini < h ? h : ini, ate: fimDoMes(a, mm), rotulo: `em ${MESES_NOME[mm].replace('marco', 'março')}` }
+  }
+  return { de: h, ate: mais(90), rotulo: 'nos próximos 90 dias' }
+}
+// finalidade e produto do crédito citados na frase
+export function linhaDeCredito(t) {
+  const finalidade = /\bcusteio\b/.test(t) ? 'custeio' : /\binvestimento\b/.test(t) ? 'investimento' : /\bcomercializacao\b/.test(t) ? 'comercializacao' : ''
+  const P = [['soja', 'soja'], ['milho', 'milho'], ['trigo', 'trigo'], ['arroz', 'arroz'], ['feijao', 'feijao'], ['aveia', 'aveia'], ['canola', 'canola'], ['cevada', 'cevada'], ['bovinos?|gado|pecuaria', 'bovinos'],
+    ['maquinas?|implementos', 'maquinas'], ['tratore?s?', 'trator'], ['colheitadeiras?|colhedeiras?', 'colheitadeiras'], ['armazens?|silos?', 'armazem'], ['correcao (intensiva )?do solo|calcario', 'correcao']]
+  const p = P.find(([re]) => new RegExp(`\\b(${re})\\b`).test(t))
+  return { finalidade, produto: p ? p[1] : '' }
+}
 
 export function createValLocal({ consultas }) {
   const status = () => ({ disponivel: true, motor: 'local', modelo: 'VAL (Geomap, sem custo por pergunta)', limiteDia: null })
@@ -75,6 +115,7 @@ export function createValLocal({ consultas }) {
     let r
     if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz|como (funciona|usar))\b/.test(t) || t.length < 3) r = ajuda()
     else if (RE_ROTEIRO.test(t) && !RE_FICHA.test(t)) r = await roteiro(original, t, passo)
+    else if (RE_CREDITO.test(t) && !RE_FICHA.test(t)) r = await creditoVencendo(original, t, passo)
     else if (RE_FICHA.test(t) && !RE_KM.test(t)) r = await fichaPorNome(original, t, passo)
     else if (/\bmatricula\b/.test(t) && /\d/.test(t)) r = await porMatricula(original, t, passo)
     else if (RE_KM.test(t) || RE_RAIO.test(t)) r = /\b(quanto|potencial|grao|graos|armazem|armazenagem|safra|fatia|participacao|mercado)\b/.test(t) && !/\bprodutor/.test(t) ? await graoNoRaio(original, t, passo) : await produtoresNoRaio(original, t, passo)
@@ -191,6 +232,48 @@ export function createValLocal({ consultas }) {
     return { texto: L.join('\n'), marcas: { i: im.map(x => x.id), p: pros.map(x => x.id), v: val.map(x => x.id) }, arquivos: arquivos({ tipo: 'nome', nome, municipio: m?.nome || '' }, `Áreas de ${nome}`) }
   }
 
+  // crédito rural vencendo: janela, finalidade/produto e escopo (meus clientes, raio de um lugar ou município)
+  const realC = v => (v >= 1e6 ? `R$ ${fmt(v / 1e6, 1)} mi` : v >= 1e3 ? `R$ ${fmt(v / 1e3, 0)} mil` : `R$ ${fmt(v)}`)
+  const dataC = s => (s ? String(s).slice(0, 10).split('-').reverse().join('/') : '')
+  function escopoDoCredito(original, t) {
+    if (/\b((meus|nossos) clientes|minha carteira|nossa carteira|carteira|clientes do val)\b/.test(t) && !RE_NAO_CLIENTE.test(t)) return { carteira: true, rotulo: 'na carteira do VAL' }
+    if (RE_KM.test(t) || RE_RAIO.test(t)) {
+      const { lugar, municipio } = lugarDoRaio(original, t), km = Number((t.match(RE_KM) || [])[1]?.replace(',', '.')) || 30
+      if (lugar || municipio) return { lugar: lugar || municipio, municipio: lugar ? municipio : '', km }
+    }
+    const m = acharMunicipio(t); if (m) return { municipios: [m.nome], municipioArq: m.nome, cod: m.cod }
+    return null
+  }
+  async function creditoVencendo(original, t, passo) {
+    const esc = escopoDoCredito(original, t)
+    if (!esc) return { texto: 'Onde procuro? Diga o município, um raio ("a 30 km da Cotrijal em Não-Me-Toque") ou "meus clientes". Ex.: "quem tem custeio de soja vencendo até março em Santo Ângelo".' }
+    const j = janelaDaFrase(t), l = linhaDeCredito(t), f = filtros(t), ord = /\b(mais cedo|primeiros? a vencer|por data|ordem de vencimento|vence primeiro)\b/.test(t) ? 'data' : 'valor'
+    const pd = { ...esc, de: j.de, ate: j.ate, finalidade: l.finalidade, produto: l.produto, nc: f.so_nao_clientes === true, ordenar: ord }
+    passo(`Somando o crédito rural (SICOR) que vence ${j.rotulo}${esc.carteira ? ' na carteira' : esc.lugar ? ` a ${fmt(esc.km)} km de ${esc.lugar}` : ` em ${esc.municipios[0]}`}`)
+    let d
+    try { d = await consultas.vencimentos(pd) } catch (e) { return { texto: e.message } }
+    const tt = d.total, linha = [l.finalidade, l.produto].filter(Boolean).join(' de ')
+    const onde = d.centro ? ` a ${fmt(d.km)} km de **${d.centro.nome}**${d.centro.id ? ` [[u:${d.centro.id}]]` : ''}` : esc.carteira ? ' na **carteira do VAL**' : ` em **${d.escopo}**${esc.cod ? ` [[m:${esc.cod}]]` : ''}`
+    if (!d.itens.length) return { texto: `Não achei crédito rural${linha ? ` de ${linha}` : ''} vencendo de ${dataC(d.de)} a ${dataC(d.ate)}${onde}${f.so_nao_clientes ? ' entre quem ainda não é cliente' : ''}. Tente uma janela maior ("nos próximos 6 meses") ou tire o produto.`, circulos: d.centro ? [{ lat: d.centro.lat, lng: d.centro.lng, km: d.km, nome: d.centro.nome }] : [] }
+    const L = [`**Crédito rural vencendo** de ${dataC(d.de)} a ${dataC(d.ate)}${linha ? ` (${linha})` : ''}${onde}: **${plural(tt.produtores, 'produtor', 'produtores')}**${tt.imoveisSemNome ? ` e ${plural(tt.imoveisSemNome, 'imóvel sem nome no CAR', 'imóveis sem nome no CAR')}` : ''}, **${realC(tt.valor)}** em ${plural(tt.operacoes, 'operação', 'operações')}${f.so_nao_clientes ? ' (só quem ainda não é cliente)' : tt.clientes && !esc.carteira ? `; ${plural(tt.clientes, 'já é cliente', 'já são clientes')} do VAL` : ''}.`]
+    if (d.porMes.length > 1) L.push(`Por mês: ${d.porMes.slice(0, 8).map(m => `${m.rotulo} ${realC(m.valor)}`).join(' · ')}.`)
+    if (d.porProduto.length) L.push(`Principais linhas: ${d.porProduto.slice(0, 4).map(p => `${p.finalidade.toLowerCase()} ${String(p.produto || '').toLowerCase()} ${realC(p.valor)}`.replace(/\s+/g, ' ')).join(' · ')}.`)
+    L.push('', ord === 'data' ? 'Os primeiros a vencer:' : 'Os maiores valores:', ...d.itens.slice(0, f.limite || 15).map((x, i) => `${i + 1}. ${x.nome} [[${x.ref}:${x.id}]] — ${x.municipio} · **${realC(x.valor)}** em ${plural(x.operacoes, 'operação', 'operações')} · vence ${x.primeiroVencimento === x.ultimoVencimento ? `em ${dataC(x.primeiroVencimento)}` : `de ${dataC(x.primeiroVencimento)} a ${dataC(x.ultimoVencimento)}`} · ${x.produtos.slice(0, 2).join(', ')} · ${x.bancos.slice(0, 2).join(', ')}${x.areas.length > 1 ? ` · ${x.areas.length} imóveis${x.ligadosPeloCredito ? ` (${x.ligadosPeloCredito} pelo mesmo contrato)` : ''}` : ''}${x.km != null ? ` · ${fmt(x.km, 1)} km a ${x.rumo}` : ''}${x.cliente && x.ref !== 'v' ? ' · **cliente**' : ''}`))
+    if (d.centro?.alerta) L.push('', `⚠ Atenção: ${d.centro.alerta}`)
+    L.push('', `Fonte: Banco Central (SICOR). O tomador não é identificado: a ligação com o produtor é pelo CAR do imóvel financiado; a operação que financia vários imóveis conta uma vez, e os imóveis do mesmo contrato ficam juntos${tt.imoveisLigadosPeloCredito ? ` (${plural(tt.imoveisLigadosPeloCredito, 'imóvel sem nome foi ligado', 'imóveis sem nome foram ligados')} a um produtor assim)` : ''}. Vencimento é a data final contratada; renegociação e pagamento antecipado não aparecem.`)
+    if (d.centro) L.push(`Para visitar: peça "roteiro com quem tem ${linha || 'crédito'} vencendo ${j.rotulo} a ${fmt(d.km)} km de ${esc.lugar}".`)
+    const arq = { tipo: 'credito', de: d.de, ate: d.ate, lugar: esc.lugar, municipio: esc.lugar ? esc.municipio : esc.municipioArq, km: esc.lugar ? esc.km : '', carteira: esc.carteira, nc: f.so_nao_clientes, finalidade: l.finalidade, produto: l.produto, ord: ord === 'data' ? 'data' : '' }
+    const q = new URLSearchParams(Object.entries(arq).filter(([, v]) => v !== undefined && v !== '' && v !== null && v !== false).map(([k, v]) => [k, v === true ? '1' : String(v)])).toString()
+    const top = d.itens.slice(0, 40)
+    return {
+      texto: L.join('\n'),
+      marcas: { p: top.filter(x => x.ref === 'p').map(x => x.id), v: top.filter(x => x.ref === 'v').map(x => x.id), i: top.filter(x => x.ref === 'i').map(x => x.id), u: d.centro?.id ? [d.centro.id] : [], m: esc.cod ? [esc.cod] : [] },
+      circulos: d.centro ? [{ lat: d.centro.lat, lng: d.centro.lng, km: d.km, nome: d.centro.nome }] : [],
+      arquivos: [{ rotulo: 'Vencimentos em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${q}`, descricao: 'produtores e cada operação: vencimento, produto, banco, valor, CAR e coordenadas', legenda: 'Resumo por mês e produto, produtores e cada operação (vencimento, produto, banco, valor, CAR, coordenadas)' },
+        { rotulo: 'Vencimentos em PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&${q}`, descricao: 'página pronta para imprimir ou salvar em PDF' }]
+    }
+  }
+
   // roteiro de visitas: centro (unidade, concorrente, município), quantas paradas, quem (base ou clientes), filtros;
   // a ordem mais curta ida e volta, o tempo do dia, a rota no mapa e os links de navegação do Google Maps
   async function roteiro(original, t, passo) {
@@ -202,21 +285,23 @@ export function createValLocal({ consultas }) {
     if (!lugar && !municipio) { const m = acharMunicipio(t); if (m) municipio = m.nome }
     if (!lugar && !municipio) return { texto: 'De onde sai o roteiro? Diga a unidade, o concorrente ou o município. Ex.: "roteiro de visitas com os 8 maiores que não são clientes a 30 km da Cotrijal em Não-Me-Toque".' }
     const f = filtros(t), km = Number((t.match(RE_KM) || [])[1]?.replace(',', '.')) || 30
-    const nP = t.match(/\b(\d{1,2})\s+(?:paradas|visitas|produtores|propriedades|fazendas|clientes|maiores|principais|primeiros)\b/)
+    const nP = t.match(/\b(\d{1,2})\s+(?:paradas|visitas|produtores|propriedades|fazendas|clientes|maiores|principais|primeiros)\b/) || t.match(/\b(?:os|as|com)\s+(\d{1,2})\s+(?:que|com|de|mais)\b/)
     const paradas = Math.min(20, Number(nP?.[1]) || f.limite || 10)
     const quem = !f.so_nao_clientes && /\b((meus|nossos) clientes|clientes do val|visitar (os |meus |nossos )?clientes|so (os )?clientes)\b/.test(t) ? 'clientes' : 'base'
     const volta = /\b(sem volta|sem voltar|so ida|nao precisa voltar)\b/.test(t) ? '0' : ''
     const mv = t.match(/\b(\d+(?:[.,]\d+)?)\s*(min|minutos|h|hora|horas)\s*(?:por|cada|de|em cada)\s*(?:visita|parada|produtor)/) || t.match(/\bvisitas? de (\d+(?:[.,]\d+)?)\s*(min|minutos|h|hora|horas)\b/)
     const minVisita = mv ? Math.round(Number(mv[1].replace(',', '.')) * (/^h/.test(mv[2]) ? 60 : 1)) : ''
-    const pd = { lugar: lugar || municipio, municipio: lugar ? municipio : '', km, paradas, quem, nc: f.so_nao_clientes, tp: f.tipo, potMin: f.potencial_min_t, areaMin: f.area_min_ha, volta, minVisita }
-    passo(`Escolhendo ${paradas} ${quem === 'clientes' ? 'clientes' : 'produtores'} a ${fmt(km)} km de ${lugar || municipio} e montando a ordem das visitas`)
+    // "roteiro com quem tem custeio vencendo até março": as paradas saem do crédito rural vencendo na janela
+    const cred = RE_CREDITO.test(t) ? { credito: '1', ...(({ de, ate }) => ({ de, ate }))(janelaDaFrase(t)), ...linhaDeCredito(t) } : {}
+    const pd = { lugar: lugar || municipio, municipio: lugar ? municipio : '', km, paradas, quem, nc: f.so_nao_clientes, tp: f.tipo, potMin: f.potencial_min_t, areaMin: f.area_min_ha, volta, minVisita, ...cred }
+    passo(`Escolhendo ${paradas} ${cred.credito ? 'produtores com crédito vencendo' : quem === 'clientes' ? 'clientes' : 'produtores'} a ${fmt(km)} km de ${lugar || municipio} e montando a ordem das visitas`)
     let r
     try { r = await consultas.roteiro(pd) } catch (e) { return { texto: e.message } }
     const ini = r.inicio
     if (!r.paradas.length) return { texto: `Não achei ${quem === 'clientes' ? 'clientes do VAL' : 'produtores com pino'} a ${fmt(km)} km de **${ini.nome}** com esses filtros. Aumente o raio (ex.: "a 50 km") ou tire um filtro.`, marcas: { u: ini.id ? [ini.id] : [] }, circulos: [{ lat: ini.lat, lng: ini.lng, km, nome: ini.nome }] }
     const L = [`**Roteiro de visitas** saindo de **${ini.nome}**${/^munic/i.test(ini.tipo) ? ' (centro do município)' : ini.municipio && !/^ponto/i.test(ini.tipo) ? ` (${ini.tipo.toLowerCase()} em ${ini.municipio})` : ''}${ini.id ? ` [[u:${ini.id}]]` : ''}: **${plural(r.paradas.length, 'parada', 'paradas')}**, ~${fmt(r.totalKm)} km de estrada${r.voltar ? ' com a volta' : ' (só ida)'}. São ~${horasTxt(r.minutosEstrada)} dirigindo e ${horasTxt(r.minutosVisitas)} de visitas (${r.minutosPorVisita} min cada): **${horasTxt(r.minutosTotal)}** no dia.`,
-      `Critério: ${r.criterio} (${plural(r.candidatos, 'candidato', 'candidatos')} no raio).${r.potencialT ? ` Potencial somado das paradas: ~${tCurto(r.potencialT)} em ano bom.` : ''}`, '',
-      ...r.paradas.map(x => `${x.ordem}. ${x.nome} [[${x.ref}:${x.id}]] — ${x.municipio} · ${fmt(x.kmTrecho, 1)} km do ${x.ordem === 1 ? 'ponto de saída' : 'anterior'} · chega em ~${x.chegada}${x.areaHa ? ` · ${fmt(x.areaHa)} ha` : ''}${x.potencialT ? ` · ~${tCurto(x.potencialT)}` : ''}${x.cliente && x.ref === 'p' ? ' · **cliente**' : ''}`)]
+      `Critério: ${r.criterio} (${plural(r.candidatos, 'candidato', 'candidatos')} no raio).${r.creditoVencendo ? ` Crédito vencendo somado das paradas: ${realC(r.creditoVencendo)}.` : r.potencialT ? ` Potencial somado das paradas: ~${tCurto(r.potencialT)} em ano bom.` : ''}`, '',
+      ...r.paradas.map(x => `${x.ordem}. ${x.nome} [[${x.ref}:${x.id}]] — ${x.municipio} · ${fmt(x.kmTrecho, 1)} km do ${x.ordem === 1 ? 'ponto de saída' : 'anterior'} · chega em ~${x.chegada}${x.creditoVencendo ? ` · **${realC(x.creditoVencendo)}** vencendo a partir de ${dataC(x.vence)}` : ''}${x.areaHa ? ` · ${fmt(x.areaHa)} ha` : ''}${x.potencialT ? ` · ~${tCurto(x.potencialT)}` : ''}${x.cliente && x.ref !== 'v' ? ' · **cliente**' : ''}`)]
     if (r.voltar) L.push(`Volta à saída: ${fmt(r.voltaKm, 1)} km.`)
     if (r.minutosTotal > 600) L.push('', `O dia passa de 10 h: peça menos paradas (ex.: "com ${Math.max(3, Math.floor(r.paradas.length * 600 / r.minutosTotal))} paradas"), visitas mais curtas ("30 min por visita") ou divida em dois roteiros.`)
     if (ini.alerta) L.push('', `⚠ Atenção: ${ini.alerta}`)
@@ -226,7 +311,7 @@ export function createValLocal({ consultas }) {
     const pontos = [[ini.lat, ini.lng], ...r.paradas.map(x => [x.lat, x.lng]), ...(r.voltar ? [[ini.lat, ini.lng]] : [])]
     return {
       texto: L.join('\n'),
-      marcas: { p: r.paradas.filter(x => x.ref === 'p').map(x => x.id), v: r.paradas.filter(x => x.ref === 'v').map(x => x.id), u: ini.id ? [ini.id] : [] },
+      marcas: { p: r.paradas.filter(x => x.ref === 'p').map(x => x.id), v: r.paradas.filter(x => x.ref === 'v').map(x => x.id), i: r.paradas.filter(x => x.ref === 'i').map(x => x.id), u: ini.id ? [ini.id] : [] },
       circulos: [{ lat: ini.lat, lng: ini.lng, km, nome: ini.nome }],
       rota: { pontos, rotulos: ['S', ...r.paradas.map(x => String(x.ordem)), ...(r.voltar ? [''] : [])] },
       navegacao: r.links.map(l => ({ rotulo: l.rotulo, url: l.url })),
@@ -311,6 +396,7 @@ export function createValLocal({ consultas }) {
       '- "Maiores produtores de Cruz Alta que não são clientes"',
       '- "Ficha do produtor Costa Beber em Santo Ângelo" (tudo dele numa página: áreas, matrículas, coordenadas, potencial, crédito rural, EUDR, empresas e o que fica perto; com Excel e PDF)',
       '- "Roteiro de visitas com os 8 maiores que não são clientes a 30 km da Cotrijal em Não-Me-Toque" (ordem mais curta ida e volta, km, horário de cada parada, rota no mapa, navegação no Google Maps e PDF para levar a campo; também "roteiro para visitar meus clientes a 20 km de Ijuí")',
+      '- "Quem tem custeio de soja vencendo até março a 30 km da Cotrijal em Não-Me-Toque" (crédito rural do Banco Central por produtor: valor, vencimento, produto e banco; também "vencimentos dos meus clientes nos próximos 90 dias", "crédito vencendo em maio em Ijuí" e "roteiro com quem tem custeio vencendo...")',
       '- "Meus clientes em Ijuí"',
       '- "Onde ficam as unidades da Cotrisal?"',
       '- "Matrícula 17622 em São Luiz Gonzaga" · "Onde fica a Fazenda Boa Vista?" · "Costa Beber"',

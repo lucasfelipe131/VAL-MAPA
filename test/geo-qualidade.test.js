@@ -21,6 +21,7 @@ test('qualidade: acentuação quebrada na origem (UTF-8 lido como Latin-1) volta
   assert.equal(consertarMojibake('NÂº 5'), 'Nº 5')
   assert.equal(consertarMojibake('MUNICIPIO DE CAPÃO DO LEÃO'), 'MUNICIPIO DE CAPÃO DO LEÃO', 'Ã de verdade fica')
   assert.equal(consertarMojibake('São João'), 'São João'); assert.equal(consertarMojibake(42), 42)
+  assert.equal(nomeHumano('Fazenda Coqueiro - Perimetro_1'), 'Fazenda Coqueiro - Perimetro 1', 'sublinhado vira espaço')
   assert.equal(nomeHumano('AGROESSE COMÃ\u0089RCIO E PRODUÃ\u0087Ã\u0083O DE CEREAIS LTDA'), 'Agroesse Comércio e Produção de Cereais Ltda')
 })
 
