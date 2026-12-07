@@ -154,10 +154,16 @@ export function contemPonto(g, pt) {
 export const confianca = s => (s >= 0.99 ? 'alta' : s >= 0.66 ? 'média' : 'baixa')
 
 // Potencial por imóvel calibrado pelo IBGE. Para cada município:
-//   área-base do imóvel = área consolidada do CAR (se declarada; senão a área total)
-//   fator = lavoura de verão do IBGE ÷ soma das áreas-base dos imóveis do CAR (teto 100%) — a consolidada inclui pastagem
-//   lavoura estimada = área-base × fator; potencial = lavoura × (soja, milho e trigo na proporção plantada no município)
+//   com o satélite (MapBiomas, lavouraSat): a lavoura de grão que a imagem mostra no imóvel (soja, lavouras
+//     temporárias e metade do mosaico de usos; arroz irrigado e lavoura perene não entram) × o fator do município
+//     (lavoura de verão do IBGE ÷ soma da lavoura de grão vista nos imóveis, entre 0 e 1,3), sem passar da área-base.
+//     Mata, campo, pastagem, silvicultura, água e área urbana não têm potencial.
+//   sem o satélite (imóvel fora do recorte, ou a base sem o arquivo): o jeito antigo, área-base × fator, com
+//     área-base = área consolidada do CAR (se declarada; senão a área total) e fator = lavoura de verão do IBGE ÷ soma
+//     das áreas-base (teto 100%); no município com satélite, o fator é a fração média de lavoura dos outros imóveis.
+//   potencial = lavoura × (soja, milho e trigo na proporção plantada no município)
 // Parcelas SIGEF ligadas a um CAR não somam (a terra já está no CAR).
+export const FATOR_SATELITE_MAX = 1.3
 export function mercadoMunicipio(c) {
   if (!c) return null
   const cu = k => ({ area: c[k][0], bom: c[k][1], med: c[k][2], seca: c[k][3], custeio2425: { ha: c[k][4], rsha: c[k][5] }, custeio2526: { ha: c[k][6], rsha: c[k][7] }, julOut2025: c[k][8], julOut2026: c[k][9] })
@@ -165,20 +171,27 @@ export function mercadoMunicipio(c) {
   const pot = q => soja.area * soja[q] + milho.area * milho[q] + trigo.area * trigo[q]
   return { soja, milho, trigo, verao, potBom: pot('bom'), potMed: pot('med'), thaBom: pot('bom') / verao, thaMed: pot('med') / verao }
 }
-export function calibrar(imoveis, mercadoPorCodigo) {
+export function calibrar(imoveis, mercadoPorCodigo, { lavouraSat = null } = {}) {
   const existe = new Set(imoveis.map(r => r.id))
-  const soma = new Map()
+  const soma = new Map(), somaSat = new Map(), baseComSat = new Map()
   for (const r of imoveis) {
     r.dup = Boolean(r.lk && existe.has(r.lk))
     r.base = r.ac > 0 ? Math.min(r.ac, r.a || r.ac) : (r.a || 0)
-    if (!r.dup) soma.set(r.mun, (soma.get(r.mun) || 0) + r.base)
+    const s = lavouraSat ? lavouraSat(r) : null
+    if (s == null) delete r.sat; else r.sat = Math.max(0, Math.min(s, r.a || s))
+    if (r.dup || r.gem) continue
+    soma.set(r.mun, (soma.get(r.mun) || 0) + r.base)
+    if (r.sat != null) { somaSat.set(r.mun, (somaSat.get(r.mun) || 0) + r.sat); baseComSat.set(r.mun, (baseComSat.get(r.mun) || 0) + r.base) }
   }
   const porId = new Map(imoveis.map(r => [r.id, r]))
   for (const r of imoveis) {
     if (r.dup) continue
-    const m = mercadoPorCodigo[r.mun], s = soma.get(r.mun) || 0
-    r.fator = m && s > 0 ? Math.min(1, m.verao / s) : 1
-    r.lav = r.base * r.fator
+    const m = mercadoPorCodigo[r.mun], s = soma.get(r.mun) || 0, ss = somaSat.get(r.mun) || 0
+    if (m && ss > 0) {
+      const f = Math.min(FATOR_SATELITE_MAX, m.verao / ss)
+      if (r.sat != null) { r.fator = f; r.lav = Math.min(r.sat * f, r.base || r.a || 0); r.lavFonte = 'satelite' }
+      else { r.fator = Math.min(1, ss * f / (baseComSat.get(r.mun) || 1)); r.lav = r.base * r.fator; r.lavFonte = 'area' }
+    } else { r.fator = m && s > 0 ? Math.min(1, m.verao / s) : 1; r.lav = r.base * r.fator; r.lavFonte = 'area' }
     r.pot = potencialDe(r.lav, m)
   }
   // parcela SIGEF dentro de um CAR: a parte dela na lavoura do CAR, proporcional à área. Fica fora da soma do
@@ -187,7 +200,10 @@ export function calibrar(imoveis, mercadoPorCodigo) {
     if (!r.dup) continue
     const car = porId.get(r.lk), m = mercadoPorCodigo[r.mun]
     r.fator = car.fator
-    r.lav = car.a > 0 ? Math.min(car.lav, car.lav * (r.a || 0) / car.a) : 0
+    // com o satélite, a lavoura vista na própria parcela (no mesmo fator do município); senão, a parte proporcional
+    r.lav = r.sat != null && car.lavFonte === 'satelite' ? Math.min(car.lav, r.sat * car.fator, r.base || r.a || 0)
+      : car.a > 0 ? Math.min(car.lav, car.lav * (r.a || 0) / car.a) : 0
+    r.lavFonte = car.lavFonte
     r.pot = potencialDe(r.lav, m)
   }
 }
@@ -339,27 +355,31 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   const rasterMB = dataDir ? createRasterMB(dataDir) : null
   // Arquivo: 1ª linha = cabeçalho em JSON (com os municípios); depois "id TAB ha,ha,…" por imóvel. Vai para uma tabela
   // numérica (Float32Array, ~38 MB para o RS) e cada imóvel guarda só a linha dele (r.mb).
+  // lê a tabela (gerador: na carga da base ela entra antes da calibração do potencial, em partes)
+  function* lerMapbiomas(porId) {
+    const arq = dataDir ? path.join(dataDir, 'mapbiomas-imoveis.tsv.gz') : null
+    if (!arq || !fs.existsSync(arq)) return false
+    const buf = zlib.gunzipSync(fs.readFileSync(arq)), n = CLASSES_MB.length
+    let fim = buf.indexOf(10); if (fim < 0) fim = buf.length
+    const meta = JSON.parse(buf.toString('utf8', 0, fim))
+    let total = 1; for (let i = fim + 1; i < buf.length; i++) if (buf[i] === 10) total++
+    const tab = new Float32Array(total * n)
+    let ini = fim + 1, linha = 0, k2 = 0
+    while (ini < buf.length) {
+      let f = buf.indexOf(10, ini); if (f < 0) f = buf.length
+      const t = buf.indexOf(9, ini)
+      if (t > ini && t < f) {
+        const r = porId.get(buf.toString('utf8', ini, t))
+        if (r) { const v = buf.toString('latin1', t + 1, f).split(','); for (let k = 0; k < n; k++) tab[linha * n + k] = Number(v[k]) || 0; r.mb = linha++ }
+      }
+      ini = f + 1
+      if (++k2 % 50000 === 0) yield
+    }
+    return { ...meta, tab, n, imoveis: linha }
+  }
   function mapbiomasBase() {
     if (mapbiomas !== null) return mapbiomas
-    try {
-      const buf = zlib.gunzipSync(fs.readFileSync(path.join(dataDir, 'mapbiomas-imoveis.tsv.gz')))
-      const b = carregar(), n = CLASSES_MB.length
-      let fim = buf.indexOf(10); if (fim < 0) fim = buf.length
-      const meta = JSON.parse(buf.toString('utf8', 0, fim))
-      let total = 1; for (let i = fim + 1; i < buf.length; i++) if (buf[i] === 10) total++
-      const tab = new Float32Array(total * n)
-      let ini = fim + 1, linha = 0
-      while (ini < buf.length) {
-        let f = buf.indexOf(10, ini); if (f < 0) f = buf.length
-        const t = buf.indexOf(9, ini)
-        if (t > ini && t < f) {
-          const r = b.porId.get(buf.toString('utf8', ini, t))
-          if (r) { const v = buf.toString('latin1', t + 1, f).split(','); for (let k = 0; k < n; k++) tab[linha * n + k] = Number(v[k]) || 0; r.mb = linha++ }
-        }
-        ini = f + 1
-      }
-      mapbiomas = { ...meta, tab, n, imoveis: linha }
-    } catch { mapbiomas = false }
+    try { mapbiomas = rodarSync(lerMapbiomas(carregar().porId)) } catch { mapbiomas = false }
     return mapbiomas
   }
   const IDX_MB = Object.fromEntries(CLASSES_MB.map((c, i) => [c.id, i]))
@@ -560,9 +580,18 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     }
     const repetidos = marcarRepetidos(imoveis, geom)
     yield
-    calibrar(imoveis, mercadoPorCodigo)
-    yield
+    // lavoura de grão que o satélite vê em cada imóvel (MapBiomas): soja, lavouras temporárias e metade do mosaico de
+    // usos, ajustados à área oficial. Mata, campo, pastagem, silvicultura, água, área urbana, arroz e perene: zero.
     const porId = new Map(imoveis.map(r => [r.id, r]))
+    try { mapbiomas = yield* lerMapbiomas(porId) } catch { mapbiomas = false }
+    const iS = IDX_MB.soja, iT = IDX_MB.temporaria, iM = IDX_MB.mosaico
+    const lavouraSat = mapbiomas ? r => {
+      if (r.mb === undefined) return null
+      const o = r.mb * mapbiomas.n, v = mapbiomas.tab; let s = 0; for (let k = 0; k < mapbiomas.n; k++) s += v[o + k]
+      return s > 0 ? (v[o + iS] + v[o + iT] + 0.5 * v[o + iM]) * (r.a > 0 ? r.a / s : 1) : null
+    } : null
+    calibrar(imoveis, mercadoPorCodigo, { lavouraSat })
+    yield
     const porMat = new Map(), grade = new Map(), freq = new Map(), porToken = new Map()   // porToken: palavra → registros (índice da busca por nome)
     let cont = 0
     for (const r of imoveis) {
@@ -1323,12 +1352,21 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   // armazém da CONAB pelo nome do armazenador (todas as unidades da empresa), município, imóvel ou ponto.
   // ---------------------------------------------------------------------------------------------
   const TIPOS_UNIDADE = { val: 'Unidade do VAL', concorrente: 'Concorrente' }
+  // marcas das cooperativas cuja razão social na CONAB é outra (o nome da marca não aparece no armazém)
+  const MARCAS_ARMAZEM = [
+    [/^coopatrigo$/, /triticola regional sao luizense/], [/^cotricampo$/, /triticola mista campo novo/], [/^cotrisoja$/, /triticola taperense/],
+    [/^cotrirosa$/, /triticola santa rosa/], [/^cotriba$/, /agricola mista general osorio/],
+    [/^coopermil$/, /mista sao luiz/], [/^(?:c ?vale|cvale)$/, /^c vale\b/], [/^(?:tres|3) ?tentos$/, /^tres tentos\b/]
+  ]
+  const GENERICO_ARMAZEM = /^(coop|cooper|cooperativa|agro|agricola|armazem|armazens|silo|silos|cereais|graos|comercio)/
+  const NUM_EXTENSO = { 1: 'um', 2: 'dois', 3: 'tres', 4: 'quatro', 5: 'cinco', 6: 'seis', 7: 'sete', 8: 'oito', 9: 'nove', 10: 'dez' }
+  const nomeDeBusca = s => slugNome(s).replace(/\b(\d{1,2})\b/g, (m, d) => NUM_EXTENSO[d] || m)
   // palavras que dizem o que é o lugar, não qual é ("unidade da Cotrijal em Não-Me-Toque")
   const PALAVRAS_LUGAR_REF = new Set(['unidade', 'unidades', 'armazem', 'armazens', 'silo', 'silos', 'filial', 'filiais', 'matriz', 'deposito', 'concorrente', 'concorrentes', 'recebimento', 'posto', 'loja', 'planta', 'nossa', 'nosso'])
   const tokensLugar = s => tokensNome(s).filter(t => !PALAVRAS_LUGAR_REF.has(t))
   let armTok = null
   const armazensComNome = () => (armTok ||= armazensTodos().map((a, i) => ({ i, a, t: tokensNome(a[5]), chave: slugNome(a[5]), nome: nomeHumano(a[5]) || a[5] })))
-  const lugarDeArmazem = x => ({ id: `a:${x.i}`, tipo: 'armazem', rotulo: `Armazém · ${ROT_DONO[x.a[4]] || 'Empresa'}`, nome: x.nome, empresa: x.chave, municipio: base.cab.municipios[x.a[6]] || '', ponto: [x.a[1], x.a[0]], capacidadeT: x.a[2] })
+  const lugarDeArmazem = x => ({ id: `a:${x.i}`, tipo: 'armazem', rotulo: `Armazém · ${ROT_DONO[x.a[4]] || 'Empresa'}`, nome: x.nome, empresa: x.chave, municipio: base.cab.municipios[x.a[6]] || '', ponto: [x.a[1], x.a[0]], capacidadeT: x.a[2], especie: x.a[3] === 'g' ? 'granel' : x.a[3] === 'c' ? 'convencional' : '' })
   const lugarDeUnidade = u => ({ id: `u:${u.id}`, tipo: u.tipo, rotulo: TIPOS_UNIDADE[u.tipo] || 'Unidade', nome: u.nome, municipio: u.municipio || '', ponto: [u.lng, u.lat], obs: u.obs || '' })
   async function centroDoMunicipio(cod) {
     try { const g = await geometriaMunicipio(cod); if (g) return pontoCentral(g) } catch { /* sem malha */ }
@@ -1337,6 +1375,9 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
   // procura o lugar pelo nome: unidades cadastradas primeiro, depois armazéns da CONAB; o município filtra (ou é o lugar)
   async function buscarLugares({ nome = '', municipio = '', tipo = '' } = {}, limite = 30) {
+    // marca comercial (Coopatrigo, Cotrisoja…), sigla com ponto ("C.Vale", "cvale") e número ("3 Tentos")
+    const nomeB = nomeDeBusca(nome), marca = MARCAS_ARMAZEM.find(([k]) => k.test(nomeB))?.[1] || null, compacto = nomeB.replace(/\s+/g, '')
+    nome = nomeB
     const b = carregar(), q = tokensLugar(nome), cod = municipio ? codigoDe(b, municipio) : ''
     if (!q.length && !b.cab.municipios[cod]) throw domainError('Diga o nome da unidade, do concorrente ou o município.', 422)
     const casa = t => { if (!q.length) return 1; const c = compararNome(q, t); return c.casou.every(v => v > 0) ? c.s : 0 }
@@ -1350,7 +1391,10 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     }
     if (q.length && (!tipo || tipo === 'armazem' || tipo === 'concorrente')) for (const x of armazensComNome()) {
       if (cod && x.a[6] !== cod) continue
-      const s = casa(x.t); if (s >= 0.66) out.push({ ...lugarDeArmazem(x), s })
+      let s = casa(x.t)
+      if (marca && marca.test(x.chave)) s = Math.max(s, 1)
+      else if (compacto.length >= 5 && !GENERICO_ARMAZEM.test(nomeB) && x.chave.replace(/\s+/g, '').startsWith(compacto)) s = Math.max(s, 0.95)
+      if (s >= 0.66) out.push({ ...lugarDeArmazem(x), s })
     }
     // o próprio município ("num raio de 30 km de Ijuí")
     // o próprio município: o nome inteiro (com ou sem acento) é o município → ele vence os armazéns que só o citam no nome
@@ -2242,8 +2286,44 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     cabecalhoArquivo(response, formato, nomeArq)
     return response.end(corpo)
   }
+  // unidades de uma ou mais empresas (nome=cvale|coopatrigo|3 tentos): só as da empresa achada para cada nome
+  async function unidadesDasEmpresas(nomes, municipio = '') {
+    const grupos = []
+    for (const n of nomes.slice(0, 6)) {
+      let l
+      try { l = (await buscarLugares({ nome: n, municipio }, 400)).filter(x => x.tipo !== 'municipio') } catch { continue }
+      if (!l.length) continue
+      const emp = l[0].empresa, itens = emp ? l.filter(x => x.empresa === emp) : l.filter(x => !x.empresa)
+      if (grupos.some(g => g.empresa && g.empresa === emp)) continue
+      grupos.push({ busca: n, empresa: emp || '', nome: itens[0].nome, rotulo: itens[0].rotulo, unidades: itens.length, capacidadeT: Math.round(itens.reduce((s, x) => s + (x.capacidadeT || 0), 0)), municipios: [...new Set(itens.map(x => x.municipio).filter(Boolean))], itens })
+    }
+    return grupos
+  }
+  async function enviarUnidades(response, pd, formato) {
+    const grupos = await unidadesDasEmpresas(String(pd.nome || '').split('|').map(s => s.trim()).filter(Boolean), pd.municipio || '')
+    if (!grupos.length) throw domainError('Não achei essas empresas entre os armazéns da CONAB e as unidades cadastradas.', 404)
+    const titulo = `Unidades: ${grupos.map(g => g.nome).join(', ')}`, r6 = v => Math.round(v * 1e6) / 1e6
+    const linhas = grupos.flatMap(g => g.itens.map((x, i) => ({ empresa: g.nome, unidade: i + 1, tipo: x.rotulo, especie: x.especie || '', municipio: x.municipio, capacidadeT: x.capacidadeT ? Math.round(x.capacidadeT) : null,
+      lat: r6(x.ponto[1]), lng: r6(x.ponto[0]), latlng: `${x.ponto[1].toFixed(5)}, ${x.ponto[0].toFixed(5)}`, mapa: linkMapa(x.ponto[1], x.ponto[0]), novo: i === 0 })))
+    const notas = ['Armazéns da CONAB (Cadastro Nacional de Unidades Armazenadoras), pelo nome do armazenador, e as unidades cadastradas no Geomap. A coordenada é a da CONAB: às vezes cai na cidade vizinha.']
+    const nomeArq = `val-unidades-${slugArq(grupos.map(g => g.busca).join('-'))}-${new Date().toISOString().slice(0, 10)}`
+    const colunas = [{ titulo: 'Empresa', chave: 'empresa', largura: 40 }, { titulo: 'Unidade', chave: 'unidade', tipo: 'numero', largura: 8 }, { titulo: 'Tipo', chave: 'tipo', largura: 22 }, { titulo: 'Armazenagem', chave: 'especie', largura: 13 }, { titulo: 'Município', chave: 'municipio', largura: 22 },
+      { titulo: 'Capacidade (t)', chave: 'capacidadeT', tipo: 'numero', largura: 13 }, { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 12 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 12 }, { titulo: 'Google Maps', chave: 'mapa', tipo: 'link', largura: 44 }]
+    if (formato === 'pdf') {
+      const cols = [{ titulo: 'Empresa', chave: 'empresa' }, { titulo: '#', chave: 'unidade', classe: 'nw' }, { titulo: 'Armazenagem', chave: 'especie', classe: 'nw' }, { titulo: 'Município', chave: 'municipio' }, { titulo: 'Capacidade (t)', chave: 'capacidadeT', tipo: 'numero' }, { titulo: 'Latitude, longitude', chave: 'latlng', classe: 'cod nw' }, { titulo: 'Mapa', chave: 'mapa', tipo: 'link' }]
+      cabecalhoArquivo(response, 'pdf')
+      return response.end(paginaPdf({ titulo, subtitulo: `${linhas.length} unidades · ${tBr(grupos.reduce((s, g) => s + g.capacidadeT, 0))} de capacidade`,
+        kpis: grupos.map(g => [g.nome, `${g.unidades} un. · ${tBr(g.capacidadeT)}`]),
+        secoes: grupos.map(g => ({ titulo: g.nome, itens: [`${g.unidades} unidades em ${g.municipios.length} municípios: ${g.municipios.slice(0, 18).join(', ')}${g.municipios.length > 18 ? '…' : ''}`] })),
+        tituloTabela: 'Unidades', colunas: cols, linhas: linhas.map((x, i, l) => ({ ...x, empresa: i === 0 || l[i - 1].empresa !== x.empresa ? x.empresa : '' })), notas }))
+    }
+    const corpo = formato === 'csv' ? planilhaCsv({ colunas, linhas }) : planilhaXlsx({ titulo: 'Unidades', colunas, linhas })
+    cabecalhoArquivo(response, formato, nomeArq)
+    return response.end(corpo)
+  }
   async function enviarArquivoVal(response, sp) {
     const pd = Object.fromEntries(sp), formato = ['xlsx', 'csv', 'pdf'].includes(pd.formato) ? pd.formato : 'xlsx'
+    if (pd.tipo === 'unidades') return enviarUnidades(response, pd, formato)
     if (pd.tipo === 'pivos') return enviarPivos(response, pd, formato)
     if (pd.tipo === 'concorrente') return enviarConcorrente(response, pd, formato)
     if (pd.tipo === 'ficha') return enviarFicha(response, pd, formato)
@@ -2561,7 +2641,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     municipios: () => Object.entries(carregar().cab.municipios).map(([cod, nome]) => ({ cod, nome })),
     produtoresRaio: e => produtoresRaioIA(e), raioLugar: e => raioLugarIA(e), produtoresBase: e => produtoresBaseIA(e), produtoresVal: e => produtoresValIA(e),
     lugares: e => lugaresIA(e), matricula: e => matriculaIA(e), buscarNome: e => buscarNomeGeral(e), referencias: e => referencias(e),
-    ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e), vencimentos: e => vencimentosCredito(e), pivos: e => pivosNaArea(e), origem: e => origemDoGrao(e), concorrente: e => analiseConcorrente(e), armazensArea: e => armazensDaArea(e)
+    ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e), vencimentos: e => vencimentosCredito(e), pivos: e => pivosNaArea(e), origem: e => origemDoGrao(e), concorrente: e => analiseConcorrente(e), armazensArea: e => armazensDaArea(e),
+    unidadesDasEmpresas: e => unidadesDasEmpresas(e.nomes || [], e.municipio || '')
   } })
   const motorDaVal = () => (motorIA || (clienteIA ? 'claude' : process.env.VAL_IA_MOTOR === 'claude' ? 'claude' : 'local')) === 'claude' && ia.status().disponivel ? 'claude' : 'local'
   // lugares pelos IDs da IA: u:<cadastro>, a:<armazém da CONAB>, m:<município>
@@ -2587,8 +2668,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     }
   }
   async function lugaresIA(e) {
-    const l = await buscarLugares({ nome: e.nome || '', municipio: e.municipio || '', tipo: e.tipo || '' }, 30)
-    return { total: l.length, itens: l.map(c => ({ id: c.id, nome: c.nome, tipo: c.rotulo, municipio: c.municipio, lat: Math.round(c.ponto[1] * 1e5) / 1e5, lng: Math.round(c.ponto[0] * 1e5) / 1e5, ...(c.capacidadeT ? { capacidadeT: c.capacidadeT } : {}), ...(c.obs ? { obs: c.obs } : {}) })) }
+    const l = await buscarLugares({ nome: e.nome || '', municipio: e.municipio || '', tipo: e.tipo || '' }, Math.min(400, Number(e.limite) || 30))
+    return { total: l.length, itens: l.map(c => ({ id: c.id, nome: c.nome, tipo: c.rotulo, classe: c.tipo, empresa: c.empresa || '', especie: c.especie || '', municipio: c.municipio, lat: Math.round(c.ponto[1] * 1e5) / 1e5, lng: Math.round(c.ponto[0] * 1e5) / 1e5, ...(c.capacidadeT ? { capacidadeT: c.capacidadeT } : {}), ...(c.obs ? { obs: c.obs } : {}) })) }
   }
   // armazéns (concorrentes) de uma área, sem nome de empresa: todos os da CONAB nos municípios ou no raio, mais as
   // unidades cadastradas no Geomap, juntos por empresa ("onde ficam os concorrentes em São Luiz Gonzaga")

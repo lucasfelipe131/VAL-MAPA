@@ -20,7 +20,13 @@ Módulo independente (`server/geo-inteligencia.js` + `public/geo-inteligencia.js
 - **Completar produtores**: lista os produtores do VAL com a melhor pista de área de cada um. No cadastro do produtor, a seção **Sugestões de áreas** mostra o que bate pelo nome e o que está **no ponto do cadastro** (e perto dele), com "Ver" e "Vincular". Nada é vinculado sem clique: o ponto pode estar na sede ou na área de outro dono.
 - **Busca por matrícula** com município, porque o número se repete entre cartórios. Entende "12.345", "R.6-0986", "AV-2/986" e listas.
 - **Vínculo de áreas a produtores** (coleção `geo_links`), ou **cadastro de produtor novo** a partir das áreas selecionadas, com o ponto na maior área, a lavoura estimada e o potencial.
-- **Potencial por área** calibrado pelo IBGE. Lavoura estimada = área consolidada do CAR × (lavoura de verão do município ÷ áreas-base dos imóveis do CAR). Potencial = lavoura × soja, milho e trigo na proporção plantada no município (PAM 2021–2025: ano bom e média com secas). Parcela SIGEF dentro de um CAR não soma duas vezes e, sozinha, conta a parte dela.
+- **Potencial por área** calibrado pelo IBGE.
+  - **Lavoura estimada:** a lavoura de grão que o satélite mostra no imóvel (MapBiomas: soja, lavouras temporárias e metade do mosaico de usos) × o fator do município (lavoura de verão do IBGE ÷ soma do que a imagem mostra nos imóveis, de 0 a 1,3), sem passar da área consolidada.
+  - **Áreas que não produzem grão:** mata, campo nativo, pastagem, silvicultura, água, área urbana, arroz irrigado e lavoura perene não têm potencial.
+  - **Sem o satélite** (imóvel fora do recorte ou base sem o arquivo): área consolidada × fator do município, como antes.
+  - **Potencial** = lavoura × soja, milho e trigo na proporção plantada no município (PAM 2021–2025: ano bom e média com secas).
+  - **Parcela SIGEF dentro de um CAR:** não soma duas vezes e, sozinha, conta a lavoura vista nela.
+  - **Antes (área consolidada × fator):** os 281 mil imóveis com menos de 5% de lavoura na imagem levavam 1,29 milhão de ha de "lavoura", e as lavouras de verdade ficavam com menos que o real. Agora levam 319 mil ha (o resto é o mosaico de usos das propriedades pequenas). O total de cada município continua fechando com o IBGE.
 - **Camada de imóveis** da janela do mapa (a partir do zoom 11): laranja sem produtor, azul vinculado, tracejado para parcela SIGEF dentro de um CAR.
 - No detalhe do produtor, a seção **Áreas no CAR/SIGEF** mostra as áreas vinculadas e o potencial delas, com "Usar no cadastro" para gravar área e volume.
 - **Análise socioambiental** (triagem para compra de grãos): cada imóvel é cruzado com desmatamento e supressão de vegetação nativa do INPE (PRODES Pampa e Mata Atlântica, desde 2009), terras indígenas, unidades de conservação e embargos do IBAMA e do ICMBio. Resultado: **crítico** (embargo ativo, terra indígena ou UC de proteção integral acima de 1 ha, supressão depois de 31/12/2020, a data de corte do EUDR), **atenção** (supressão entre 2009 e 2020, UC de uso sustentável, embargo já desembargado, CAR suspenso) ou **sem alerta**, sempre com o motivo, a área e a fonte. No mapa, imóvel crítico tem contorno vermelho. É triagem com dados públicos: não substitui a análise documental.
@@ -137,7 +143,7 @@ Onde aparece:
 - **Ficha do município** (aba Hectares): cobertura do município inteiro, no limite do IBGE.
 - **Arquivos do Google Earth e memorial:** veja acima.
 - **Pesquisa com IA:** `buscar_imoveis` ganhou `mata_min_ha`, `mata_max_pct`, `lavoura_mapeada_min_ha`, `cultura_mapeada` + `cultura_min_ha` e a ordem `mata` ou `lavoura_mapeada`; cada imóvel volta com `coberturaMapBiomas`. O ranking de municípios ganhou `mata_nativa_ha|pct`, `lavoura_mapeada_ha|pct`, `soja_mapeada_ha`, `arroz_mapeado_ha`, `silvicultura_ha`, `pastagem_plantada_ha` e `campo_nativo_ha`.
-- A "lavoura mapeada" (vista no satélite) fica ao lado da "lavoura estimada" (área consolidada do CAR calibrada pelo IBGE), que continua sendo a base do potencial.
+- A "lavoura mapeada" (vista no satélite) fica ao lado da "lavoura estimada" (a lavoura de grão da imagem calibrada pelo IBGE no município), que é a base do potencial.
 
 Para atualizar (novo ano ou coleção): na plataforma do MapBiomas, Downloads → Gerar mapa personalizado (GeoTIFF) → Cobertura 30 m → ano → Estado Rio Grande do Sul; o arquivo fica pronto em alguns minutos. Depois:
 
@@ -336,6 +342,11 @@ Rota: `GET /api/geo/roteiro?lugar=&municipio=` (ou `lat`, `lng`, `nome`) `&km=&p
 - **Unidades:** clique direito no mapa → **Marcar unidade aqui** (nome; do VAL ou concorrente; observação). Ficam no mapa como losango com o nome (verde = VAL, vermelho = concorrente); o clique abre o raio de 10/20/30/50 km. Rotas `GET/POST /api/geo/unidades`, `DELETE /api/geo/unidades/:id` (coleção `unidades`, tabela `mapa_unidades`).
 - **Lugares:** `GET /api/geo/lugares?nome=&municipio=` acha unidades cadastradas, armazéns da CONAB pelo nome do armazenador e municípios (a mesma busca que a VAL usa).
 - **Onde ficam as unidades dos concorrentes:** a VAL responde a pergunta de lugar com a lista, a capacidade, as coordenadas e os losangos no mapa, mesmo com a palavra "concorrente" ("onde ficam as unidades do concorrente Viera Agrocereais"). A análise completa (origem do grão e plano de ação) só sai quando se pede análise, origem, plano ou relatório.
+- **Todas as unidades de várias empresas numa frase:** "todas as unidades da CVale, Coopatrigo, 3 Tentos" lista cada empresa com todas as unidades (município, capacidade, granel ou convencional, coordenadas), marca tudo no mapa e gera Excel e PDF (`/api/geo/val/arquivo?tipo=unidades&nome=a|b|c`).
+  - **Sigla com ponto ou junta:** "C.Vale", "CVALE".
+  - **Número:** "3 Tentos" vale "Três Tentos".
+  - **Marca comercial com outra razão social na CONAB:** Coopatrigo (Tritícola Regional São Luizense), Cotricampo (Tritícola Mista Campo Novo), Cotrisoja (Tritícola Taperense), Cotrirosa (Tritícola Santa Rosa), Cotribá (Agrícola Mista General Osório), Coopermil (Mista São Luiz).
+  - **Só a empresa achada:** cada nome lista só a empresa que achou ("3 Tentos" não traz a "Tentos do Sul").
   - Sem nome de empresa ("onde ficam os concorrentes em São Luiz Gonzaga", "armazéns concorrentes a 30 km da nossa unidade") lista todos os armazéns da CONAB e as unidades cadastradas da área, juntos por empresa.
   - Se o nome não é unidade nem armazém ("onde fica a Fazenda Boa Vista"), a VAL procura nas áreas e nos produtores.
 - **Raio de captação** ganhou a seção **Produtores no raio**: produtores da base com pino (distância, rumo, área, potencial, se já é cliente) e clientes do VAL, com os pinos no mapa e no relatório para imprimir.

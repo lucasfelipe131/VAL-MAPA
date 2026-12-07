@@ -167,7 +167,7 @@ test('VAL local (sem tokens): entende os pedidos, marca o mapa e gera Excel, CSV
   assert.match(m.resposta, /Em \*\*São Luiz Gonzaga\*\* \[\[m:4318903\]\] há/); assert.ok(m.mapa.p.length >= 1); assert.match(m.arquivos[0].url, /tipo=municipio/)
   assert.match((await perguntar('meus clientes em São Luiz Gonzaga')).resposta, /Cliente Perto \[\[v:/)
   const u = await perguntar('onde ficam as unidades da Cotrijal?')
-  assert.equal(u.mapa.u.length, 2); assert.match(u.resposta, /Achei 2 lugares/)
+  assert.equal(u.mapa.u.length, 2); assert.match(u.resposta, /\*\*Cotrijal Cooperativa Agropecuária e Industrial\*\* — 2 unidades/)
   const mt = await perguntar('matrícula 17622 em São Luiz Gonzaga')
   assert.deepEqual(mt.mapa.i, ['SIGEF:2']); assert.match(mt.resposta, /cartório 09\.961-4/)
   assert.ok((await perguntar('Costa Beber')).mapa.p.length >= 1)
@@ -393,7 +393,7 @@ test('análise de concorrente: unidades, origem do grão, plano de ação, rotei
   assert.equal(v.mapa.u.length, 2); assert.deepEqual(v.arquivos.map(a => a.rotulo).slice(0, 2), ['Relatório em PDF', 'Plano em Excel'])
   const w = await perguntar('onde são as unidades da Cotrijal e gere um relatório pra mim de onde vem o grão deles')
   assert.match(w.resposta, /Análise de concorrente: Cotrijal/)
-  assert.match((await perguntar('onde estão os armazéns da Cotrijal?')).resposta, /Achei 2 lugares/)
+  assert.match((await perguntar('onde estão os armazéns da Cotrijal?')).resposta, /\*\*Cotrijal Cooperativa Agropecuária e Industrial\*\* — 2 unidades/)
   assert.match((await perguntar('analise o concorrente São Luiz Gonzaga')).resposta, /Qual concorrente\?/, 'só o município: pede o nome')
 })
 
@@ -436,8 +436,11 @@ test('onde ficam as unidades dos concorrentes: pelo nome, sem nome (município o
   const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
   // com a palavra "concorrente", a pergunta de lugar continua respondendo onde ficam (não vira análise)
   const a = await perguntar('Onde ficam as unidades do concorrente Cotrijal?')
-  assert.match(a.resposta, /Achei 2 lugares para “cotrijal” \(50 mil t de capacidade/); assert.equal(a.mapa.u.length, 2); assert.match(a.resposta, /-28\.45000, -54\.69000/)
-  assert.match(a.resposta, /peça "analise o concorrente cotrijal"/)
+  assert.match(a.resposta, /\*\*Cotrijal Cooperativa Agropecuária e Industrial\*\* — 2 unidades, 50 mil t de capacidade/); assert.equal(a.mapa.u.length, 2); assert.match(a.resposta, /-28\.45000, -54\.69000/)
+  assert.match(a.resposta, /peça "analise o concorrente cotrijal"/); assert.deepEqual(a.arquivos.map(x => x.formato), ['xlsx', 'pdf'])
+  // várias empresas na mesma frase, marca e jeito de escrever: "C.Vale" (sigla), "3 Tentos" (número), "Coopatrigo" (marca)
+  const v = createValLocal({ consultas: { municipios: () => [] } })
+  assert.ok(v.status().disponivel)
   // sem nome: todos os armazéns e unidades do município ou do raio, por empresa
   const b = await perguntar('onde ficam os concorrentes em São Luiz Gonzaga?')
   assert.match(b.resposta, /\*\*Armazéns e unidades em São Luiz Gonzaga\*\*/); assert.match(b.resposta, /Cotrijal/); assert.match(b.resposta, /Cerealista Outra/); assert.match(b.resposta, /Grãos Rival/)
@@ -447,4 +450,28 @@ test('onde ficam as unidades dos concorrentes: pelo nome, sem nome (município o
   assert.match((await perguntar('onde fica a Fazenda Boa Vista?')).resposta, /Áreas com o nome/)
   // pedido de análise continua sendo análise
   assert.match((await perguntar('onde ficam as unidades da Cotrijal e de onde vem o grão deles')).resposta, /Análise de concorrente: Cotrijal/)
+})
+
+test('todas as unidades de várias empresas: sigla (C.Vale), marca (Coopatrigo) e número (3 Tentos)', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  fs.writeFileSync(path.join(dir, 'armazens-rs.json'), JSON.stringify({ fonte: 'CONAB teste', campos: [], pontos: [
+    [-28.45, -54.69, 18000, 'g', 'coop', 'C.VALE - COOPERATIVA AGROINDUSTRIAL', SLG], [-28.40, -54.60, 12000, 'g', 'coop', 'C.VALE - COOPERATIVA AGROINDUSTRIAL', '4399999'],
+    [-28.44, -54.95, 30000, 'g', 'coop', 'COOPERATIVA TRITICOLA REGIONAL SAO LUIZENSE LTDA', SLG],
+    [-28.45, -54.85, 12000, 'g', 'priv', 'TRES TENTOS AGROINDUSTRIAL S/A', SLG], [-28.50, -54.80, 8000, 'c', 'priv', 'TRES TENTOS AGROINDUSTRIAL S/A', SLG],
+    [-28.47, -54.86, 2000, 'c', 'priv', 'TENTOS DO SUL COMERCIAL AGRICOLA LTDA', SLG],
+    [-28.46, -54.70, 5000, 'g', 'priv', 'COOPERATIVA DOS AGRICULTORES DO VALE DO JAGUARI LTDA', SLG]] }))
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  const a = await perguntar('TENHA CAPACIDADE DE BUSCAR TODAS UNIDADES DA CVALE, COOPATRIGO, 3 TENTOS')
+  assert.match(a.resposta, /\*\*C\.vale - Cooperativa Agroindustrial\*\* — 2 unidades, 30 mil t/i)
+  assert.match(a.resposta, /\*\*Cooperativa Tritícola Regional São Luizense Ltda\*\* — 1 unidade, 30 mil t de capacidade, em 1 município \(busquei “coopatrigo”\)/)
+  assert.match(a.resposta, /\*\*Três Tentos Agroindustrial S\/A\*\* — 2 unidades, 20 mil t/); assert.doesNotMatch(a.resposta, /Tentos do Sul|Vale do Jaguari/)
+  assert.doesNotMatch(a.resposta, /busquei “cvale”/, 'é o mesmo nome, só escrito junto')
+  assert.equal(a.mapa.u.length, 5); assert.match(a.arquivos[0].url, /tipo=unidades&nome=cvale%7Ccoopatrigo%7C3\+tentos/)
+  // o Excel traz todas, com coordenadas
+  const x = await chamar(geo, 'GET', a.arquivos[0].url)
+  const sheet = lerZip(x.raw, 'xl/worksheets/sheet1.xml'); assert.match(sheet, /Tritícola Regional São Luizense/); assert.match(sheet, /google\.com\/maps/); assert.equal((sheet.match(/<row /g) || []).length, 6)
+  // a mesma escrita vale para a análise de concorrente
+  assert.match((await perguntar('analise o concorrente 3 Tentos')).resposta, /Análise de concorrente: Três Tentos/)
+  assert.match((await perguntar('onde ficam as unidades da c.vale?')).resposta, /C\.vale - Cooperativa Agroindustrial\*\* — 2 unidades/i)
 })

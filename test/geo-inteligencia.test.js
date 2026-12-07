@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { normMats, tokensNome, pontuarNome, compararNome, casarPalavra, contemPonto, confianca, mercadoMunicipio, calibrar, createGeoIntel } from '../server/geo-inteligencia.js'
+import { normMats, tokensNome, pontuarNome, compararNome, casarPalavra, contemPonto, confianca, mercadoMunicipio, calibrar, FATOR_SATELITE_MAX, createGeoIntel } from '../server/geo-inteligencia.js'
 import { domainError } from '../server/rules.js'
 
 test('normMats lê os formatos de matrícula do SIGEF e dos cartórios', () => {
@@ -76,6 +76,29 @@ test('calibrar fecha a soma dos imóveis com a lavoura do município e não cont
   assert.ok(Math.abs(A.lav / B.lav - 800 / 600) < 1e-9)        // proporcional à área-base
   const esperado = 1000 * (0.8 * 3 + 0.2 * 9 + 0.25 * 3)        // soja + milho no verão + trigo de inverno
   assert.ok(Math.abs(A.pot.bom + B.pot.bom - esperado) < 1e-6)
+})
+
+test('calibrar com o satélite: só tem potencial a lavoura que a imagem mostra, e o município fecha com o IBGE', () => {
+  const m = mercadoMunicipio(MERC.Teste)   // lavoura de verão do IBGE: 1.000 ha
+  const sat = { 'CAR:A': 700, 'CAR:B': 0, 'CAR:C': 200, 'SIGEF:p': 50 }
+  const imoveis = [
+    { id: 'CAR:A', mun: '1', a: 1000, ac: 800 },   // lavoura
+    { id: 'CAR:B', mun: '1', a: 600, ac: 600 },    // mata e pastagem: nada de lavoura na imagem
+    { id: 'CAR:C', mun: '1', a: 400 },
+    { id: 'CAR:D', mun: '1', a: 300 },              // fora do recorte do satélite
+    { id: 'SIGEF:p', mun: '1', a: 300, lk: 'CAR:A' }
+  ]
+  calibrar(imoveis, { 1: m }, { lavouraSat: r => sat[r.id] ?? null })
+  const [A, B, C, D, P] = imoveis, f = 1000 / 900
+  assert.ok(Math.abs(A.fator - f) < 1e-9); assert.ok(Math.abs(A.lav - 700 * f) < 1e-6); assert.equal(A.lavFonte, 'satelite')
+  assert.equal(B.lav, 0); assert.equal(B.pot.bom, 0, 'área sem lavoura não tem potencial')
+  assert.ok(Math.abs(A.lav + B.lav + C.lav - 1000) < 1e-6, 'os imóveis com satélite fecham a lavoura do IBGE')
+  assert.ok(Math.abs(D.lav - 300 * 1000 / 1800) < 1e-6); assert.equal(D.lavFonte, 'area')
+  assert.ok(Math.abs(P.lav - 50 * f) < 1e-6, 'a parcela usa a lavoura vista nela')
+  // o satélite vê muito menos que o IBGE: o fator para em 1,3 e nunca passa da área-base
+  const x = [{ id: 'X', mun: '1', a: 100, ac: 90 }]
+  calibrar(x, { 1: m }, { lavouraSat: () => 80 })
+  assert.equal(x[0].fator, FATOR_SATELITE_MAX); assert.equal(x[0].lav, 90)
 })
 
 function baseDeTeste() {
