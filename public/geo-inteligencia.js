@@ -250,6 +250,7 @@ function htmlFicha(p, outros) {
       ${p.matricula ? `<li>Matrícula <b>${esc(p.matricula)}</b>${p.cns ? ` · cartório ${esc(p.cns)}` : ''}</li>` : ''}
       ${p.porte ? `<li>${esc(p.porte.rotulo)} · ${fmt(p.porte.modulos, 1)} módulos fiscais</li>` : ''}
       ${sa?.motivos?.length ? sa.motivos.slice(0, 2).map(m => `<li class="gf-risco ${m.nivel}">${esc(m.texto)}</li>`).join('') : ''}
+      ${G.status?.embargosAoVivo?.estado === 'ok' ? `<li class="gf-vivo">Embargos do IBAMA conferidos na lista ativa de ${esc(new Date(G.status.embargosAoVivo.consultadoEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }))}</li>` : ''}
       ${p.produtores?.length ? `<li class="gf-vinc">Vinculado a ${p.produtores.map(id => `<a href="#" data-detail="${esc(id)}">${esc(produtorNome(id))}</a>`).join(', ')}</li>` : ''}
     </ul>
     <div class="gf-mais" data-gf-mais><span class="gf-mais-carregando">Procurando nomes ligados à área…</span></div>

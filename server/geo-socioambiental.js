@@ -8,7 +8,15 @@
 // Geometria (graus, SIRGAS 2000/WGS 84)
 // ---------------------------------------------------------------------------------------------
 const polis = g => (!g ? [] : g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [])
-function anelContem(pt, anel) { let d = false; for (let i = 0, j = anel.length - 1; i < anel.length; j = i++) { const [xi, yi] = anel[i], [xj, yj] = anel[j]; if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi) d = !d } return d }
+// caixa de cada anel, guardada junto do próprio anel: ponto fora da caixa nem percorre os vértices (polígono com
+// muitas partes, como alguns embargos do IBAMA, fica dezenas de vezes mais rápido)
+const caixaAnel = new WeakMap()
+function anelContem(pt, anel) {
+  let c = caixaAnel.get(anel)
+  if (!c) { c = [Infinity, Infinity, -Infinity, -Infinity]; for (const [x, y] of anel) { if (x < c[0]) c[0] = x; if (y < c[1]) c[1] = y; if (x > c[2]) c[2] = x; if (y > c[3]) c[3] = y } caixaAnel.set(anel, c) }
+  if (pt[0] < c[0] || pt[0] > c[2] || pt[1] < c[1] || pt[1] > c[3]) return false
+  let d = false; for (let i = 0, j = anel.length - 1; i < anel.length; j = i++) { const [xi, yi] = anel[i], [xj, yj] = anel[j]; if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi) d = !d } return d
+}
 export const contem = (g, pt) => polis(g).some(p => p[0] && anelContem(pt, p[0]) && !p.slice(1).some(h => anelContem(pt, h)))
 export function caixa(g) {
   const b = [Infinity, Infinity, -Infinity, -Infinity]
@@ -102,12 +110,16 @@ const CORTE_CODIGO_FLORESTAL = 2009   // PRODES ano ≥ 2009: depois de 22/07/20
 const RELEVANTE_HA = 1                // abaixo disso, borda de mapeamento: vira atenção, não crítico
 const desembargado = s => /^(s|sim|desembargad)/i.test(String(s || '').trim())
 const fmtHa = v => `${v.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ha`
+// situação no meio da frase: "LAVRADO"/"Lavrado" → "lavrado"; "ativo na lista do IBAMA de…" fica como está (a sigla não vira "ibama")
+const minusc = s => (s === s.toUpperCase() ? s.toLowerCase() : s.charAt(0).toLowerCase() + s.slice(1))
 export function classificar(sa, situacaoCar = '') {
   const motivos = []
   const add = (nivel, texto, fonte) => motivos.push({ nivel, texto, fonte })
   for (const [orgao, num, data, ha, st, des] of sa?.em || []) {
-    if (desembargado(des)) add('atencao', `Embargo ${orgao} nº ${num}${data ? ` de ${data.split('-').reverse().join('/')}` : ''} já desembargado (${fmtHa(ha)} no imóvel)`, orgao)
-    else add('critico', `Embargo ${orgao} nº ${num}${data ? ` de ${data.split('-').reverse().join('/')}` : ''}${st ? ` (${st.toLowerCase()})` : ''} sobre ${fmtHa(ha)} do imóvel`, orgao)
+    const quando = data ? ` de ${data.split('-').reverse().join('/')}` : ''
+    // "fora da lista ativa do IBAMA em dd/mm/aaaa": sumiu da camada pública diária (que só traz embargos ativos)
+    if (desembargado(des)) add('atencao', /fora da lista/i.test(st || '') ? `Embargo ${orgao} nº ${num}${quando} ${st}: provável desembargo, confira o termo (${fmtHa(ha)} no imóvel)` : `Embargo ${orgao} nº ${num}${quando} já desembargado (${fmtHa(ha)} no imóvel)`, orgao)
+    else add('critico', `Embargo ${orgao} nº ${num}${quando}${st ? ` (${minusc(st)})` : ''} sobre ${fmtHa(ha)} do imóvel`, orgao)
   }
   for (const [nome, ha, fase] of sa?.ti || []) {
     if (ha >= RELEVANTE_HA) add('critico', `Sobrepõe a Terra Indígena ${nome}${fase ? ` (${fase.toLowerCase()})` : ''} em ${fmtHa(ha)}`, 'FUNAI/INPE')

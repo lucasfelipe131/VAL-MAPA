@@ -310,7 +310,7 @@ async function dossieEudr(alvo, ids) {
         <dt>Aplicação</dt><dd>${dataBr(ref.aplicacao.grandesEMedias + 'T12:00')} para empresas grandes e médias; ${dataBr(ref.aplicacao.microEPequenas + 'T12:00')} para micro e pequenas</dd>
         <dt>Risco do país</dt><dd>${esc(ref.riscoPais.pais)}: risco ${esc(ref.riscoPais.nivel)} (${esc(ref.riscoPais.fonte)})</dd>
         <dt>Desmatamento</dt><dd>INPE PRODES (supressão por ano, Mata Atlântica e Pampa) e comparação dos mapas do MapBiomas${d.fontes.historico ? ` (${esc(d.fontes.historico)})` : ''}</dd>
-        <dt>Legislação</dt><dd>Embargos do IBAMA e do ICMBio, terras indígenas (FUNAI), unidades de conservação (CNUC), situação do CAR (SICAR) e supressão depois de 22/07/2008, que pede autorização (Lei 12.651/2012)</dd>
+        <dt>Legislação</dt><dd>Embargos do IBAMA e do ICMBio, terras indígenas (FUNAI), unidades de conservação (CNUC), situação do CAR (SICAR) e supressão depois de 22/07/2008, que pede autorização (Lei 12.651/2012)${d.fontes.embargos ? `. Embargos do IBAMA conferidos na lista ativa de ${dataHora(d.fontes.embargos.consultadoEm)}` : ''}</dd>
       </dl>
       <p class="nota">É triagem com bases públicas, não certificação: a diligência devida e a declaração continuam sendo do operador. Não cobre direitos trabalhistas, tributários e contratuais, nem a consulta a povos e comunidades tradicionais; confira com documentos. Imagem de satélite recente e a autorização de supressão resolvem a maior parte dos itens "conferir".</p>
     </section>
@@ -402,7 +402,7 @@ async function painelCarteira() {
     <section><h2>Por município do cadastro</h2><div class="tabela-rolavel">${tabelaMunicipiosCarteira(t.porMunicipio)}</div></section>
     <section><h2>Como ler o painel</h2><dl class="ficha">
       <dt>EUDR</dt><dd>Parecer de cada área pelas regras do dossiê EUDR (desmatamento depois de ${dataBr(d.referencia.eudr.corte + 'T12:00')}, legislação e geolocalização). O produtor fica com o pior nível das áreas: <b>pronto</b> quando nenhuma área tem impedimento nas bases públicas. "A conferir" pede imagem recente, a autorização de supressão ou a regularização do CAR; o dossiê EUDR do produtor mostra o motivo de cada área.</dd>
-      <dt>Socioamb.</dt><dd>Triagem socioambiental do pior imóvel: embargos, terras indígenas, unidades de conservação e supressão de vegetação (PRODES).</dd>
+      <dt>Socioamb.</dt><dd>Triagem socioambiental do pior imóvel: embargos, terras indígenas, unidades de conservação e supressão de vegetação (PRODES).${d.base.embargos ? ` Embargos do IBAMA conferidos na lista ativa de ${dataHora(d.base.embargos.consultadoEm)}.` : ''}</dd>
       <dt>Pendências</dt><dd>Sem áreas vinculadas; áreas com bloqueio ou a conferir na EUDR; CAR cancelado, suspenso ou pendente; área vinculada abaixo de ${fmt(d.referencia.coberturaDeclarada.falta * 100)}% da declarada (faltam áreas) ou acima de ${fmt(d.referencia.coberturaDeclarada.sobra * 100)}% (vínculo a conferir). Em cinza, só informação.</dd>
       <dt>Crédito</dt><dd>Operações de crédito rural com vencimento à frente nos CAR das áreas vinculadas (Banco Central, SICOR), contadas uma vez por CAR.</dd>
     </dl><p class="nota">É uma triagem com bases públicas para priorizar o trabalho da equipe; não substitui a análise documental nem a diligência devida de cada compra.</p></section>

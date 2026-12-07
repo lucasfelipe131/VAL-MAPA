@@ -124,8 +124,8 @@ export function parecerEudr({ fonte = 'CAR', situacaoCar = null, temCar = true, 
   const leg = []
   for (const [orgao, num, data, ha, st, des] of sa?.em || []) {
     const quando = data ? ` de ${String(data).split('-').reverse().join('/')}` : ''
-    if (desembargado(des)) leg.push({ status: 'conferir', texto: `Embargo ${orgao} nº ${num}${quando} já desembargado (${fmtHa(ha)} no imóvel): guarde o termo de desembargo`, fonte: orgao })
-    else leg.push({ status: 'bloqueio', texto: `Embargo ${orgao} nº ${num}${quando}${st ? ` (${String(st).toLowerCase()})` : ''} sobre ${fmtHa(ha)} do imóvel`, fonte: orgao })
+    if (desembargado(des)) leg.push({ status: 'conferir', texto: /fora da lista/i.test(st || '') ? `Embargo ${orgao} nº ${num}${quando} ${st} (${fmtHa(ha)} no imóvel): provável desembargo, peça o termo de desembargo` : `Embargo ${orgao} nº ${num}${quando} já desembargado (${fmtHa(ha)} no imóvel): guarde o termo de desembargo`, fonte: orgao })
+    else leg.push({ status: 'bloqueio', texto: `Embargo ${orgao} nº ${num}${quando}${st ? ` (${/IBAMA/.test(st) ? st : String(st).toLowerCase()})` : ''} sobre ${fmtHa(ha)} do imóvel`, fonte: orgao })
   }
   for (const [nome, ha, fase] of sa?.ti || []) leg.push(ha >= RELEVANTE_HA
     ? { status: 'bloqueio', texto: `Sobrepõe a Terra Indígena ${nome}${fase ? ` (${String(fase).toLowerCase()})` : ''} em ${fmtHa(ha)}`, fonte: 'FUNAI/INPE' }
