@@ -427,3 +427,24 @@ test('pivôs centrais: por município, no mapa, com imóvel, dono e potencial ir
   const pdf = (await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=pdf&tipo=pivos&municipio=${encodeURIComponent('São Luiz Gonzaga')}`)).raw
   assert.match(pdf, /<h1>Pivôs centrais: São Luiz Gonzaga<\/h1>/); assert.match(pdf, /Potencial por ano/)
 })
+
+test('onde ficam as unidades dos concorrentes: pelo nome, sem nome (município ou raio) e o que não é unidade', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  await chamar(geo, 'POST', '/api/geo/unidades', { nome: 'Unidade Central', tipo: 'val', lat: -28.45, lng: -54.75 })
+  await chamar(geo, 'POST', '/api/geo/unidades', { nome: 'Grãos Rival', tipo: 'concorrente', lat: -28.45, lng: -54.85 })
+  const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  // com a palavra "concorrente", a pergunta de lugar continua respondendo onde ficam (não vira análise)
+  const a = await perguntar('Onde ficam as unidades do concorrente Cotrijal?')
+  assert.match(a.resposta, /Achei 2 lugares para “cotrijal” \(50 mil t de capacidade/); assert.equal(a.mapa.u.length, 2); assert.match(a.resposta, /-28\.45000, -54\.69000/)
+  assert.match(a.resposta, /peça "analise o concorrente cotrijal"/)
+  // sem nome: todos os armazéns e unidades do município ou do raio, por empresa
+  const b = await perguntar('onde ficam os concorrentes em São Luiz Gonzaga?')
+  assert.match(b.resposta, /\*\*Armazéns e unidades em São Luiz Gonzaga\*\*/); assert.match(b.resposta, /Cotrijal/); assert.match(b.resposta, /Cerealista Outra/); assert.match(b.resposta, /Grãos Rival/)
+  const c = await perguntar('onde estão os armazéns concorrentes a 10 km da Unidade Central?')
+  assert.match(c.resposta, /a 10 km de Unidade Central/); assert.equal(c.mapa.circulos.length, 1)
+  // não é unidade nem armazém: procura nas áreas e nos produtores
+  assert.match((await perguntar('onde fica a Fazenda Boa Vista?')).resposta, /Áreas com o nome/)
+  // pedido de análise continua sendo análise
+  assert.match((await perguntar('onde ficam as unidades da Cotrijal e de onde vem o grão deles')).resposta, /Análise de concorrente: Cotrijal/)
+})

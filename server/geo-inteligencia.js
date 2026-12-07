@@ -2561,7 +2561,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     municipios: () => Object.entries(carregar().cab.municipios).map(([cod, nome]) => ({ cod, nome })),
     produtoresRaio: e => produtoresRaioIA(e), raioLugar: e => raioLugarIA(e), produtoresBase: e => produtoresBaseIA(e), produtoresVal: e => produtoresValIA(e),
     lugares: e => lugaresIA(e), matricula: e => matriculaIA(e), buscarNome: e => buscarNomeGeral(e), referencias: e => referencias(e),
-    ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e), vencimentos: e => vencimentosCredito(e), pivos: e => pivosNaArea(e), origem: e => origemDoGrao(e), concorrente: e => analiseConcorrente(e)
+    ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e), vencimentos: e => vencimentosCredito(e), pivos: e => pivosNaArea(e), origem: e => origemDoGrao(e), concorrente: e => analiseConcorrente(e), armazensArea: e => armazensDaArea(e)
   } })
   const motorDaVal = () => (motorIA || (clienteIA ? 'claude' : process.env.VAL_IA_MOTOR === 'claude' ? 'claude' : 'local')) === 'claude' && ia.status().disponivel ? 'claude' : 'local'
   // lugares pelos IDs da IA: u:<cadastro>, a:<armazém da CONAB>, m:<município>
@@ -2589,6 +2589,33 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   async function lugaresIA(e) {
     const l = await buscarLugares({ nome: e.nome || '', municipio: e.municipio || '', tipo: e.tipo || '' }, 30)
     return { total: l.length, itens: l.map(c => ({ id: c.id, nome: c.nome, tipo: c.rotulo, municipio: c.municipio, lat: Math.round(c.ponto[1] * 1e5) / 1e5, lng: Math.round(c.ponto[0] * 1e5) / 1e5, ...(c.capacidadeT ? { capacidadeT: c.capacidadeT } : {}), ...(c.obs ? { obs: c.obs } : {}) })) }
+  }
+  // armazéns (concorrentes) de uma área, sem nome de empresa: todos os da CONAB nos municípios ou no raio, mais as
+  // unidades cadastradas no Geomap, juntos por empresa ("onde ficam os concorrentes em São Luiz Gonzaga")
+  async function armazensDaArea(f = {}) {
+    const b = carregar(), A = armazensTodos(), C = armazensComNome()
+    let escopo = '', centro = null, km = 0, dentro
+    if (f.lugar) {
+      km = Math.min(100, Math.max(1, Number(f.km) || 30))
+      const { centros } = await centrosDoPedido({ lugar: f.lugar, municipio: f.municipio || '', todas_as_unidades: false })
+      centro = centros[0]; escopo = `${km} km de ${centro.nome}`
+      dentro = i => kmReta(centro.ponto, [A[i][1], A[i][0]]) <= km
+    } else {
+      const cods = new Set((f.municipios || []).map(m => codigoDe(b, m)).filter(cd => b.cab.municipios[cd]))
+      if (!cods.size) throw domainError('Diga o município ou o raio ("a 30 km da nossa unidade de Santo Ângelo").', 422)
+      escopo = [...cods].map(cd => b.cab.municipios[cd]).join(', ')
+      dentro = i => cods.has(A[i][6])
+    }
+    const r5 = v => Math.round(v * 1e5) / 1e5
+    const itens = []
+    A.forEach((a, i) => { if (!dentro(i)) return; const pos = centro ? rumoKm(centro.ponto, [a[1], a[0]]) : null; itens.push({ id: `a:${i}`, nome: C[i].nome, empresa: C[i].chave, dono: ROT_DONO[a[4]] || 'Empresa', municipio: b.cab.municipios[a[6]] || '', capacidadeT: Math.round(a[2] || 0), lat: r5(a[0]), lng: r5(a[1]), ...(pos ? { km: pos.km, rumo: pos.rumo } : {}), mapa: linkMapa(a[0], a[1]) }) })
+    // unidades cadastradas no Geomap (do VAL ou de concorrente) na mesma área
+    const cad = (await store.all('unidades')).filter(u => Number.isFinite(u.lat) && Number.isFinite(u.lng) && (centro ? kmReta(centro.ponto, [u.lng, u.lat]) <= km : (f.municipios || []).some(m => codigoDe(b, m) === codigoDe(b, u.municipio || ''))))
+      .map(u => { const pos = centro ? rumoKm(centro.ponto, [u.lng, u.lat]) : null; return { id: `u:${u.id}`, nome: u.nome, empresa: slugNome(u.nome), dono: TIPOS_UNIDADE[u.tipo] || 'Unidade', municipio: u.municipio || '', capacidadeT: 0, lat: r5(u.lat), lng: r5(u.lng), cadastrada: true, ...(pos ? { km: pos.km, rumo: pos.rumo } : {}), mapa: linkMapa(u.lat, u.lng) } })
+    const todos = [...cad, ...itens]
+    const porEmpresa = new Map(); for (const x of todos) { const g = porEmpresa.get(x.empresa) || { nome: x.nome, dono: x.dono, unidades: 0, capacidadeT: 0, municipios: new Set(), ids: [] }; g.unidades++; g.capacidadeT += x.capacidadeT; if (x.municipio) g.municipios.add(x.municipio); g.ids.push(x.id); porEmpresa.set(x.empresa, g) }
+    return { escopo, km, centro: centro ? { id: centro.id, nome: centro.nome, lat: centro.ponto[1], lng: centro.ponto[0] } : null, total: todos.length, capacidadeT: todos.reduce((s, x) => s + x.capacidadeT, 0),
+      empresas: [...porEmpresa.values()].map(g => ({ ...g, municipios: [...g.municipios] })).sort((x, y) => y.capacidadeT - x.capacidadeT), itens: todos.sort((x, y) => (x.km ?? 0) - (y.km ?? 0) || y.capacidadeT - x.capacidadeT) }
   }
   // grão no raio a partir de um lugar (unidade, armazém, município) para a VAL local
   async function raioLugarIA({ lugar = '', municipio = '', km = 30 }) {

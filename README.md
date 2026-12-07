@@ -335,6 +335,9 @@ Rota: `GET /api/geo/roteiro?lugar=&municipio=` (ou `lat`, `lng`, `nome`) `&km=&p
 
 - **Unidades:** clique direito no mapa → **Marcar unidade aqui** (nome; do VAL ou concorrente; observação). Ficam no mapa como losango com o nome (verde = VAL, vermelho = concorrente); o clique abre o raio de 10/20/30/50 km. Rotas `GET/POST /api/geo/unidades`, `DELETE /api/geo/unidades/:id` (coleção `unidades`, tabela `mapa_unidades`).
 - **Lugares:** `GET /api/geo/lugares?nome=&municipio=` acha unidades cadastradas, armazéns da CONAB pelo nome do armazenador e municípios (a mesma busca que a VAL usa).
+- **Onde ficam as unidades dos concorrentes:** a VAL responde a pergunta de lugar com a lista, a capacidade, as coordenadas e os losangos no mapa, mesmo com a palavra "concorrente" ("onde ficam as unidades do concorrente Viera Agrocereais"). A análise completa (origem do grão e plano de ação) só sai quando se pede análise, origem, plano ou relatório.
+  - Sem nome de empresa ("onde ficam os concorrentes em São Luiz Gonzaga", "armazéns concorrentes a 30 km da nossa unidade") lista todos os armazéns da CONAB e as unidades cadastradas da área, juntos por empresa.
+  - Se o nome não é unidade nem armazém ("onde fica a Fazenda Boa Vista"), a VAL procura nas áreas e nos produtores.
 - **Raio de captação** ganhou a seção **Produtores no raio**: produtores da base com pino (distância, rumo, área, potencial, se já é cliente) e clientes do VAL, com os pinos no mapa e no relatório para imprimir.
 - **Pesquisa com o Claude** (quando ligada): ferramentas `produtores_no_raio` e `buscar_lugares`, marcação `[[u:ID]]` para unidades e armazéns, círculo e pinos de clientes na resposta.
 

@@ -32,6 +32,9 @@ const RE_NAO_CLIENTE = /\b(nao (sao|e|sejam|forem) (nossos |meus )?clientes?|sem
 const FIM_LUGAR = /\s(?:que |e gere|e gera|gere|gerar|em pdf|em excel|numa planilha|na planilha|com (?:as |os )?matr|com coord|ordenad|mais perto|so os|so as|somente|apenas|acima de|com mais de|com pelo menos|e (?:me )?(?:mostre|liste|mande)|para (?:o|um) (?:excel|pdf)|com (?:os |as )?(?:\d|maiores|principais|clientes|meus|nossos)|para (?:os |as )?\d|visitando|para visitar|pra visitar|sem voltar?|so ida|vencendo|vence|vencem|com (?:credito|custeio|financiamento|vencimento)|de (?:credito|custeio)|nos proxim|no proxim|na proxim|ate (?:o fim|o final|janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|em (?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|entre (?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|e volta|ida e volta|num raio|no raio|em um raio|ate \d)\b.*$/
 const RE_ROTEIRO = /\b(roteiro|rota|itinerario|percurso|visitas|visitar)\b/
 const RE_PIVO = /\b(pivos?|pivot|pivots|irrigacao|irrigad[oa]s?)\b/
+// pergunta de lugar ("onde ficam as unidades do concorrente X") e pedido de análise (origem do grão, plano, relatório)
+const RE_ONDE = /\b(onde (fica|ficam|sao|estao|esta|tem|existem|ha)|localizacao|localize|localizar|aponte|apontar|mostre no mapa|marque no mapa|coordenadas d)\b/
+const RE_ANALISE = /\b(analis|avali|de onde (vem|vi?em|sai|saem|chega|chegam|recebe|recebem|compra|compram)|origem|captacao|plano de acao|relatorio|quem (entrega|vende)|area de influencia)/
 const RE_CONCORRENTE = /\b(concorrentes?|concorrencia|analis[ea]r?|avali[ae]r?|de onde (vem|vi?em|sai|saem|chega|chegam|recebe|recebem|compra|compram)|origem d[oa]s? (grao|graos|safra|soja|milho|trigo)|captacao|area de influencia|quem (entrega|vende) (para|pra|na|no)|plano de acao)\b/
 // o nome da empresa (ou lugar) numa frase livre: separa pelos trechos que não são nome ("de onde vem o grão",
 // "e gere um relatório", vírgulas) e tira as palavras do pedido; fica o trecho com mais palavras
@@ -138,6 +141,7 @@ export function createValLocal({ consultas }) {
     let r
     if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz|como (funciona|usar))\b/.test(t) || t.length < 3) r = ajuda()
     else if (RE_PIVO.test(t) && !RE_FICHA.test(t)) r = await pivos(original, t, passo)
+    else if (RE_ONDE.test(t) && !RE_ANALISE.test(t) && !RE_ROTEIRO.test(t) && !RE_CREDITO.test(t) && !/\bprodutor/.test(t)) r = await lugares(original, t, passo)
     else if (RE_CONCORRENTE.test(t) && !(RE_ROTEIRO.test(t) && !/\b(plano de acao|analis|concorren)/.test(t)) && !RE_CREDITO.test(t) && !RE_FICHA.test(t)) r = await concorrente(original, t, passo)
     else if (RE_ROTEIRO.test(t) && !RE_FICHA.test(t)) r = await roteiro(original, t, passo)
     else if (RE_CREDITO.test(t) && !RE_FICHA.test(t)) r = await creditoVencendo(original, t, passo)
@@ -217,12 +221,32 @@ export function createValLocal({ consultas }) {
 
   async function lugares(original, t, passo) {
     const m = acharMunicipio(t)
-    const nome = empresaDaFrase(t, m)
+    // num raio, o lugar do raio não é o nome procurado ("armazéns concorrentes a 30 km da nossa unidade de X")
+    const raio = (RE_KM.test(t) || /\b(raio|ao redor|em volta|perto d)\b/.test(t)) ? lugarDoRaio(original, t) : null
+    const nome = raio?.lugar ? '' : empresaDaFrase(t, m)
+    // sem nome de empresa: todos os armazéns (concorrentes) do município ou do raio, juntos por empresa
+    if (!nome && (m || raio?.lugar)) {
+      passo(`Listando os armazéns e unidades ${raio?.lugar ? `a ${fmt(Number((t.match(RE_KM) || [])[1]?.replace(',', '.')) || 30)} km de ${raio.lugar}` : `em ${m.nome}`}`)
+      let d
+      try { d = await consultas.armazensArea(raio?.lugar ? { lugar: raio.lugar, municipio: raio.municipio, km: Number((t.match(RE_KM) || [])[1]?.replace(',', '.')) || 30 } : { municipios: acharMunicipios(t).map(x => x.nome) }) } catch (e) { return { texto: e.message } }
+      if (!d.itens.length) return { texto: `Não há armazém da CONAB nem unidade cadastrada ${d.centro ? `a ${fmt(d.km)} km de ${d.centro.nome}` : `em ${d.escopo}`}.` }
+      const L = [`**Armazéns e unidades ${d.centro ? `a ${fmt(d.km)} km de ${d.centro.nome}` : `em ${d.escopo}`}**: ${plural(d.total, 'unidade', 'unidades')} de ${plural(d.empresas.length, 'empresa', 'empresas')}, ${tCurto(d.capacidadeT)} de capacidade (CONAB).`, '',
+        ...d.empresas.slice(0, 15).map(g => `- **${g.nome}** (${g.dono.toLowerCase()}): ${plural(g.unidades, 'unidade', 'unidades')}${g.capacidadeT ? `, ${tCurto(g.capacidadeT)}` : ''} · ${g.municipios.slice(0, 3).join(', ')} ${g.ids.slice(0, 4).map(id => `[[u:${id}]]`).join(' ')}`),
+        ...(d.empresas.length > 15 ? [`… e mais ${d.empresas.length - 15} empresas.`] : []), '',
+        'Os losangos no mapa são as unidades (clique para o raio de captação). Para saber de onde vem o grão de uma delas e o plano de ação, peça "analise o concorrente <nome>".']
+      return { texto: L.join('\n'), marcas: { u: d.itens.slice(0, 120).map(x => x.id) }, circulos: d.centro ? [{ lat: d.centro.lat, lng: d.centro.lng, km: d.km, nome: d.centro.nome }] : [] }
+    }
     passo(`Procurando “${nome || m?.nome}” entre unidades e armazéns`)
     let d
     try { d = await consultas.lugares({ nome, municipio: m?.nome || '' }) } catch (e) { return { texto: e.message } }
+    // não é unidade nem armazém: pode ser uma fazenda ou um produtor ("onde fica a Fazenda Boa Vista")
+    if (!d.itens.filter(x => x.tipo !== 'Município (centro)').length && nome) return porNome(original, t, passo)
     if (!d.itens.length) return { texto: `Não achei unidade ou armazém com "${nome}". Dá para cadastrar a unidade no mapa: clique direito → Marcar unidade aqui.` }
-    const L = [`Achei ${plural(d.itens.length, 'lugar', 'lugares')} para “${nome || m.nome}”:`, '', ...d.itens.slice(0, 25).map(x => `- ${x.nome} [[u:${x.id}]] — ${x.tipo}${x.municipio ? ` · ${x.municipio}` : ''}${x.capacidadeT ? ` · ${fmt(x.capacidadeT)} t` : ''}`), '', 'Clique numa unidade no mapa para ver o raio de captação, ou peça "produtores num raio de 30 km" dela.']
+    const arm = d.itens.filter(x => /^a:/.test(x.id)), cap = arm.reduce((s, x) => s + (x.capacidadeT || 0), 0)
+    const L = [`Achei ${plural(d.itens.length, 'lugar', 'lugares')} para “${nome || m.nome}”${cap ? ` (${tCurto(cap)} de capacidade nos armazéns)` : ''}:`, '',
+      ...d.itens.slice(0, 25).map(x => `- ${x.nome} [[u:${x.id}]] — ${x.tipo}${x.municipio ? ` · ${x.municipio}` : ''}${x.capacidadeT ? ` · ${fmt(x.capacidadeT)} t` : ''}${Number.isFinite(x.lat) ? ` · ${x.lat.toFixed(5)}, ${x.lng.toFixed(5)}` : ''}`),
+      ...(d.itens.length > 25 ? [`… e mais ${d.itens.length - 25}.`] : []), '',
+      `Os losangos no mapa marcam onde ficam; clique numa unidade para o raio de captação.${arm.length ? ` Para saber de onde vem o grão deles e montar o plano de ação, peça "analise o concorrente ${nome || arm[0].nome}".` : ''}`]
     return { texto: L.join('\n'), marcas: { u: d.itens.map(x => x.id) } }
   }
 
