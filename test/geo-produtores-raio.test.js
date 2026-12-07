@@ -363,3 +363,88 @@ test('crédito: operação que financia vários CARs conta uma vez e junta os im
   const f = (await chamar(geo, 'GET', `/api/geo/ficha-produtor?p=${encodeURIComponent(p.id)}`)).body
   assert.equal(f.credito.operacoes, 1); assert.equal(f.credito.valorAtivo, 900000)
 })
+
+test('análise de concorrente: unidades, origem do grão, plano de ação, roteiro e relatório, pela VAL', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const cli = await store.insert('producers', { name: 'Cliente Perto', municipality: 'São Luiz Gonzaga', lat: -28.45, lng: -54.86 })
+  await store.insert('geo_links', { producerId: cli.id, imovelId: 'CAR:B' })
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  await chamar(geo, 'POST', '/api/geo/unidades', { nome: 'Unidade Central', tipo: 'val', lat: -28.45, lng: -54.75 })
+  const o = (await chamar(geo, 'GET', '/api/geo/concorrente?lugar=Cotrijal')).body
+  assert.match(o.empresa, /^Cotrijal/); assert.equal(o.unidades.length, 2); assert.equal(o.capacidadeT, 50000)
+  assert.ok(o.estimativaT > 0 && o.estimativaT < o.mercadoT, 'recebe uma parte do grão da região'); assert.ok(o.km50 > 0 && o.km80 >= o.km50)
+  assert.ok(o.concorrentes.some(c => /Cerealista Outra/.test(c.nome)), 'quem disputa a região')
+  assert.ok(o.quem.length >= 1 && o.quem.every(q => q.t > 0 && q.chancePct > 0 && q.chancePct <= 100))
+  const a = o.quem.find(q => q.ref === 'v'); assert.ok(a, 'o cliente do VAL na área aparece'); assert.equal(a.nossaUnidade, 'Unidade Central')
+  assert.equal(o.plano.itens.find(x => x.ref === 'v').prioridade, 'A'); assert.ok(o.plano.metas.length >= 2)
+  assert.match(o.roteiroUrl, /tipo=roteiro.*ids=/); assert.match(o.roteiroUrl, /nome=Unidade\+Central/, 'sai da nossa unidade mais perto')
+  // o roteiro do plano: as paradas são exatamente os produtores escolhidos
+  const ro = (await chamar(geo, 'GET', o.roteiroUrl.replace('/api/geo/val/arquivo?', '/api/geo/roteiro?'))).body
+  assert.ok(ro.paradas.length >= 1); assert.match(ro.criterio, /produtores escolhidos/)
+  // relatório e plano em arquivo
+  const pdf = (await chamar(geo, 'GET', '/api/geo/val/arquivo?formato=pdf&tipo=concorrente&lugar=Cotrijal')).raw
+  assert.match(pdf, /<h1>Análise de concorrente: Cotrijal/); assert.match(pdf, /De onde vem o grão/); assert.match(pdf, /Plano de ação para atendimento/); assert.match(pdf, /Roteiro da primeira semana/)
+  const x = await chamar(geo, 'GET', '/api/geo/val/arquivo?formato=xlsx&tipo=concorrente&lugar=Cotrijal')
+  assert.match(lerZip(x.raw, 'xl/workbook.xml'), /name="Resumo".*name="Plano de ação".*name="Unidades".*name="Municípios".*name="Concorrência"/)
+  // pela VAL: frase livre, com o nome no meio
+  const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  const v = await perguntar('Quero analisar um concorrente: analise a Cotrijal, gere um PDF como relatório e os produtores próximos às unidades e um plano de ação para atendimento')
+  assert.match(v.resposta, /\*\*Análise de concorrente: Cotrijal/); assert.match(v.resposta, /\*\*De onde vem o grão\*\*/); assert.match(v.resposta, /\*\*Plano de ação para atendimento\*\*/)
+  assert.equal(v.mapa.u.length, 2); assert.deepEqual(v.arquivos.map(a => a.rotulo).slice(0, 2), ['Relatório em PDF', 'Plano em Excel'])
+  const w = await perguntar('onde são as unidades da Cotrijal e gere um relatório pra mim de onde vem o grão deles')
+  assert.match(w.resposta, /Análise de concorrente: Cotrijal/)
+  assert.match((await perguntar('onde estão os armazéns da Cotrijal?')).resposta, /Achei 2 lugares/)
+  assert.match((await perguntar('analise o concorrente São Luiz Gonzaga')).resposta, /Qual concorrente\?/, 'só o município: pede o nome')
+})
+
+test('pivôs centrais: por município, no mapa, com imóvel, dono e potencial irrigado, pela VAL e em arquivo', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const anel = (x, y) => [x - 0.003, y - 0.003, x + 0.003, y - 0.003, x + 0.003, y + 0.003, x - 0.003, y + 0.003, x - 0.003, y - 0.003]
+  fs.writeFileSync(path.join(dir, 'pivos-rs.json.gz'), zlib.gzipSync(JSON.stringify({ fonte: 'ANA e Embrapa (teste)', ultimoLevantamento: 2019,
+    pivos: [[-54.955, -28.45, 80, SLG, 2010, 2019, anel(-54.955, -28.45)], [-54.85, -28.45, 50, SLG, 2017, 2019, anel(-54.85, -28.45)], [-54.65, -28.45, 30, SLG, 2005, 2014, anel(-54.65, -28.45)]] })))
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  const d = (await chamar(geo, 'GET', `/api/geo/pivos?municipio=${encodeURIComponent('São Luiz Gonzaga')}`)).body
+  assert.equal(d.total.pivos, 3); assert.equal(d.total.ha, 160); assert.equal(d.total.ativos, 2)
+  assert.equal(d.porMunicipio[0].municipio, 'São Luiz Gonzaga'); assert.equal(d.porMunicipio[0].pivos, 3)
+  assert.ok(d.total.potencialT > 0 && d.total.potencialT === d.total.sojaT + d.total.trigoT); assert.ok(d.itens[0].potencial.totalT > 0)
+  const p1 = d.itens.find(x => x.ha === 80); assert.equal(p1.imovel.id, 'CAR:A'); assert.match(p1.dono.nome, /Costa Beber/); assert.equal(p1.ativo, true)
+  assert.equal(d.itens.find(x => x.ha === 30).ativo, false, 'não aparece no último levantamento')
+  assert.deepEqual(d.porAno.map(a => a.ano), [2005, 2010, 2017])
+  // camada do mapa: leve, com o desenho
+  const c = (await chamar(geo, 'GET', '/api/geo/pivos?bbox=-55,-28.5,-54.6,-28.4')).body
+  assert.equal(c.itens.length, 3); assert.ok(c.itens[0].anel.length >= 4)
+  // VAL: entre municípios, raio e o estado
+  const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  const v = await perguntar('ÁREAS DE PIVÔ ENTRE SÃO LUIZ GONZAGA E SÃO MIGUEL DAS MISSÕES')
+  assert.match(v.resposta, /\*\*Pivôs centrais\*\* em \*\*São Luiz Gonzaga\*\*/); assert.match(v.resposta, /\*\*3 pivôs\*\*/); assert.match(v.resposta, /Potencial produtivo irrigado/)
+  assert.equal(v.mapa.contornos.length, 3); assert.deepEqual(v.arquivos.map(a => a.formato), ['xlsx', 'pdf']); assert.match(v.arquivos[0].url, /tipo=pivos&municipio=S%C3%A3o\+Luiz\+Gonzaga/)
+  assert.match((await perguntar('pivôs a 10 km de São Luiz Gonzaga')).resposta, /Pivôs centrais\*\* a 10 km/)
+  assert.match((await perguntar('municípios com mais pivôs no RS')).resposta, /Municípios com mais área em pivôs/)
+  // arquivos
+  const x = await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=xlsx&tipo=pivos&municipio=${encodeURIComponent('São Luiz Gonzaga')}`)
+  assert.match(lerZip(x.raw, 'xl/workbook.xml'), /name="Resumo".*name="Municípios".*name="Pivôs".*name="Donos"/)
+  assert.match(lerZip(x.raw, 'xl/worksheets/sheet3.xml'), /RS-A/)
+  const pdf = (await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=pdf&tipo=pivos&municipio=${encodeURIComponent('São Luiz Gonzaga')}`)).raw
+  assert.match(pdf, /<h1>Pivôs centrais: São Luiz Gonzaga<\/h1>/); assert.match(pdf, /Potencial por ano/)
+})
+
+test('onde ficam as unidades dos concorrentes: pelo nome, sem nome (município ou raio) e o que não é unidade', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  await chamar(geo, 'POST', '/api/geo/unidades', { nome: 'Unidade Central', tipo: 'val', lat: -28.45, lng: -54.75 })
+  await chamar(geo, 'POST', '/api/geo/unidades', { nome: 'Grãos Rival', tipo: 'concorrente', lat: -28.45, lng: -54.85 })
+  const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  // com a palavra "concorrente", a pergunta de lugar continua respondendo onde ficam (não vira análise)
+  const a = await perguntar('Onde ficam as unidades do concorrente Cotrijal?')
+  assert.match(a.resposta, /Achei 2 lugares para “cotrijal” \(50 mil t de capacidade/); assert.equal(a.mapa.u.length, 2); assert.match(a.resposta, /-28\.45000, -54\.69000/)
+  assert.match(a.resposta, /peça "analise o concorrente cotrijal"/)
+  // sem nome: todos os armazéns e unidades do município ou do raio, por empresa
+  const b = await perguntar('onde ficam os concorrentes em São Luiz Gonzaga?')
+  assert.match(b.resposta, /\*\*Armazéns e unidades em São Luiz Gonzaga\*\*/); assert.match(b.resposta, /Cotrijal/); assert.match(b.resposta, /Cerealista Outra/); assert.match(b.resposta, /Grãos Rival/)
+  const c = await perguntar('onde estão os armazéns concorrentes a 10 km da Unidade Central?')
+  assert.match(c.resposta, /a 10 km de Unidade Central/); assert.equal(c.mapa.circulos.length, 1)
+  // não é unidade nem armazém: procura nas áreas e nos produtores
+  assert.match((await perguntar('onde fica a Fazenda Boa Vista?')).resposta, /Áreas com o nome/)
+  // pedido de análise continua sendo análise
+  assert.match((await perguntar('onde ficam as unidades da Cotrijal e de onde vem o grão deles')).resposta, /Análise de concorrente: Cotrijal/)
+})

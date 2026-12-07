@@ -57,3 +57,11 @@ test('crédito: janela de vencimento e linha de crédito lidas da frase', async 
   assert.deepEqual(l('custeio de soja'), { finalidade: 'custeio', produto: 'soja' }); assert.deepEqual(l('investimento em maquinas'), { finalidade: 'investimento', produto: 'maquinas' })
   assert.deepEqual(l('financiamento de colheitadeira'), { finalidade: '', produto: 'colheitadeiras' })
 })
+
+test('nome da empresa numa frase livre', async () => {
+  const { empresaDaFrase: e, candidatosEmpresa: c } = await import('../server/geo-val.js')
+  assert.equal(e('onde sao as unidades do viera agrocereais e gere um relatorio pra mim de onde vem o grao deles'), 'viera agrocereais')
+  assert.equal(e('de onde vem o grao da cotrijal'), 'cotrijal'); assert.equal(e('quem entrega para a tres tentos'), 'tres tentos')
+  assert.equal(e('plano de acao para atender os produtores perto da camera agroalimentos'), 'camera agroalimentos')
+  assert.equal(c('que seja possivel eu analisar um concorrente: analise a viera agrocereais, gere um pdf como relatorio')[0], 'viera agrocereais')
+})

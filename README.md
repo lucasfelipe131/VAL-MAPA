@@ -112,6 +112,7 @@ Levantamento de 05/12/2026 na base do RS (795.495 registros) e o que a carga da 
 | Nome que não identifica ("Sem Denominação", "Gleba A", "Chácara", "Imóvel Rural") | 21,9 mil | sai: o registro fica "sem nome" em vez de um nome falso |
 | Sufixo de parcela ("- Parte 1", "- Gleba 01") | 86 mil | fica na parcela SIGEF; sai do nome do CAR, que é o imóvel inteiro |
 | Trecho repetido ("CHAPADA - CHAPADA") | — | fica uma vez |
+| Nome feito só de "Sem denominação" em vários trechos ("Sem denominação - Sem denominação I") | — | sai; com um nome de verdade junto ("Sem denominação - Fazenda Boa Vista"), fica só o nome |
 | Acentuação quebrada na origem, UTF-8 lido como Latin-1 ("CanguÃ§u", "MunicÃ­pio"), sobretudo nas outorgas do SNIRH | ~8,2 mil caracteres nas outorgas, 2 nomes de imóvel | volta sem perda (`consertarMojibake`) na carga das outorgas, nos nomes dos imóveis e já na gravação pelo `scripts/geo-nomes.mjs --outorgas`; o "Ã" de verdade ("Capão") fica |
 | CAR com o mesmo polígono de outro (recadastro sem cancelar o antigo) | 805 (39 mil ha) | o mais recente fica como principal; o repetido não soma no município, no panorama nem no potencial, e o cartão e o memorial avisam |
 | Polígono com bordas que se cruzam, se encostam ou ponta dobrada | 1.368 | corrigido na hora para o arquivo da EUDR, as exportações e o memorial (1.362 consertados; os 5 que sobram não têm área). Laço torcido dentro do imóvel e lasca menor que 100 m² saem, com a área informada |
@@ -260,6 +261,48 @@ Cliente do VAL sem área vinculada: entram as áreas do produtor da base com o m
 
 Arquivos: `GET /api/geo/val/arquivo?tipo=ficha&p=|v=&formato=xlsx|csv|pdf`. O Excel tem duas abas (**Ficha**, com item e valor por seção, e **Áreas**); o PDF é a página A4 com os destaques, os quadros e a tabela das áreas. Atalhos: a VAL ("ficha do …"), o botão **Ficha do produtor: PDF · Excel** no cartão do produtor da base e **Ficha em Excel** na gaveta do cliente.
 
+### Análise de concorrente e origem do grão (`GET /api/geo/concorrente`, `/api/geo/origem-grao`)
+
+Peça à VAL "analise o concorrente Viera Agrocereais e gere um PDF com os produtores próximos às unidades e um plano de ação", "de onde vem o grão da Três Tentos", "onde são as unidades da X e gere um relatório de onde vem o grão deles" ou "quem entrega para a Cotrijal em Não-Me-Toque". O nome é tirado de qualquer frase; a VAL tenta os trechos até achar a empresa nos armazéns da CONAB.
+- **Unidades:** todos os armazéns da empresa (com município, só os dele), com capacidade e o grão estimado de cada um.
+- **De onde vem o grão:** modelo de gravidade (Huff).
+  - Cada imóvel com lavoura tende a entregar nos armazéns maiores e mais perto, na proporção capacidade ÷ distância² entre todos os armazéns da CONAB a até 60 km dele (`km=` muda o alcance; distância mínima de 3 km).
+  - O que a empresa recebe é a soma do potencial na safra média × a chance dela; o cálculo sai por célula de ~2 km (~4 km para empresa com mais de 10 unidades).
+  - Resultado: grão por safra média e em ano bom, giro sobre a capacidade, distância que concentra 50% e 80% do grão, por município (com a fatia), por faixa de distância e quem disputa a mesma região.
+- **Produtores perto das unidades:** cliente do VAL, produtor da base ou imóvel sem nome, com área, potencial, quanto tende a ir para o concorrente, a chance, a distância da unidade dele e da unidade do VAL cadastrada mais perto, e o crédito rural vencendo nos próximos 6 meses.
+- **Plano de ação para atendimento**, com a ação e o prazo de cada produtor (o crédito vencendo adianta a visita):
+  - A, Defender: clientes do VAL na área;
+  - B, Conquistar primeiro: grão dividido (chance do concorrente abaixo de 25%) e 1.000 t ou mais;
+  - C, Conquistar aos poucos;
+  - D, Relacionamento de longo prazo.
+  - Vem também com metas e o **roteiro da primeira semana** (as primeiras visitas na ordem mais curta, saindo da unidade do VAL mais perto; o roteiro aceita `ids=p:…,v:…,i:…`).
+- **Arquivos** (`/api/geo/val/arquivo?tipo=concorrente&lugar=…`): PDF de relatório e Excel com as abas Resumo, Plano de ação, Unidades, Municípios e Concorrência.
+- É estimativa para orientar a prospecção, não dado de entrega. O SICOR e a CONAB não dizem quem entrega onde.
+
+### Pivôs centrais (`GET /api/geo/pivos`, `scripts/geo-pivos.mjs`)
+
+**Fonte e base:**
+- ANA e Embrapa, levantamento por satélite dos pivôs centrais de irrigação, baixado do SNIRH: `node scripts/geo-pivos.mjs` grava `data/geo/pivos-rs.json.gz`.
+- A camada repete cada pivô em cada levantamento (2000 a 2019): 6.270 desenhos no RS, que viram **2.220 pivôs** (centros a até 120 m são o mesmo pivô), **143,6 mil ha**.
+- Cada pivô guarda o primeiro e o último ano em que aparece; o que não aparece no levantamento de 2019 é marcado.
+
+**Pedidos à VAL:**
+- "áreas de pivô entre São Luiz Gonzaga e São Miguel das Missões" (todos os municípios citados);
+- "pivôs a 30 km de Cruz Alta";
+- "municípios com mais pivôs no RS".
+
+**Por município:** pivôs, hectares, % da lavoura de verão do IBGE e **potencial produtivo irrigado**. O potencial é a área × produtividade de ano bom do município, soja no verão e trigo no inverno; com água garantida, o ano bom vira o normal. O ganho da irrigação é a diferença para o ano médio.
+
+**Por pivô:**
+- o imóvel do CAR onde fica o centro, com matrícula;
+- o dono pela base: cliente do VAL pela área vinculada, ou produtor da base pelo nome;
+- a outorga de irrigação mais perto, a até 1,5 km (válida ou vencida);
+- o desenho no mapa.
+
+**Arquivos:** `tipo=pivos&municipio=A,B | lugar=&km= | todos=1`. O Excel tem as abas Resumo, Municípios, Pivôs e Donos; o PDF traz destaques, os municípios, quando os pivôs foram instalados, quem tem mais pivôs e a tabela.
+
+**Mapa:** camada **Pivôs centrais** em Camadas (tecla V, a partir do zoom 8): azul se está no último levantamento, cinza tracejado se não aparece mais.
+
 ### Crédito rural vencendo (`GET /api/geo/credito-vencendo`)
 
 Custeio de soja que vence em junho é produtor que vai vender grão ou renegociar: hora de visitar. Pergunte à VAL "quem tem custeio de soja vencendo até junho a 30 km da Cotrijal em Não-Me-Toque", "vencimentos de crédito dos meus clientes nos próximos 6 meses" ou "crédito vencendo em maio em Cruz Alta".
@@ -292,6 +335,9 @@ Rota: `GET /api/geo/roteiro?lugar=&municipio=` (ou `lat`, `lng`, `nome`) `&km=&p
 
 - **Unidades:** clique direito no mapa → **Marcar unidade aqui** (nome; do VAL ou concorrente; observação). Ficam no mapa como losango com o nome (verde = VAL, vermelho = concorrente); o clique abre o raio de 10/20/30/50 km. Rotas `GET/POST /api/geo/unidades`, `DELETE /api/geo/unidades/:id` (coleção `unidades`, tabela `mapa_unidades`).
 - **Lugares:** `GET /api/geo/lugares?nome=&municipio=` acha unidades cadastradas, armazéns da CONAB pelo nome do armazenador e municípios (a mesma busca que a VAL usa).
+- **Onde ficam as unidades dos concorrentes:** a VAL responde a pergunta de lugar com a lista, a capacidade, as coordenadas e os losangos no mapa, mesmo com a palavra "concorrente" ("onde ficam as unidades do concorrente Viera Agrocereais"). A análise completa (origem do grão e plano de ação) só sai quando se pede análise, origem, plano ou relatório.
+  - Sem nome de empresa ("onde ficam os concorrentes em São Luiz Gonzaga", "armazéns concorrentes a 30 km da nossa unidade") lista todos os armazéns da CONAB e as unidades cadastradas da área, juntos por empresa.
+  - Se o nome não é unidade nem armazém ("onde fica a Fazenda Boa Vista"), a VAL procura nas áreas e nos produtores.
 - **Raio de captação** ganhou a seção **Produtores no raio**: produtores da base com pino (distância, rumo, área, potencial, se já é cliente) e clientes do VAL, com os pinos no mapa e no relatório para imprimir.
 - **Pesquisa com o Claude** (quando ligada): ferramentas `produtores_no_raio` e `buscar_lugares`, marcação `[[u:ID]]` para unidades e armazéns, círculo e pinos de clientes na resposta.
 

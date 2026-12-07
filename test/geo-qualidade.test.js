@@ -23,6 +23,9 @@ test('qualidade: acentuação quebrada na origem (UTF-8 lido como Latin-1) volta
   assert.equal(consertarMojibake('São João'), 'São João'); assert.equal(consertarMojibake(42), 42)
   assert.equal(nomeHumano('Fazenda Coqueiro - Perimetro_1'), 'Fazenda Coqueiro - Perimetro 1', 'sublinhado vira espaço')
   assert.equal(nomeHumano('AGROESSE COMÃ\u0089RCIO E PRODUÃ\u0087Ã\u0083O DE CEREAIS LTDA'), 'Agroesse Comércio e Produção de Cereais Ltda')
+  // nome feito só de "sem denominação" fica vazio; com um nome de verdade junto, só o nome fica
+  assert.equal(nomeHumano('Sem denominação - Sem denominação I'), ''); assert.equal(nomeHumano('SEM DENOMINACAO - FAZENDA BOA VISTA'), 'Fazenda Boa Vista')
+  assert.equal(nomeHumano('DECIO SCHNEIDER - PARCELA 03'), 'Decio Schneider - Parcela 03', 'o sufixo da parcela continua')
 })
 
 test('qualidade: nome do registro legível, sem sufixo de parcela no CAR e sem nome que não identifica', () => {
