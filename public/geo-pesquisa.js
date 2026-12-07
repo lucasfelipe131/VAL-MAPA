@@ -281,6 +281,7 @@ function fecharDialogo() { document.querySelector('.im-dialogo')?.remove(); if (
 // Pesquisa com IA
 // ---------------------------------------------------------------------------------------------
 const EXEMPLOS = [
+  'Mapeie os produtores num raio de 30 km da Cotrijal em Não-Me-Toque',
   'Quais são os 10 maiores produtores da base em Santo Ângelo que ainda não são clientes?',
   'Compare Ijuí, Cruz Alta e Tupanciretã em potencial, armazenagem e valor da terra',
   'Quais municípios têm mais safra do que armazém?',
@@ -358,7 +359,8 @@ function cliqueIA(e) {
   if (t === 'p') { if (innerWidth <= 900) fecharIA(); return abrirProspecto(id, r || null, { voar: true }) }
   if (t === 'e') return abrirEmpresa(id)
   if (t === 'm') { fecharIA(); return window.valImersivo.voarMunicipio(id, { ficha: true }) }
-  if (t === 'v') return V.showDetail(id)
+  if (t === 'v') { if (r?.ponto) V.state.map.flyTo([r.ponto[1], r.ponto[0]], Math.max(V.state.map.getZoom(), 13), { duration: 0.8 }); return V.showDetail(id) }
+  if (t === 'u' && r?.ponto) { if (innerWidth <= 900) fecharIA(); return window.valRaio?.abrir({ lat: r.ponto[1], lng: r.ponto[0], nome: r.nome }) }
 }
 async function perguntar(texto) {
   const q = String(texto || '').trim()
@@ -384,7 +386,7 @@ async function perguntar(texto) {
         const d = JSON.parse(dado)
         if (tipo === 'passo') { item.passos.push(d.texto); desenharConversa() }
         if (tipo === 'erro') { item.estado = 'erro'; item.erro = d.mensagem; fim = true }
-        if (tipo === 'fim') { Object.assign(item, { resposta: d.resposta, refs: d.referencias, mapa: d.mapa, uso: d.uso, ms: d.ms, cortada: d.cortada, estado: 'ok' }); fim = true; marcarNoMapa(item, { voar: true }) }
+        if (tipo === 'fim') { Object.assign(item, { resposta: d.resposta, refs: d.referencias, mapa: d.mapa, uso: d.uso, ms: d.ms, cortada: d.cortada, arquivos: d.arquivos || [], motor: d.motor || '', estado: 'ok' }); fim = true; marcarNoMapa(item, { voar: true }) }
       }
     }
     if (item.estado === 'pensando') { item.estado = 'erro'; item.erro = 'A conexão caiu antes da resposta. Tente de novo.' }
@@ -405,15 +407,16 @@ function desenharConversa() {
       ${it.estado === 'pensando' ? `<div class="ia-passos"><span class="ia-girando" aria-hidden="true"></span><b>Pesquisando na base…</b>${it.passos.map(p => `<small>✓ ${esc(p)}</small>`).join('')}</div>` : ''}
       ${it.estado === 'erro' ? `<p class="ia-erro">${esc(it.erro)}</p>` : ''}
       ${it.estado === 'ok' ? `<div class="ia-texto">${md(it.resposta, it.refs, n)}</div>
-        <div class="ia-meta">${(it.mapa?.i?.length || it.mapa?.p?.length) ? `<button type="button" class="btn small" data-ia-mapa="${n}">${ico('alvo')}Mostrar ${fmt((it.mapa.i.length || 0) + (it.mapa.p.length || 0))} no mapa</button>` : ''}<small>${it.passos.length} consulta${it.passos.length === 1 ? '' : 's'} à base · ${fmt((it.ms || 0) / 1000, 0)} s${it.cortada ? ' · resposta cortada' : ''}</small></div>` : ''}
+        ${it.arquivos?.length ? `<div class="ia-arquivos">${it.arquivos.map(a => `<a class="btn small ${a.formato === 'xlsx' ? 'primary' : ''}" href="${esc(a.url)}" ${a.formato === 'pdf' ? 'target="_blank" rel="noopener"' : 'download'} title="${esc(a.descricao || '')}">${ico('doc')}<span>${esc(a.rotulo)}</span></a>`).join('')}<small>Produtores, áreas, matrículas, CAR, SIGEF e coordenadas</small></div>` : ''}
+        <div class="ia-meta">${totalNoMapa(it) ? `<button type="button" class="btn small" data-ia-mapa="${n}">${ico('alvo')}Mostrar ${fmt(totalNoMapa(it))} no mapa</button>` : ''}<small>${it.passos.length} consulta${it.passos.length === 1 ? '' : 's'} à base · ${it.ms < 1000 ? `${fmt(it.ms || 0)} ms` : `${fmt((it.ms || 0) / 1000, 0)} s`}${it.motor === 'local' ? ' · VAL local, sem custo' : ''}${it.cortada ? ' · resposta cortada' : ''}</small></div>` : ''}
     </div>`).join('')
   box.scrollTop = box.scrollHeight
 }
 // Markdown simples e seguro: escapa tudo antes; marcações [[t:id]] viram chips
-const ROT_REF = { i: 'imóvel', p: 'produtor', e: 'CNPJ', m: 'município', v: 'cliente' }
+const ROT_REF = { i: 'imóvel', p: 'produtor', e: 'CNPJ', m: 'município', v: 'cliente', u: 'unidade' }
 function md(texto, refs = {}, n = 0) {
   const inline = s => s.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\[\[([imepv]):([^\]\s|]{1,80})\]\]/g, (tudo, t, id) => (refs?.[t]?.[id] ? `<button type="button" class="ia-chip ia-chip-${t}" data-ref="${t}:${esc(id)}" data-n="${n}" title="Mostrar no mapa">${ico('alvo')}${ROT_REF[t]}</button>` : ''))
+    .replace(/\[\[([imepvu]):([^\]\s|]{1,80})\]\]/g, (tudo, t, id) => (refs?.[t]?.[id] ? `<button type="button" class="ia-chip ia-chip-${t}" data-ref="${t}:${esc(id)}" data-n="${n}" title="Mostrar no mapa">${ico('alvo')}${ROT_REF[t]}</button>` : ''))
   const linhas = esc(texto).split('\n'), out = []
   let lista = null, tabela = null
   const fecha = () => { if (lista) { out.push(`<${lista.t}>${lista.itens.map(x => `<li>${inline(x)}</li>`).join('')}</${lista.t}>`); lista = null } if (tabela) { const [cab, ...corpo] = tabela.filter(l => !/^\|?\s*:?-{2,}/.test(l)); const cel = l => l.replace(/^\||\|$/g, '').split('|').map(c => inline(c.trim())); out.push(`<div class="im-fm-rolar"><table class="im-fm-tab"><thead><tr>${cel(cab).map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${corpo.map(l => `<tr>${cel(l).map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`); tabela = null } }
@@ -431,6 +434,8 @@ function md(texto, refs = {}, n = 0) {
   fecha()
   return out.join('')
 }
+const totalNoMapa = it => ['i', 'p', 'v', 'u'].reduce((s, t) => s + (it.mapa?.[t]?.length || 0), 0)
+const COR_LUGAR = { val: ['#0b2b27', '#c8f25e'], concorrente: ['#7a1f1f', '#ff8a7a'], armazem: ['#4f2d94', '#d9c8ff'], municipio: ['#0b2b27', '#ffffff'], ponto: ['#0b2b27', '#ffffff'] }
 function marcarNoMapa(it, { voar = false } = {}) {
   const map = V.state.map
   if (!map.getPane('imIA')) { map.createPane('imIA'); map.getPane('imIA').style.zIndex = 398 }
@@ -443,8 +448,29 @@ function marcarNoMapa(it, { voar = false } = {}) {
     L.circleMarker(ll, { pane: 'imIA', renderer: P.ia.rend, radius: 8, color: '#0b2b27', weight: 2.2, fillColor: COR.ia, fillOpacity: 0.95 })
       .bindTooltip(`<b>${esc(rot)}</b><span>${esc(sub)}</span>`, { className: 'im-tip', direction: 'top', offset: [0, -8] }).on('click', e => { L.DomEvent.stopPropagation(e); clique() }).addTo(P.ia.camada)
   }
+  // círculos dos raios (produtores no raio, raio de captação): centro e borda
+  for (const c of it.mapa?.circulos || []) {
+    if (!Number.isFinite(c.lat) || !Number.isFinite(c.lng)) continue
+    const circ = L.circle([c.lat, c.lng], { pane: 'imIA', radius: c.km * 1000, color: '#c8f25e', weight: 2.5, dashArray: '8 6', fillColor: '#c8f25e', fillOpacity: 0.05, interactive: false }).addTo(P.ia.camada)
+    pts.push(...[circ.getLatLng().toBounds(c.km * 2000).getNorthWest(), circ.getLatLng().toBounds(c.km * 2000).getSouthEast()])
+  }
   for (const id of it.mapa?.i || []) { const r = it.refs.i[id]; if (r?.ponto) marca([r.ponto[1], r.ponto[0]], window.valGeo.rotulo(r), `${r.fonte} · ${r.municipio} · ${fmt(r.areaHa)} ha`, () => window.valGeo.mostrarImovel(r)) }
-  for (const id of it.mapa?.p || []) { const r = it.refs.p[id]; if (r?.ponto) marca([r.ponto[1], r.ponto[0]], r.nome, `Produtor da base · ${r.municipio}`, () => abrirProspecto(id, r)) }
+  for (const id of it.mapa?.p || []) { const r = it.refs.p[id]; if (r?.ponto) marca([r.ponto[1], r.ponto[0]], r.nome, `Produtor da base · ${r.municipio}${r.potencialT ? ` · ~${potC(r.potencialT)}` : ''}${r.cliente ? ' · cliente VAL' : ''}`, () => abrirProspecto(id, r)) }
+  // clientes do VAL (azul) e unidades/armazéns (quadrado)
+  for (const id of it.mapa?.v || []) {
+    const r = it.refs.v?.[id]; if (!r?.ponto) continue
+    pts.push([r.ponto[1], r.ponto[0]])
+    L.circleMarker([r.ponto[1], r.ponto[0]], { pane: 'imIA', renderer: P.ia.rend, radius: 8, color: '#fff', weight: 2.2, fillColor: '#2d8cff', fillOpacity: 0.95 })
+      .bindTooltip(`<b>${esc(r.nome)}</b><span>Cliente do VAL · ${esc(r.municipio || '')}</span>`, { className: 'im-tip', direction: 'top', offset: [0, -8] }).on('click', e => { L.DomEvent.stopPropagation(e); V.showDetail(id) }).addTo(P.ia.camada)
+  }
+  for (const id of it.mapa?.u || []) {
+    const r = it.refs.u?.[id]; if (!r?.ponto || r.tipo === 'municipio') continue
+    const [borda, fundo] = COR_LUGAR[r.tipo] || COR_LUGAR.armazem
+    pts.push([r.ponto[1], r.ponto[0]])
+    L.marker([r.ponto[1], r.ponto[0]], { pane: 'imIA', icon: L.divIcon({ className: 'ia-lugar', html: `<span style="background:${fundo};border-color:${borda}"></span>`, iconSize: [18, 18] }) })
+      .bindTooltip(`<b>${esc(r.nome)}</b><span>${esc(r.rotulo || '')}${r.municipio ? ` · ${esc(r.municipio)}` : ''}${r.capacidadeT ? ` · ${fmt(r.capacidadeT)} t` : ''}</span>`, { className: 'im-tip', direction: 'top', offset: [0, -10] })
+      .on('click', e => { L.DomEvent.stopPropagation(e); window.valRaio?.abrir({ lat: r.ponto[1], lng: r.ponto[0], nome: r.nome }) }).addTo(P.ia.camada)
+  }
   if (voar && pts.length) {
     const largo = innerWidth > 900
     map.flyToBounds(L.latLngBounds(pts), { paddingTopLeft: [largo && !document.getElementById('view-map').classList.contains('painel-fechado') ? 420 : 40, 80], paddingBottomRight: [largo ? 480 : 40, largo ? 40 : Math.round(innerHeight * 0.55)], maxZoom: 13, duration: 1.1 })

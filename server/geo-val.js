@@ -1,0 +1,202 @@
+// VAL — a assistente do Geomap que roda no próprio servidor: sem modelo de linguagem e sem custo por pergunta (não usa
+// a API da Anthropic). Entende os pedidos mais comuns em português, consulta a base direto e responde no mesmo formato
+// da tela (texto com marcações [[p:ID]], [[v:ID]], [[u:ID]], [[i:ID]], [[m:COD]], pinos, círculos) e com os arquivos
+// prontos (Excel e PDF com produtores, matrículas e coordenadas).
+//
+// Pedidos que entende (com ou sem acento, em qualquer ordem razoável):
+//   produtores num raio de 30 km da Cotrijal em Não-Me-Toque / ao redor da nossa unidade de Santo Ângelo / a 20 km de Ijuí
+//   ... que não são clientes · só empresas · acima de 100 ha · acima de 1000 t · mais perto primeiro
+//   quanto grão / potencial / armazém há a 30 km de ...
+//   maiores produtores de Santo Ângelo (que não são clientes) · meus clientes em Ijuí
+//   onde ficam as unidades da Cotrisal · matrícula 12345 em São Luiz Gonzaga · onde fica a Fazenda Boa Vista / Costa Beber
+//   ... e gere Excel / planilha / PDF
+const semAcento = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+const limpo = s => semAcento(s).replace(/[^a-z0-9.,/ -]+/g, ' ').replace(/\s+/g, ' ').trim()
+const fmt = (v, d = 0) => Number(v || 0).toLocaleString('pt-BR', { maximumFractionDigits: d })
+const tCurto = t => (t >= 1e6 ? `${fmt(t / 1e6, 1)} mi t` : t >= 1e3 ? `${fmt(t / 1e3, t >= 1e4 ? 0 : 1)} mil t` : `${fmt(t)} t`)
+const plural = (n, um, varios) => `${fmt(n)} ${n === 1 ? um : varios}`
+
+const RE_KM = /(\d+(?:[.,]\d+)?)\s*(?:km|kms|quilometros?)\b/
+const RE_RAIO = /\b(raio|ao redor|em volta|em torno|perto d|proxim|arredores|vizinhan)/
+const RE_ARQUIVO = /\b(pdf|excel|planilha|xlsx|csv|exporta|baixar|arquivo|relatorio)\b/
+const RE_NAO_CLIENTE = /\b(nao (sao|e|sejam|forem) (nossos |meus )?clientes?|sem (vinculo|cliente)|ainda nao|prospec|nao clientes?|novos)\b/
+// palavras que encerram o nome do lugar dentro da frase
+const FIM_LUGAR = /\s(?:que |e gere|e gera|gere|gerar|em pdf|em excel|numa planilha|na planilha|com (?:as |os )?matr|com coord|ordenad|mais perto|so os|so as|somente|apenas|acima de|com mais de|com pelo menos|e (?:me )?(?:mostre|liste|mande)|para (?:o|um) (?:excel|pdf))\b.*$/
+
+export function createValLocal({ consultas }) {
+  const status = () => ({ disponivel: true, motor: 'local', modelo: 'VAL (Geomap, sem custo por pergunta)', limiteDia: null })
+
+  // município citado na frase: o nome mais comprido que aparece inteiro
+  let muns = null
+  const municipios = () => (muns ||= consultas.municipios().map(m => ({ ...m, chave: ` ${limpo(m.nome).replace(/-/g, ' ')} ` })).sort((a, b) => b.chave.length - a.chave.length))
+  const acharMunicipio = t => { const s = ` ${t.replace(/-/g, ' ')} `; return municipios().find(m => s.includes(m.chave)) || null }
+
+  function filtros(t) {
+    const f = {}
+    if (RE_NAO_CLIENTE.test(t)) f.so_nao_clientes = true
+    if (/\b(so|somente|apenas) (as )?empresas?\b/.test(t)) f.tipo = 'empresa'
+    else if (/\b(so|somente|apenas) (as )?(pessoas?|produtores pessoa)\b/.test(t)) f.tipo = 'pessoa'
+    const ha = t.match(/\b(?:acima de|mais de|com mais de|pelo menos|minimo de)\s*(\d+(?:[.,]\d+)?)\s*(?:ha|hectares?)\b/); if (ha) f.area_min_ha = Number(ha[1].replace(/\./g, '').replace(',', '.'))
+    const pt = t.match(/\b(?:acima de|mais de|com mais de|pelo menos|minimo de)\s*(\d+(?:[.,]\d+)?)\s*(mil )?(?:t|ton|toneladas?)\b/); if (pt) f.potencial_min_t = Number(pt[1].replace(/\./g, '').replace(',', '.')) * (pt[2] ? 1000 : 1)
+    if (/\b(mais perto|mais proxim|por distancia|ordem de distancia)/.test(t)) f.ordenar = 'distancia'
+    const lim = t.match(/\b(\d{1,2}) (maiores|principais|primeiros)\b/); if (lim) f.limite = Math.min(60, Number(lim[1]))
+    return f
+  }
+  // lugar do raio: o que vem depois do km (ou de "ao redor de"), até onde começam os filtros; " em <Município>" no fim vira o município
+  function lugarDoRaio(original, t) {
+    let resto = ''
+    const mk = t.match(RE_KM)
+    if (mk) resto = t.slice(mk.index + mk[0].length)
+    else { const mr = t.match(/\b(?:ao redor|em volta|em torno|perto|proximo|arredores|raio)\b/); if (mr) resto = t.slice(mr.index + mr[0].length) }
+    resto = (' ' + resto).replace(FIM_LUGAR, '').trim()
+    for (let i = 0; i < 4; i++) resto = resto.replace(/^(?:,|\.|de|da|do|das|dos|a|ao|em|a partir|partir|redor|volta|torno|nossa|nosso|minha|meu)\b\s*/, '')
+    let municipio = ''
+    const mEm = resto.match(/^(.*\S)\s+em\s+(.+)$/)
+    if (mEm) { const m = acharMunicipio(mEm[2]); if (m) { municipio = m.nome; resto = mEm[1] } }
+    return { lugar: resto.trim(), municipio }
+  }
+
+  async function perguntar({ pergunta }, { aoPasso = () => {} } = {}) {
+    const t0 = Date.now(), original = String(pergunta || '').trim().slice(0, 600)
+    if (!original) throw new Error('Escreva a pergunta.')
+    const t = limpo(original), passos = []
+    const passo = texto => { passos.push(texto); aoPasso({ texto, n: passos.length }) }
+    const querArquivo = RE_ARQUIVO.test(t)
+    let r
+    if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz|como (funciona|usar))\b/.test(t) || t.length < 3) r = ajuda()
+    else if (/\bmatricula\b/.test(t) && /\d/.test(t)) r = await porMatricula(original, t, passo)
+    else if (RE_KM.test(t) || RE_RAIO.test(t)) r = /\b(quanto|potencial|grao|graos|armazem|armazenagem|safra|fatia|participacao|mercado)\b/.test(t) && !/\bprodutor/.test(t) ? await graoNoRaio(original, t, passo) : await produtoresNoRaio(original, t, passo)
+    else if (/\b(onde fica[m]?|unidades|filiais|armazens)\b/.test(t) && !/\bprodutor/.test(t)) r = await lugares(original, t, passo)
+    else if (/\b(meus clientes|nossos clientes|clientes do val|carteira)\b/.test(t)) r = await carteira(t, passo)
+    else if (/\b(produtor|produtores|prospect|maiores|quem planta|potencial)\b/.test(t) && acharMunicipio(t)) r = await produtoresMunicipio(t, passo)
+    else r = await porNome(original, t, passo)
+    const refs = await consultas.referencias({ i: r.marcas?.i || [], p: r.marcas?.p || [], v: r.marcas?.v || [], u: r.marcas?.u || [], m: r.marcas?.m || [] })
+    const mapa = { i: Object.keys(refs.i), p: Object.keys(refs.p), v: Object.keys(refs.v || {}), u: Object.keys(refs.u || {}), circulos: r.circulos || [] }
+    let texto = r.texto.replace(/\[\[([imepvu]):([^\]\s|]{1,80})\]\]/g, (tudo, tp, id) => (refs[tp]?.[id] ? tudo : ''))
+    if (r.arquivos?.length && querArquivo) texto += '\n\nOs arquivos estão prontos nos botões abaixo.'
+    return { resposta: texto, referencias: refs, mapa, arquivos: r.arquivos || [], passos, motor: 'local', ms: Date.now() - t0, cortada: false, recusou: false, uso: null, modelo: 'VAL' }
+  }
+
+  const arquivos = (params, rotulo = 'a lista') => {
+    const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== '' && v !== null && v !== false).map(([k, v]) => [k, v === true ? '1' : String(v)])).toString()
+    return [{ rotulo: 'Excel (.xlsx)', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${q}`, descricao: `${rotulo} com áreas, matrículas e coordenadas` },
+      { rotulo: 'PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&${q}`, descricao: 'página pronta para imprimir ou salvar em PDF' }]
+  }
+  const linhaProd = x => `${x.nome} [[p:${x.id}]] — ${x.municipio}${x.km != null ? ` · ${fmt(x.km, 1)} km a ${x.rumo}` : ''}${x.areaHa ? ` · ${fmt(x.areaHa)} ha` : ''}${x.potencialT ? ` · ~${tCurto(x.potencialT)}` : ''}${x.cliente ? ` · **cliente** (${x.cliente.nome || x.cliente})` : ''}`
+
+  async function produtoresNoRaio(original, t, passo) {
+    const { lugar, municipio } = lugarDoRaio(original, t), km = Number((t.match(RE_KM) || [])[1]?.replace(',', '.')) || 30, f = filtros(t)
+    if (!lugar && !municipio) return { texto: 'Me diga o centro do raio: o nome da unidade, do concorrente ou do município. Ex.: "produtores num raio de 30 km da Cotrijal em Não-Me-Toque".' }
+    passo(`Mapeando produtores a ${fmt(km)} km de ${lugar || municipio}${municipio && lugar ? ` (${municipio})` : ''}`)
+    let d
+    try { d = await consultas.produtoresRaio({ lugar: lugar || municipio, municipio: lugar ? municipio : '', km, ...f, limite: f.limite || 25 }) } catch (e) { return { texto: e.message } }
+    const c = d.centros, b = d.produtoresDaBase
+    const centroTxt = c.length > 1 ? `**${c[0].nome}** (todas as ${c.length} unidades com armazém na CONAB${d.unidadesDaEmpresa > c.length ? `, de ${d.unidadesDaEmpresa}` : ''})` : `**${c[0].nome}**${c[0].municipio ? ` (${c[0].tipo.toLowerCase()} em ${c[0].municipio})` : ''}`
+    const L = [`Num raio de **${fmt(km)} km** de ${centroTxt}${c.length === 1 && c[0].id ? ` [[u:${c[0].id}]]` : ''}: **${plural(b.total, 'produtor', 'produtores')}** da base com pino, somando ~${tCurto(b.potencialT)} em ano bom${f.so_nao_clientes ? ' (só os que ainda não são clientes)' : `; ${fmt(b.naoClientes)} ainda não são clientes (~${tCurto(b.potencialNaoClientesT)})`}. ${d.clientesVal.length ? `Clientes do VAL no raio: ${d.clientesVal.slice(0, 6).map(x => `${x.nome} [[v:${x.id}]]`).join(', ')}${d.clientesVal.length > 6 ? ` e mais ${d.clientesVal.length - 6}` : ''}.` : 'Nenhum cliente do VAL com pino ou área no raio.'}`]
+    if (b.itens.length) L.push('', f.ordenar === 'distancia' ? 'Os mais perto:' : 'Os de maior potencial:', ...b.itens.slice(0, f.limite || 15).map((x, i) => `${i + 1}. ${linhaProd(x)}`))
+    const alertas = c.filter(x => x.alerta)
+    if (alertas.length) L.push('', `⚠ Atenção: ${alertas.length === 1 ? alertas[0].alerta : `em ${alertas.length} unidades a coordenada da CONAB fica fora do município declarado`}. Se a unidade fica em outro lugar, marque a posição certa no mapa (clique direito → Marcar unidade aqui) ou peça o raio pelo município.`)
+    if (d.alternativas?.length && c.length === 1) L.push('', `Também achei: ${d.alternativas.slice(0, 4).map(a => `${a.nome}${a.municipio ? ` (${a.municipio})` : ''}`).join('; ')}. Diga o município para trocar o centro.`)
+    L.push('', 'Os nomes são pistas de cadastros públicos (SIGEF, CONAB, CNPJ, outorga de água): confirme com o produtor. O mapa mostra o círculo, os produtores (verde), os clientes (azul) e as unidades.')
+    return {
+      texto: L.join('\n'),
+      marcas: { p: b.itens.map(x => x.id), v: d.clientesVal.map(x => x.id), u: c.map(x => x.id).filter(Boolean) },
+      circulos: c.map(x => ({ lat: x.lat, lng: x.lng, km, nome: x.nome })),
+      arquivos: arquivos({ tipo: 'raio', lugar: lugar || municipio, municipio: lugar ? municipio : '', km, nc: f.so_nao_clientes, tp: f.tipo, potMin: f.potencial_min_t, areaMin: f.area_min_ha, ord: f.ordenar }, 'Produtores do raio')
+    }
+  }
+
+  async function graoNoRaio(original, t, passo) {
+    const { lugar, municipio } = lugarDoRaio(original, t), km = Number((t.match(RE_KM) || [])[1]?.replace(',', '.')) || 30
+    passo(`Somando grão, clientes e armazéns a ${fmt(km)} km de ${lugar || municipio}`)
+    let d
+    try { d = await consultas.raioLugar({ lugar: lugar || municipio, municipio: lugar ? municipio : '', km }) } catch (e) { return { texto: e.message } }
+    const L = [`Num raio de **${fmt(km)} km** de **${d.centro.nome}**: ${fmt(d.imoveisCar)} imóveis no CAR, ${fmt(d.lavouraEstimadaHa)} ha de lavoura estimada e **~${tCurto(d.potencialAnoBomT)}** de potencial em ano bom.`,
+      `O VAL tem **${fmt(d.val.fatiaDoPotencialPct, 1)}%** desse potencial (${plural(d.val.produtoresComArea, 'produtor', 'produtores')} com área vinculada).`,
+      d.armazens.capacidadeT ? `Os armazéns da CONAB no raio guardam ${tCurto(d.armazens.capacidadeT)}, ${fmt(d.armazens.safraQueCabePct)}% da safra possível${d.armazens.safraQueCabePct < 100 ? ': falta armazém' : ': sobra armazém'}. Maiores: ${d.armazens.maiores.slice(0, 4).map(a => `${a.nome} (${tCurto(a.capacidadeT)}, ${fmt(a.km, 1)} km)`).join('; ')}.` : 'Não há armazém da CONAB com endereço no raio.',
+      '', 'Por distância:', ...d.faixas.map(f => `- ${f.km} km: ~${tCurto(f.potencialT)}, ${f.comValPct}% com o VAL${f.armazemT ? `, armazéns ${tCurto(f.armazemT)}` : ''}`)]
+    if (d.maioresSemCliente.length) L.push('', 'Maiores áreas sem cliente:', ...d.maioresSemCliente.slice(0, 8).map((x, i) => `${i + 1}. ${x.nome || 'Sem nome no registro'} [[i:${x.id}]] — ${x.municipio} · ${fmt(x.areaHa)} ha · ~${tCurto(x.potencialT)} · ${fmt(x.km, 1)} km`))
+    return { texto: L.join('\n'), marcas: { i: d.maioresSemCliente.map(x => x.id), u: d.centro.id ? [d.centro.id] : [] }, circulos: [{ lat: d.centro.lat, lng: d.centro.lng, km, nome: d.centro.nome }],
+      arquivos: arquivos({ tipo: 'raio', lugar: lugar || municipio, municipio: lugar ? municipio : '', km }, 'Produtores do raio') }
+  }
+
+  async function produtoresMunicipio(t, passo) {
+    const m = acharMunicipio(t), f = filtros(t)
+    passo(`Procurando produtores da base em ${m.nome}`)
+    const d = await consultas.produtoresBase({ municipios: [m.nome], so_nao_clientes: f.so_nao_clientes === true, tipo: f.tipo, area_min_ha: f.area_min_ha, potencial_min_t: f.potencial_min_t, ordenar: 'potencial', limite: f.limite || 15 })
+    const L = [`Em **${m.nome}** [[m:${m.cod}]] há **${plural(d.total, 'produtor', 'produtores')}** da base${f.so_nao_clientes ? ' que ainda não são clientes' : ''} (${fmt(d.comPin)} com pino no mapa). Os de maior potencial:`, '',
+      ...d.itens.map((x, i) => `${i + 1}. ${linhaProd(x)}`), '', 'Os nomes são pistas de cadastros públicos: confirme com o produtor.']
+    return { texto: L.join('\n'), marcas: { p: d.itens.map(x => x.id), m: [m.cod] }, arquivos: arquivos({ tipo: 'municipio', municipio: m.nome, nc: f.so_nao_clientes, tp: f.tipo, potMin: f.potencial_min_t, areaMin: f.area_min_ha }, `Produtores de ${m.nome}`) }
+  }
+
+  async function carteira(t, passo) {
+    const m = acharMunicipio(t)
+    passo(`Consultando a carteira do VAL${m ? ` em ${m.nome}` : ''}`)
+    const d = await consultas.produtoresVal({ municipios: m ? [m.nome] : [], limite: 40 })
+    const L = [`**${plural(d.total, 'cliente', 'clientes')}** do VAL${m ? ` em ${m.nome}` : ''}:`, '', ...d.itens.map(x => `- ${x.nome} [[v:${x.id}]] — ${x.municipio}${x.areasVinculadas ? ` · ${plural(x.areasVinculadas, 'área vinculada', 'áreas vinculadas')}` : ' · sem área vinculada'}${x.consultor ? ` · ${x.consultor}` : ''}`)]
+    return { texto: L.join('\n'), marcas: { v: d.itens.map(x => x.id), m: m ? [m.cod] : [] }, arquivos: m ? arquivos({ tipo: 'municipio', municipio: m.nome }, `Produtores de ${m.nome}`) : [] }
+  }
+
+  async function lugares(original, t, passo) {
+    const m = acharMunicipio(t)
+    let nome = t.replace(/\b(onde ficam?|quais sao|mostre|liste|as|os|unidades?|filiais|armazens?|da|do|de|das|dos|no mapa)\b/g, ' ').replace(/\s+/g, ' ').trim()
+    if (m) nome = (' ' + nome + ' ').replace(m.chave.trim(), ' ').replace(/\s(em|no|na)\s*$/, '').trim()
+    passo(`Procurando “${nome || m?.nome}” entre unidades e armazéns`)
+    let d
+    try { d = await consultas.lugares({ nome, municipio: m?.nome || '' }) } catch (e) { return { texto: e.message } }
+    if (!d.itens.length) return { texto: `Não achei unidade ou armazém com "${nome}". Dá para cadastrar a unidade no mapa: clique direito → Marcar unidade aqui.` }
+    const L = [`Achei ${plural(d.itens.length, 'lugar', 'lugares')} para “${nome || m.nome}”:`, '', ...d.itens.slice(0, 25).map(x => `- ${x.nome} [[u:${x.id}]] — ${x.tipo}${x.municipio ? ` · ${x.municipio}` : ''}${x.capacidadeT ? ` · ${fmt(x.capacidadeT)} t` : ''}`), '', 'Clique numa unidade no mapa para ver o raio de captação, ou peça "produtores num raio de 30 km" dela.']
+    return { texto: L.join('\n'), marcas: { u: d.itens.map(x => x.id) } }
+  }
+
+  async function porMatricula(original, t, passo) {
+    const numero = (t.match(/matricula\s*(?:n[o.]?|numero)?\s*([\d.\-/ ,e]+)/) || [])[1]?.trim() || ''
+    const m = acharMunicipio(t)
+    passo(`Procurando a matrícula ${numero}${m ? ` em ${m.nome}` : ''}`)
+    const d = await consultas.matricula({ numero, municipio: m?.nome || '' })
+    if (!d.itens.length) return { texto: `Não achei a matrícula ${numero}${m ? ` em ${m.nome}` : ''} nas parcelas do SIGEF e nos CAR com matrícula. O CAR nem sempre traz a matrícula; tente pelo nome da fazenda.` }
+    const L = [`Matrícula **${numero}**${m ? ` em ${m.nome}` : ''}: ${plural(d.itens.length, 'área', 'áreas')} na base.`, '', ...d.itens.slice(0, 20).map(x => `- ${x.nome || 'Sem nome no registro'} [[i:${x.id}]] — ${x.fonte} · ${x.municipio} · ${fmt(x.areaHa, 1)} ha${x.cns ? ` · cartório ${x.cns}` : ''}`)]
+    return { texto: L.join('\n'), marcas: { i: d.itens.map(x => x.id) }, arquivos: arquivos({ tipo: 'matricula', numero, municipio: m?.nome || '' }, `Matrícula ${numero}`) }
+  }
+
+  async function porNome(original, t, passo) {
+    const m = acharMunicipio(t)
+    let nome = t.replace(/\b(onde fica|onde esta|onde ficam|ache|achar|procure|procurar|busque|buscar|encontre|mostre|areas? d[aoe]s?|terras? d[aoe]s?|imoveis d[aoe]s?|fazendas? d[aoe]s?|produtor|quem e|o|a|os|as|e gere.*|gere.*|em pdf.*|em excel.*)\b/g, ' ').replace(/\s+/g, ' ').trim()
+    if (m) nome = (' ' + nome + ' ').replace(m.chave.trim(), ' ').replace(/\s(em|no|na|de)\s*$/, '').trim()
+    if (nome.length < 3) return ajuda()
+    passo(`Procurando “${nome}” nos cadastros`)
+    // com município na frase: primeiro só nele; sem nada lá, no estado todo
+    let d = m ? await consultas.buscarNome({ nome, municipio: m.nome, estrito: true }) : null
+    if (!d || !(d.imoveisComPistaDoNome?.length || d.produtoresDaBase?.length || d.produtoresVal?.length)) d = await consultas.buscarNome({ nome, municipio: m?.nome || '' })
+    const doMun = x => (m && x.municipio === m.nome ? 0 : 1)   // com município na frase, as áreas dele vêm primeiro
+    const im = [...(d.imoveisComPistaDoNome || [])].sort((a, b) => doMun(a) - doMun(b)), pros = d.produtoresDaBase || [], val = d.produtoresVal || []
+    if (!im.length && !pros.length && !val.length) return { texto: `Não achei “${nome}”${m ? ` em ${m.nome}` : ''} nas áreas do SIGEF, no Censo, nos produtores da base nem na carteira. Tente outro pedaço do nome ou o sobrenome.\n\n${ajuda().texto}` }
+    const L = [`Para “${nome}”${m ? ` em ${m.nome}` : ''}:`]
+    if (val.length) L.push('', 'Na carteira do VAL:', ...val.slice(0, 5).map(x => `- ${x.nome} [[v:${x.id}]] — ${x.municipio}`))
+    if (pros.length) L.push('', 'Produtores da base:', ...pros.slice(0, 8).map(x => `- ${linhaProd(x)}`))
+    if (im.length) L.push('', 'Áreas com o nome:', ...im.slice(0, 10).map(x => `- ${x.nome || 'Sem nome'} [[i:${x.id}]] — ${x.fonte} · ${x.municipio} · ${fmt(x.areaHa, 1)} ha${x.matricula ? ` · mat. ${x.matricula}` : ''}`))
+    return { texto: L.join('\n'), marcas: { i: im.map(x => x.id), p: pros.map(x => x.id), v: val.map(x => x.id) }, arquivos: arquivos({ tipo: 'nome', nome, municipio: m?.nome || '' }, `Áreas de ${nome}`) }
+  }
+
+  function ajuda() {
+    return { texto: ['Sou a **VAL**, a assistente do Geomap. Respondo direto da base, sem custo por pergunta. Peça, por exemplo:', '',
+      '- "Produtores num raio de 30 km da Cotrijal em Não-Me-Toque" (ou da sua unidade, de um município; com "que não são clientes", "só empresas", "acima de 100 ha", "mais perto primeiro")',
+      '- "Quanto grão há a 20 km de Santo Ângelo?"',
+      '- "Maiores produtores de Cruz Alta que não são clientes"',
+      '- "Meus clientes em Ijuí"',
+      '- "Onde ficam as unidades da Cotrisal?"',
+      '- "Matrícula 17622 em São Luiz Gonzaga" · "Onde fica a Fazenda Boa Vista?" · "Costa Beber"',
+      '', 'Em qualquer lista, peça "e gere Excel" ou "em PDF": a planilha sai com as áreas, os números de matrícula, o CAR, a parcela SIGEF e as coordenadas de cada produtor.',
+      'Para que a VAL ache a sua unidade pelo nome, cadastre no mapa: clique direito → Marcar unidade aqui.'].join('\n') }
+  }
+
+  // POST /api/geo/ia: mesmos eventos da tela ("passo", "fim" ou "erro")
+  async function responder(request, response, body) {
+    response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' })
+    const enviar = (tipo, dados) => { if (!response.writableEnded) response.write(`event: ${tipo}\ndata: ${JSON.stringify(dados)}\n\n`) }
+    try { enviar('fim', await perguntar(body || {}, { aoPasso: p => enviar('passo', p) })) }
+    catch (e) { enviar('erro', { mensagem: e.message || 'A VAL não conseguiu responder.' }) }
+    finally { response.end() }
+  }
+  return { status, perguntar, responder, filtros, lugarDoRaio }
+}

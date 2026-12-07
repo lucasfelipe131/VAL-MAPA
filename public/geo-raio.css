@@ -37,3 +37,20 @@
 .im-raio-acoes{margin:16px 18px 0}
 .im-raio-acoes .btn{display:inline-flex;align-items:center;gap:6px;text-decoration:none}
 .im-raio-acoes .geo-svg{width:15px;height:15px}
+/* produtores no raio: P (pessoa) e E (empresa); azul = já é cliente do VAL */
+.im-raio-n.prod{background:#c8f25e;color:#0b2b27}
+.im-raio-n.prod.cli{background:#2d8cff;color:#fff}
+.im-raio-lista em.cli{color:#1555b0}
+/* unidades de referência no mapa: losango + nome */
+.raio-unidade{display:flex;align-items:center;gap:6px;white-space:nowrap;pointer-events:auto}
+.raio-unidade span{display:block;flex:none;width:14px;height:14px;border:2.5px solid;border-radius:3px;transform:rotate(45deg);box-shadow:0 2px 6px rgba(0,0,0,.4)}
+.raio-unidade b{font:800 11.5px Manrope,system-ui,sans-serif;color:#0b2b27;text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 3px #fff}
+.raio-unidade-popup .leaflet-popup-content{margin:12px 14px}
+.raio-unidade-pop b,.raio-unidade-form > b{display:block;font-size:14px;color:var(--val-forest)}
+.raio-unidade-pop small{display:block;color:var(--val-muted);margin-top:2px}
+.raio-unidade-pop p{margin:6px 0 0;font-size:12.5px}
+.raio-unidade-acoes{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0 8px}
+.raio-unidade-form{display:flex;flex-direction:column;gap:8px;min-width:230px}
+.raio-unidade-form label{display:flex;flex-direction:column;gap:3px;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.04em;color:var(--val-muted)}
+.raio-unidade-form input,.raio-unidade-form select{font:inherit;font-size:13px;font-weight:600;text-transform:none;letter-spacing:0;color:var(--val-text);border:1px solid var(--val-line);border-radius:8px;padding:6px 8px}
+.raio-unidade-form small{color:var(--val-muted);font-size:11px}

@@ -52,3 +52,10 @@ CREATE TABLE IF NOT EXISTS mapa_matriculas (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_mapa_matriculas_producer ON mapa_matriculas ((data->>'producerId'));
+-- Unidades de referência do Geomap: as do VAL e as de concorrentes (centro do raio de captação e da pesquisa com IA)
+CREATE TABLE IF NOT EXISTS mapa_unidades (
+  id UUID PRIMARY KEY,
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

@@ -908,6 +908,7 @@ function abrirMenu(e) {
     ['aqui', ICO.terra, 'O que tem aqui?', 'Imóvel do CAR/SIGEF neste ponto'],
     f && ['mun', ICO.cidade, `Ficha de ${f.name}`, 'Potencial, imóveis, alertas e carteira'],
     ['raio', ICO.alvo, 'Raio de captação daqui', 'Grão, clientes e armazéns num raio'],
+    ['unidade', ICO.terra, 'Marcar unidade aqui', 'Do VAL ou de concorrente, para o raio e a VAL'],
     ['rota', ICO.rota, 'Planejar rota daqui', 'Produtores num raio a partir do ponto'],
     ['novo', ICO.mais, 'Cadastrar produtor aqui', 'Com o ponto já marcado'],
     ['copiar', ICO.copiar, 'Copiar coordenadas', `${lat.toFixed(6)}, ${lng.toFixed(6)}`],
@@ -925,6 +926,7 @@ function abrirMenu(e) {
     if (acao === 'aqui') { pulso(e.latlng); return oQueTemAqui(e.latlng) }
     if (acao === 'mun') return voarMunicipio(f.code, { ficha: true })
     if (acao === 'raio') return window.valRaio?.abrir({ lat, lng })
+    if (acao === 'unidade') return window.valRaio?.marcarUnidade({ lat, lng, municipio: f?.name || '' })
     if (acao === 'rota') {
       const t = document.getElementById('plan-toggle')
       if (!t.checked) { t.checked = true; t.dispatchEvent(new Event('change')) }
