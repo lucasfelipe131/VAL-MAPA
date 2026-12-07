@@ -24,7 +24,14 @@ Módulo independente (`server/geo-inteligencia.js` + `public/geo-inteligencia.js
   - **Lavoura estimada:** a lavoura de grão que o satélite mostra no imóvel (MapBiomas: soja, lavouras temporárias e metade do mosaico de usos) × o fator do município (lavoura de verão do IBGE ÷ soma do que a imagem mostra nos imóveis, de 0 a 1,3), sem passar da área consolidada.
   - **Áreas que não produzem grão:** mata, campo nativo, pastagem, silvicultura, água, área urbana, arroz irrigado e lavoura perene não têm potencial.
   - **Sem o satélite** (imóvel fora do recorte ou base sem o arquivo): área consolidada × fator do município, como antes.
-  - **Potencial** = lavoura × soja, milho e trigo na proporção plantada no município (PAM 2021–2025: ano bom e média com secas).
+  - **Potencial** = lavoura × soja, milho e trigo na proporção plantada no município (PAM 2021–2025).
+  - **Número principal:** a **safra média**, com as secas (no RS, 26% abaixo do ano bom; soja em São Luiz Gonzaga 1,81 contra 2,94 t/ha). O "ano bom" (média dos 2 melhores anos) aparece ao lado quando ajuda.
+  - **Onde vale a safra média:**
+    - produtores da base: listas, cartões, filtro "acima de N t", raio, roteiro, plano de ação e arquivos;
+    - raio de captação: potencial, fatia do VAL, faixas, municípios, oportunidades e quanto cabe nos armazéns;
+    - ficha do produtor e do município, Panorama do RS e relatórios;
+    - volume levado ao cadastro do produtor.
+  - **Exceção, os pivôs:** com água garantida, o ano bom é o normal.
   - **Parcela SIGEF dentro de um CAR:** não soma duas vezes e, sozinha, conta a lavoura vista nela.
   - **Antes (área consolidada × fator):** os 281 mil imóveis com menos de 5% de lavoura na imagem levavam 1,29 milhão de ha de "lavoura", e as lavouras de verdade ficavam com menos que o real. Agora levam 319 mil ha (o resto é o mosaico de usos das propriedades pequenas). O total de cada município continua fechando com o IBGE.
 - **Camada de imóveis** da janela do mapa (a partir do zoom 11): laranja sem produtor, azul vinculado, tracejado para parcela SIGEF dentro de um CAR.

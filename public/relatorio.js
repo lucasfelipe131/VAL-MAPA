@@ -54,7 +54,7 @@ function rodape(base, extra = []) {
   return `<footer class="rodape">
     <p><b>Fontes:</b></p><ul>${fontes.map(f => `<li>${esc(f)}</li>`).join('')}</ul>
     <p>Base de imóveis de ${dataBr(base?.geradoEm)}${base?.camadas ? `; camadas socioambientais de ${dataBr(base.camadas.geradoEm)}` : ''}. Região: ${esc(base?.regiao || '')}.</p>
-    <p>Lavoura e potencial são estimativas: área do CAR calibrada pela lavoura de verão do IBGE no município e rendimentos do PAM 2021–2025 (ano bom = média dos 2 melhores anos). A análise socioambiental é uma triagem automática com dados públicos; não substitui a análise documental nem a consulta às listas oficiais no dia da negociação.</p>
+    <p>Lavoura e potencial são estimativas: área do CAR calibrada pela lavoura de verão do IBGE no município e rendimentos do PAM 2021–2025: o potencial é o da safra média (com as secas); ano bom = média dos 2 melhores anos. A análise socioambiental é uma triagem automática com dados públicos; não substitui a análise documental nem a consulta às listas oficiais no dia da negociação.</p>
     ${extra.map(t => `<p>${t}</p>`).join('')}
     <p>Gerado pelo VAL Geomap em ${dataHora(new Date())}.</p></footer>`
 }
@@ -91,7 +91,7 @@ async function relatorioProdutor(id, boot) {
     <section class="kpis">
       ${kpi('Áreas vinculadas', fmt(d.imoveisContados), `${fmt(pot.areaHa)} ha no registro`)}
       ${kpi('Lavoura estimada', `${fmt(pot.lavouraHa)} ha`, 'calibrada pelo IBGE')}
-      ${kpi('Potencial em ano bom', `${fmt(pot.anoBom)} t`, `média de 5 anos: ${fmt(pot.media)} t`)}
+      ${kpi('Potencial na safra média', `${fmt(pot.media)} t`, `ano bom: ${fmt(pot.anoBom)} t`)}
       ${kpi('Porte', d.porte ? d.porte.rotulo : '—', d.porte ? `${fmt(d.porte.modulos, 1)} módulos fiscais` : 'sem áreas vinculadas')}
       ${kpi('Socioambiental', selo(sa.nivel), sa.imoveisAnalisados ? `${sa.motivos.length} apontamento${sa.motivos.length === 1 ? '' : 's'} em ${sa.imoveisAnalisados} área${sa.imoveisAnalisados === 1 ? '' : 's'}` : 'sem áreas para analisar', true, sa.imoveisAnalisados ? `nivel-${sa.nivel}` : '')}
     </section>
@@ -114,17 +114,17 @@ function resumoProdutor(p, d, sc) {
   const pot = d.potencial, sa = d.socioambiental
   if (!d.imoveisContados) return `<b>${esc(p.name)}</b> ainda não tem áreas vinculadas no VAL Geomap. ${sc ? `Prioridade comercial: ${esc(sc.priority?.label || '')} (score ${fmt(sc.score)}/100).` : ''} Vincule as áreas (Completar produtores ou busca por nome e matrícula) para calcular lavoura, potencial e análise socioambiental.`
   const principal = sa.motivos[0]
-  return `<b>${esc(p.name)}</b> tem ${d.imoveisContados} área${d.imoveisContados === 1 ? '' : 's'} vinculada${d.imoveisContados === 1 ? '' : 's'} (${fmt(pot.areaHa)} ha no registro), com <b>${fmt(pot.lavouraHa)} ha de lavoura estimada</b> e potencial de <b>${fmt(pot.anoBom)} t em ano bom</b> (${fmt(pot.media)} t na média de 5 anos). `
+  return `<b>${esc(p.name)}</b> tem ${d.imoveisContados} área${d.imoveisContados === 1 ? '' : 's'} vinculada${d.imoveisContados === 1 ? '' : 's'} (${fmt(pot.areaHa)} ha no registro), com <b>${fmt(pot.lavouraHa)} ha de lavoura estimada</b> e potencial de <b>${fmt(pot.media)} t na safra média</b> (${fmt(pot.anoBom)} t em ano bom). `
     + (d.porte ? `Porte: ${esc(d.porte.rotulo.toLowerCase())}, ${fmt(d.porte.modulos, 1)} módulos fiscais. ` : '')
     + (sa.nivel === 'ok' ? 'Triagem socioambiental <b>sem alerta</b> nas camadas consultadas.' : `Triagem socioambiental <b>${NIVEL[sa.nivel].toLowerCase()}</b>${principal ? `: ${esc(principal.texto.charAt(0).toLowerCase() + principal.texto.slice(1))}` : ''}${sa.motivos.length > 1 ? ` (e mais ${sa.motivos.length - 1})` : ''}.`)
     + (sc ? ` Prioridade comercial: ${esc(sc.priority?.label || '')}, score ${fmt(sc.score)}/100.` : '')
 }
 function tabelaAreas(areas) {
-  const s = areas.filter(i => (!i.dentroDoCar || !areas.some(o => o.id === i.dentroDoCar)) && (!i.repeteCar || !areas.some(o => o.id === i.repeteCar))).reduce((t, i) => ({ a: t.a + (i.areaHa || 0), l: t.l + (i.lavouraHa || 0), p: t.p + (i.potencialT?.anoBom || 0) }), { a: 0, l: 0, p: 0 })
+  const s = areas.filter(i => (!i.dentroDoCar || !areas.some(o => o.id === i.dentroDoCar)) && (!i.repeteCar || !areas.some(o => o.id === i.repeteCar))).reduce((t, i) => ({ a: t.a + (i.areaHa || 0), l: t.l + (i.lavouraHa || 0), p: t.p + (i.potencialT?.media || 0) }), { a: 0, l: 0, p: 0 })
   return `<table class="t-areas"><thead><tr><th>#</th><th>Imóvel</th><th>Município</th><th class="n">Área (ha)</th><th class="n">Lavoura (ha)</th><th class="n">Potencial (t)</th><th>Matrícula · cartório</th><th>CAR</th><th class="n">MF</th><th>Socioamb.</th></tr></thead>
     <tbody>${areas.map(i => `<tr><td><span class="num">${i.n}</span></td>
       <td><b>${esc(rotuloImovel(i))}</b><small>${esc(i.fonte)}${i.dentroDoCar ? ' · parcela dentro de um CAR' : ''}${i.car && i.nome ? ` · ${esc(i.car)}` : ''}</small></td>
-      <td>${esc(i.municipio)}</td><td class="n">${fmt(i.areaHa, 1)}</td><td class="n">${fmt(i.lavouraHa, 1)}</td><td class="n">${fmt(i.potencialT?.anoBom)}</td>
+      <td>${esc(i.municipio)}</td><td class="n">${fmt(i.areaHa, 1)}</td><td class="n">${fmt(i.lavouraHa, 1)}</td><td class="n">${fmt(i.potencialT?.media)}</td>
       <td>${esc(matriculas(i.matricula))}${i.cns ? `<small>CNS ${esc(String(i.cns).split(/[;,]/)[0])}</small>` : ''}</td>
       <td>${esc(i.situacao || '—')}</td><td class="n">${fmt(i.modulosFiscais, 1)}</td><td>${selo(i.socioambiental?.nivel)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td></td><td colspan="2" title="Parcela SIGEF dentro de um CAR também vinculado não soma duas vezes">Total</td><td class="n">${fmt(s.a)}</td><td class="n">${fmt(s.l)}</td><td class="n">${fmt(s.p)}</td><td colspan="4"></td></tr></tfoot></table>`
@@ -135,7 +135,7 @@ function tabelaPotencial(pot, mun) {
   const linha = (c, nome) => `<tr><td>${nome}</td><td class="n">${fmt(pot[c])}</td><td style="width:28%"><span class="barra-cult" style="width:${((pot[c] || 0) / maior * 100).toFixed(1)}%"></span></td><td class="n">${m ? `${fmt(m[c]?.bom, 2)} / ${fmt(m[c]?.med, 2)} / ${fmt(m[c]?.seca, 2)}` : '—'}</td></tr>`
   return `<table><thead><tr><th>Cultura</th><th class="n">Ano bom (t)</th><th></th><th class="n">Rend. bom / médio / pior (t/ha)</th></tr></thead>
     <tbody>${linha('soja', 'Soja (verão)')}${linha('milho', 'Milho (verão)')}${linha('trigo', 'Trigo (inverno)')}</tbody>
-    <tfoot><tr><td>Total</td><td class="n">${fmt(pot.anoBom)}</td><td></td><td class="n">média 5 anos: ${fmt(pot.media)} t</td></tr></tfoot></table>
+    <tfoot><tr><td>Total</td><td class="n">${fmt(pot.media)}</td><td></td><td class="n">ano bom: ${fmt(pot.anoBom)} t</td></tr></tfoot></table>
     <p class="nota">Mix de culturas e rendimentos de ${esc(mun?.nome || 'município')} no IBGE (PAM 2021–2025)${mun?.moduloFiscalHa ? `; módulo fiscal de ${fmt(mun.moduloFiscalHa)} ha` : ''}.</p>`
 }
 function fichaComercial(p, sc, porte) {
@@ -196,8 +196,8 @@ async function relatorioMunicipio(nome) {
       ${kpi('Imóveis no CAR', fmt(i.car), `${fmt(i.areaCarHa)} ha declarados`)}
       ${kpi('Parcelas SIGEF', fmt(i.sigef), `${fmt(i.carComNome)} CAR com nome do SIGEF`)}
       ${kpi('Lavoura de verão', `${fmt(i.lavouraHa)} ha`, 'IBGE PAM 2025')}
-      ${kpi('Potencial de grãos', `${fmt(i.potencialAnoBomT)} t`, `ano bom · média: ${fmt(i.potencialMediaT)} t`)}
-      ${kpi('Cobertura VAL', `${fmt(c.percentual, 1)}%`, `${fmt(c.imoveisVinculados)} imóveis · ${fmt(c.potencialAnoBomT)} t`)}
+      ${kpi('Potencial de grãos', `${fmt(i.potencialMediaT)} t`, `safra média · ano bom: ${fmt(i.potencialAnoBomT)} t`)}
+      ${kpi('Cobertura VAL', `${fmt(c.percentual, 1)}%`, `${fmt(c.imoveisVinculados)} imóveis · ${fmt(c.potencialMediaT ?? c.potencialAnoBomT)} t`)}
     </section>
     <section><p class="resumo">${resumoMunicipio(d, oport)}</p></section>
     <section><h2>Mercado: IBGE e Banco Central</h2>${tabelaMercado(m.mercado)}</section>
@@ -212,10 +212,10 @@ async function relatorioMunicipio(nome) {
 }
 function resumoMunicipio(d, oport) {
   const m = d.municipio, i = d.imoveis, c = d.cobertura, sa = d.socioambiental
-  const lavOp = oport.reduce((s, x) => s + (x.lavouraHa || 0), 0), potOp = oport.reduce((s, x) => s + (x.potencialT?.anoBom || 0), 0)
-  return `<b>${esc(m.nome)}</b> tem ${fmt(i.car)} imóveis no CAR (${fmt(i.areaCarHa)} ha declarados) e <b>${fmt(i.lavouraHa)} ha de lavoura de verão</b> no IBGE, com potencial de <b>${fmt(i.potencialAnoBomT)} t em ano bom</b>. `
+  const lavOp = oport.reduce((s, x) => s + (x.lavouraHa || 0), 0), potOp = oport.reduce((s, x) => s + (x.potencialT?.media || 0), 0)
+  return `<b>${esc(m.nome)}</b> tem ${fmt(i.car)} imóveis no CAR (${fmt(i.areaCarHa)} ha declarados) e <b>${fmt(i.lavouraHa)} ha de lavoura de verão</b> no IBGE, com potencial de <b>${fmt(i.potencialMediaT)} t na safra média</b> (${fmt(i.potencialAnoBomT)} t em ano bom). `
     + `O VAL cobre <b>${fmt(c.percentual, 1)}%</b> desse potencial com ${fmt(c.imoveisVinculados)} imóve${c.imoveisVinculados === 1 ? 'l vinculado' : 'is vinculados'}. `
-    + (oport.length ? `Os ${oport.length} maiores imóveis sem produtor do VAL somam ${fmt(lavOp)} ha de lavoura e ${fmt(potOp)} t em ano bom. ` : '')
+    + (oport.length ? `Os ${oport.length} maiores imóveis sem produtor do VAL somam ${fmt(lavOp)} ha de lavoura e ${fmt(potOp)} t na safra média. ` : '')
     + `A triagem socioambiental aponta ${fmt(sa.critico)} imóve${sa.critico === 1 ? 'l crítico' : 'is críticos'} e ${fmt(sa.atencao)} com atenção.`
 }
 function tabelaMercado(m) {
@@ -225,7 +225,7 @@ function tabelaMercado(m) {
     <td class="n">${ha(m[c]?.custeio2425)}</td><td class="n">${rs(m[c]?.custeio2425)}</td><td class="n">${ha(m[c]?.custeio2526)}</td><td class="n">${rs(m[c]?.custeio2526)}</td></tr>`
   return `<table><thead><tr><th>Cultura</th><th class="n">Área 2025 (ha)</th><th class="n">Rend. bom / médio / pior (t/ha)</th><th class="n">Custeio 24/25 (ha)</th><th class="n">R$/ha</th><th class="n">Custeio 25/26 (ha)</th><th class="n">R$/ha</th></tr></thead>
     <tbody>${linha('soja', 'Soja')}${linha('milho', 'Milho')}${linha('trigo', 'Trigo')}</tbody></table>
-    <p class="nota">Produção possível: ${fmt(m.potBom)} t em ano bom e ${fmt(m.potMed)} t na média (IBGE PAM 2021–2025). Custeio: crédito rural contratado (Banco Central, SICOR).</p>`
+    <p class="nota">Produção possível: ${fmt(m.potMed)} t na safra média e ${fmt(m.potBom)} t em ano bom (IBGE PAM 2021–2025). Custeio: crédito rural contratado (Banco Central, SICOR).</p>`
 }
 function tabelaPortes(portes) {
   const total = Object.values(portes).reduce((s, v) => s + v.areaHa, 0) || 1
@@ -236,7 +236,7 @@ function tabelaPortes(portes) {
 function tabelaOportunidades(lista) {
   if (!lista.length) return '<p class="nota">Todos os imóveis do CAR já têm produtor do VAL vinculado.</p>'
   return `<table><thead><tr><th>#</th><th>Imóvel</th><th class="n">Área (ha)</th><th class="n">Lavoura (ha)</th><th class="n">Potencial (t)</th><th>Matrícula</th><th>Porte</th><th>Socioamb.</th></tr></thead>
-    <tbody>${lista.map(x => `<tr><td><span class="num" style="background:#e5a528;color:#2b1d00">${x.n}</span></td><td><b>${esc(x.nome || 'Sem nome no registro')}</b><small>${esc(x.car)}</small></td><td class="n">${fmt(x.areaHa)}</td><td class="n">${fmt(x.lavouraHa)}</td><td class="n">${fmt(x.potencialT?.anoBom)}</td><td>${esc(matriculas(x.matricula))}</td><td>${esc(x.porte?.rotulo || '—')}</td><td>${selo(x.socioambiental?.nivel)}</td></tr>`).join('')}</tbody></table>`
+    <tbody>${lista.map(x => `<tr><td><span class="num" style="background:#e5a528;color:#2b1d00">${x.n}</span></td><td><b>${esc(x.nome || 'Sem nome no registro')}</b><small>${esc(x.car)}</small></td><td class="n">${fmt(x.areaHa)}</td><td class="n">${fmt(x.lavouraHa)}</td><td class="n">${fmt(x.potencialT?.media)}</td><td>${esc(matriculas(x.matricula))}</td><td>${esc(x.porte?.rotulo || '—')}</td><td>${selo(x.socioambiental?.nivel)}</td></tr>`).join('')}</tbody></table>`
 }
 function tabelaCarteira(lista) {
   if (!lista.length) return '<p class="nota">Nenhum produtor do VAL cadastrado no município.</p>'
@@ -377,7 +377,7 @@ async function painelCarteira() {
     <section class="kpis kpis-6">
       ${kpi('Produtores', fmt(t.produtores), `${fmt(t.comAreas)} com áreas · ${fmt(t.semAreas)} sem`)}
       ${kpi('Área vinculada', `${fmt(t.areaHa)} ha`, `${plural(t.areas, 'área', 'áreas')} · lavoura ${fmt(t.lavouraHa)} ha`)}
-      ${kpi('Potencial de grãos', `${fmt(t.potencialAnoBomT)} t`, `ano bom · média ${fmt(t.potencialMediaT)} t`)}
+      ${kpi('Potencial de grãos', `${fmt(t.potencialMediaT)} t`, `safra média · ano bom ${fmt(t.potencialAnoBomT)} t`)}
       ${kpi('Prontos para a EUDR', fmt(pe.ok), `${fmt(pe.conferir)} conferir · ${fmt(pe.bloqueio)} bloqueio`, false, pe.bloqueio ? 'nivel-critico' : pe.conferir ? 'nivel-atencao' : pe.ok ? 'nivel-ok' : '')}
       ${kpi('Pendência crítica', fmt(t.pendencias.critico), `${plural(t.pendencias.atencao, 'outro pede', 'outros pedem')} atenção`, false, t.pendencias.critico ? 'nivel-critico' : '')}
       ${kpi('Crédito rural em aberto', reaisCurto(t.credito.valor), `${plural(t.credito.produtores, 'produtor', 'produtores')} · SICOR`)}
@@ -396,7 +396,7 @@ async function painelCarteira() {
       <th data-ord="nome">Produtor</th><th class="n" data-ord="areaHa">Áreas</th><th class="n" data-ord="lavouraHa">Lavoura (ha)</th><th class="n" data-ord="potencial">Potencial (t)</th>
       <th data-ord="socio">Socioamb.</th><th data-ord="eudr">EUDR</th><th class="n" data-ord="credito">Crédito em aberto</th><th data-ord="pend">Pendências</th><th class="acoes">Abrir</th>
     </tr></thead><tbody id="cf-corpo"></tbody></table></div>
-    <p class="nota">Áreas: as vinculadas no mapa, sem contar duas vezes a parcela SIGEF dentro do CAR vinculado; embaixo, a área declarada no cadastro. Potencial em toneladas no ano bom, com a média embaixo. Clique no título de uma coluna para ordenar.</p></section>
+    <p class="nota">Áreas: as vinculadas no mapa, sem contar duas vezes a parcela SIGEF dentro do CAR vinculado; embaixo, a área declarada no cadastro. Potencial em toneladas na safra média, com o ano bom embaixo. Clique no título de uma coluna para ordenar.</p></section>
     <section><h2>Áreas no mapa</h2><div class="mapa" id="mapa"></div>
       <p class="nota eudr-legenda"><i style="background:${COR_EUDR.ok}"></i>sem impedimento <i style="background:${COR_EUDR.conferir}"></i>conferir <i style="background:${COR_EUDR.bloqueio}"></i>bloqueio na EUDR · cada ponto é uma área vinculada; o mapa segue os filtros.</p></section>
     <section><h2>Por município do cadastro</h2><div class="tabela-rolavel">${tabelaMunicipiosCarteira(t.porMunicipio)}</div></section>
@@ -411,7 +411,7 @@ async function painelCarteira() {
   // estado da tabela: filtros e ordenação; o mapa acompanha
   const est = { ord: 'pend', dir: -1 }
   const valor = {
-    nome: x => semAcento(x.nome), areaHa: x => x.areaHa, lavouraHa: x => x.lavouraHa, potencial: x => x.potencial.anoBom,
+    nome: x => semAcento(x.nome), areaHa: x => x.areaHa, lavouraHa: x => x.lavouraHa, potencial: x => x.potencial.media,
     socio: x => (x.areas ? ORDEM_SA[x.socioambiental.nivel] : -1), eudr: x => ORDEM_EUDR[x.eudr.nivel], credito: x => x.credito?.valor || 0,
     pend: x => -x.ordem   // a ordem do servidor: pendência mais grave e maior potencial primeiro
   }
@@ -456,7 +456,7 @@ async function painelCarteira() {
 function resumoCarteira(t) {
   const pe = t.eudr.produtores
   const eudr = [pe.ok && `<b>${plural(pe.ok, 'está pronto', 'estão prontos')}</b>`, pe.conferir && `${fmt(pe.conferir)} pede${pe.conferir === 1 ? '' : 'm'} conferência`, pe.bloqueio && `<b>${fmt(pe.bloqueio)} com bloqueio</b>`].filter(Boolean)
-  return `A carteira tem <b>${plural(t.produtores, 'produtor', 'produtores')}</b>; ${t.comAreas === t.produtores ? 'todos' : fmt(t.comAreas)} com áreas vinculadas, que somam ${fmt(t.areaHa)} ha e <b>${fmt(t.potencialAnoBomT)} t de potencial em ano bom</b>. `
+  return `A carteira tem <b>${plural(t.produtores, 'produtor', 'produtores')}</b>; ${t.comAreas === t.produtores ? 'todos' : fmt(t.comAreas)} com áreas vinculadas, que somam ${fmt(t.areaHa)} ha e <b>${fmt(t.potencialMediaT)} t de potencial na safra média</b>. `
     + (t.comAreas ? `Para a EUDR, ${eudr.join(', ')}${t.semAreas ? `; ${plural(t.semAreas, 'produtor ainda não tem', 'produtores ainda não têm')} área para avaliar` : ''}. ` : `${t.semAreas === 1 ? 'Ele ainda não tem' : 'Nenhum tem ainda'} área vinculada: vincule as áreas no mapa para ver potencial, triagem e EUDR. `)
     + (t.pendencias.critico ? `<b>${plural(t.pendencias.critico, 'produtor tem', 'produtores têm')} pendência crítica</b>. ` : 'Nenhum produtor tem pendência crítica. ')
     + (t.credito.produtores ? `Há ${reaisCurto(t.credito.valor)} de crédito rural em aberto nas áreas de ${plural(t.credito.produtores, 'produtor', 'produtores')}.` : '')
@@ -479,12 +479,12 @@ function linhaCarteira(x) {
   const pend = x.pendencias.length ? `<ul class="pend">${x.pendencias.map(p => `<li class="${p.nivel}">${esc(p.texto)}</li>`).join('')}</ul>` : '<span class="ok-txt">Nada pendente</span>'
   const acoes = [x.areas && `<a href="/relatorio.html?eudr=${encodeURIComponent(x.id)}" target="_blank" rel="noopener">Dossiê EUDR</a>`, `<a href="/relatorio.html?produtor=${encodeURIComponent(x.id)}" target="_blank" rel="noopener">Relatório</a>`].filter(Boolean).join('')
   return `<tr><td><b>${esc(x.nome)}</b><small>${esc(sub)}</small></td><td class="n">${areas}</td><td class="n">${x.areas ? fmt(x.lavouraHa) : '—'}</td>
-    <td class="n">${x.areas ? `${fmt(x.potencial.anoBom)}<small>média ${fmt(x.potencial.media)}</small>` : '—'}</td>
+    <td class="n">${x.areas ? `${fmt(x.potencial.media)}<small>ano bom ${fmt(x.potencial.anoBom)}</small>` : '—'}</td>
     <td>${x.areas ? selo(x.socioambiental.nivel) : '—'}</td><td>${eu}</td><td class="n">${cred}</td><td class="t-pend">${pend}</td><td class="acoes">${acoes}</td></tr>`
 }
 function tabelaMunicipiosCarteira(lista) {
   return `<table><thead><tr><th>Município</th><th class="n">Produtores</th><th class="n">Com áreas</th><th class="n">Área vinculada (ha)</th><th class="n">Lavoura (ha)</th><th class="n">Potencial (t)</th><th class="n">EUDR conferir</th><th class="n">EUDR bloqueio</th><th class="n">Pendência crítica</th></tr></thead>
-    <tbody>${lista.map(m => `<tr><td><b>${esc(m.municipio)}</b></td><td class="n">${fmt(m.produtores)}</td><td class="n">${fmt(m.comAreas)}</td><td class="n">${fmt(m.areaHa)}</td><td class="n">${fmt(m.lavouraHa)}</td><td class="n">${fmt(m.potencialAnoBomT)}</td><td class="n">${m.conferir ? fmt(m.conferir) : '—'}</td><td class="n">${m.bloqueio ? fmt(m.bloqueio) : '—'}</td><td class="n">${m.pendenciasCriticas ? fmt(m.pendenciasCriticas) : '—'}</td></tr>`).join('')}</tbody></table>`
+    <tbody>${lista.map(m => `<tr><td><b>${esc(m.municipio)}</b></td><td class="n">${fmt(m.produtores)}</td><td class="n">${fmt(m.comAreas)}</td><td class="n">${fmt(m.areaHa)}</td><td class="n">${fmt(m.lavouraHa)}</td><td class="n">${fmt(m.potencialMediaT ?? m.potencialAnoBomT)}</td><td class="n">${m.conferir ? fmt(m.conferir) : '—'}</td><td class="n">${m.bloqueio ? fmt(m.bloqueio) : '—'}</td><td class="n">${m.pendenciasCriticas ? fmt(m.pendenciasCriticas) : '—'}</td></tr>`).join('')}</tbody></table>`
 }
 // planilha no padrão do Excel em português: ponto e vírgula, vírgula decimal e BOM para os acentos
 function csvCarteira(lista) {
@@ -494,10 +494,10 @@ function csvCarteira(lista) {
     if (/^[=+\-@\t\r]/.test(s) && !/^-?\d/.test(s)) s = `'${s}`   // texto que o Excel leria como fórmula
     return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
   }
-  const cab = ['Produtor', 'Município', 'UF', 'Consultor', 'Relacionamento', 'Áreas vinculadas', 'Área vinculada (ha)', 'Área declarada (ha)', 'Lavoura (ha)', 'Potencial ano bom (t)', 'Potencial média (t)',
+  const cab = ['Produtor', 'Município', 'UF', 'Consultor', 'Relacionamento', 'Áreas vinculadas', 'Área vinculada (ha)', 'Área declarada (ha)', 'Lavoura (ha)', 'Potencial safra média (t)', 'Potencial ano bom (t)',
     'Socioambiental', 'EUDR', 'Áreas EUDR sem impedimento', 'Áreas EUDR conferir', 'Áreas EUDR bloqueio', 'Área sem bloqueio EUDR (ha)', 'Áreas com alerta MapBiomas', 'Áreas com CAR cancelado, suspenso ou pendente',
     'Crédito em aberto (R$)', 'Operações em aberto', 'Bancos', 'Pendências']
-  const linhas = lista.map(x => [x.nome, x.municipio, x.uf, x.consultor, rot.relationships?.[x.relacionamento] || x.relacionamento, x.areas, num(x.areaHa), num(x.areaDeclaradaHa), num(x.lavouraHa), num(x.potencial.anoBom, 1), num(x.potencial.media, 1),
+  const linhas = lista.map(x => [x.nome, x.municipio, x.uf, x.consultor, rot.relationships?.[x.relacionamento] || x.relacionamento, x.areas, num(x.areaHa), num(x.areaDeclaradaHa), num(x.lavouraHa), num(x.potencial.media, 1), num(x.potencial.anoBom, 1),
     x.areas ? NIVEL[x.socioambiental.nivel] : '', NIVEL_EUDR_PROD[x.eudr.nivel], x.eudr.ok, x.eudr.conferir, x.eudr.bloqueio, num(x.eudr.areaLivreHa), x.historico.areasComAlerta, x.carProblema,
     x.credito ? num(x.credito.valor, 0) : '', x.credito?.operacoes || '', x.credito ? x.credito.bancos.join(', ') : '', x.pendencias.map(p => p.texto).join(' | ')])
   return '﻿' + [cab, ...linhas].map(l => l.map(cel).join(';')).join('\r\n')
@@ -514,12 +514,12 @@ async function relatorioRaio(param, nome) {
   try { d = await api(`/api/geo/raio?lat=${lat}&lng=${lng}&km=${km || 30}${nome ? `&nome=${encodeURIComponent(nome)}` : ''}`) } catch (e) { return aviso(esc(e.message), true) }
   const titulo = d.nome || (d.municipios[0] ? `Perto de ${d.municipios[0].municipio}` : 'Ponto escolhido')
   document.title = `${titulo} · Raio de captação · VAL Geomap`
-  const a = d.armazens, v = d.val, o = d.oportunidades, pot = d.potencialT.anoBom || 0
+  const a = d.armazens, v = d.val, o = d.oportunidades, pot = d.potencialT.media || 0
   const op = o.itens.map((x, i) => ({ ...x, n: i + 1 }))
   $('#relatorio').innerHTML = `
     ${cabecalho(`Raio de captação · ${d.km} km`, titulo, [`Centro ${lat.toFixed(5)}, ${lng.toFixed(5)}`, `Emitido em ${dataHora(d.geradoEm)}`])}
     <section class="kpis kpis-6">
-      ${kpi('Potencial de grãos', tCurtoR(pot), `ano bom · média ${tCurtoR(d.potencialT.media)}`)}
+      ${kpi('Potencial de grãos', tCurtoR(pot), `safra média · ano bom ${tCurtoR(d.potencialT.anoBom)}`)}
       ${kpi('Lavoura estimada', `${fmt(d.imoveis.lavouraHa)} ha`, d.mapeado.lavouraHa ? `${fmt(d.mapeado.sojaHa)} ha de soja (MapBiomas)` : '')}
       ${kpi('Imóveis no CAR', fmt(d.imoveis.car), `${fmt(d.imoveis.areaHa)} ha${d.imoveis.sigefSemCar ? ` · +${fmt(d.imoveis.sigefSemCar)} SIGEF` : ''}`)}
       ${kpi('Fatia do VAL', `${fmt(v.fatiaPct, 1)}%`, `${tCurtoR(v.potencialT)} · ${plural(v.produtoresComArea, 'produtor', 'produtores')}`, false, v.fatiaPct >= 20 ? 'nivel-ok' : '')}
@@ -542,7 +542,7 @@ async function relatorioRaio(param, nome) {
       <p class="nota">Cooperativas ${tCurtoR(a.porDono.coop || 0)} · empresas ${tCurtoR(a.porDono.priv || 0)} · oficiais ${tCurtoR(a.porDono.ofic || 0)} · granel ${tCurtoR(a.granelT)}. Armazém de pessoa física não tem endereço na CONAB e fica fora do raio.</p>` : '<p class="nota">Nenhum armazém da CONAB com endereço no raio.</p>'}</section>
     ${v.produtores.length ? `<section><h2>Clientes do VAL no raio</h2><table><thead><tr><th>Produtor</th><th class="n">Áreas no raio</th><th class="n">Potencial (t)</th><th class="n">Distância</th></tr></thead><tbody>${v.produtores.map(p => `<tr><td><b>${esc(p.nome)}</b></td><td class="n">${fmt(p.areas)}</td><td class="n">${fmt(p.potencialT)}</td><td class="n">${fmt(p.km, 1)} km</td></tr>`).join('')}</tbody></table></section>` : ''}
     <section><h2>Municípios</h2><table><thead><tr><th>Município</th><th class="n">Imóveis no raio</th><th class="n">Potencial (t)</th><th class="n">Com o VAL</th></tr></thead><tbody>${d.municipios.map(m => `<tr><td><b>${esc(m.municipio)}</b></td><td class="n">${fmt(m.imoveis)}</td><td class="n">${fmt(m.potencialT)}</td><td class="n">${m.potencialT ? `${fmt(m.valPotencialT / m.potencialT * 100, 1)}%` : '—'}</td></tr>`).join('')}</tbody></table></section>
-    ${rodape(d.base, ['Imóveis contados pelo centro do polígono; parcela SIGEF dentro de CAR e CAR repetido não somam duas vezes. Potencial em ano bom = lavoura estimada × rendimento dos 2 melhores anos do IBGE no município.', d.base.armazens ? `Armazéns: ${esc(d.base.armazens)}.` : ''].filter(Boolean))}`
+    ${rodape(d.base, ['Imóveis contados pelo centro do polígono; parcela SIGEF dentro de CAR e CAR repetido não somam duas vezes. Potencial na safra média = lavoura estimada × rendimento médio do IBGE no município em 2021–2025, com as secas.', d.base.armazens ? `Armazéns: ${esc(d.base.armazens)}.` : ''].filter(Boolean))}`
   const { mapa, fundo } = novoMapa(), c = L.latLng(lat, lng)
   mapa.fitBounds(c.toBounds(d.km * 2000), { padding: [12, 12] })   // a caixa do círculo, sem depender do mapa já desenhado
   L.circle(c, { radius: d.km * 1000, color: '#0b6247', weight: 2.5, dashArray: '8 6', fillColor: '#c8f25e', fillOpacity: 0.08 }).addTo(mapa)
@@ -557,7 +557,7 @@ async function relatorioRaio(param, nome) {
 }
 function resumoRaio(d) {
   const a = d.armazens, v = d.val, o = d.oportunidades
-  return `Num raio de <b>${d.km} km</b> há ${fmt(d.imoveis.car)} imóveis no CAR, com <b>${fmt(d.imoveis.lavouraHa)} ha</b> de lavoura estimada e <b>${tCurtoR(d.potencialT.anoBom)}</b> de potencial em ano bom. `
+  return `Num raio de <b>${d.km} km</b> há ${fmt(d.imoveis.car)} imóveis no CAR, com <b>${fmt(d.imoveis.lavouraHa)} ha</b> de lavoura estimada e <b>${tCurtoR(d.potencialT.media)}</b> de potencial na safra média. `
     + (v.imoveis ? `O VAL tem <b>${fmt(v.fatiaPct, 1)}%</b> desse potencial, em ${plural(v.imoveis, 'imóvel vinculado', 'imóveis vinculados')} de ${plural(v.produtoresComArea, 'produtor', 'produtores')}. ` : 'Nenhuma área do raio está vinculada a produtor do VAL. ')
     + (a.capacidadeT ? `Os armazéns da CONAB no raio guardam ${tCurtoR(a.capacidadeT)}, <b>${fmt(a.coberturaPct)}% da safra possível</b>${a.coberturaPct < 100 ? ' (falta armazém: quem tem onde guardar compra na colheita)' : ' (sobra armazém: a disputa pelo grão é maior)'}. ` : 'Não há armazém da CONAB com endereço no raio. ')
     + (o.total ? `${plural(o.total, 'imóvel sem cliente soma', 'imóveis sem cliente somam')} ${tCurtoR(o.potencialT)}.` : '')

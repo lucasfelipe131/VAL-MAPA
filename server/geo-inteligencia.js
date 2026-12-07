@@ -207,11 +207,14 @@ export function calibrar(imoveis, mercadoPorCodigo, { lavouraSat = null } = {}) 
     r.pot = potencialDe(r.lav, m)
   }
 }
+// med = safra média (PAM 2021–2025, com as secas): é o número principal do Geomap. bom = média dos 2 melhores anos.
+// soja, milho e trigo repartem a safra média.
 export function potencialDe(lavouraHa, m) {
   if (!m || !lavouraHa) return { bom: 0, med: 0, soja: 0, milho: 0, trigo: 0 }
   const fr = k => m[k].area / m.verao
-  const soja = lavouraHa * fr('soja') * m.soja.bom, milho = lavouraHa * fr('milho') * m.milho.bom, trigo = lavouraHa * fr('trigo') * m.trigo.bom
-  return { bom: soja + milho + trigo, med: lavouraHa * m.thaMed, soja, milho, trigo }
+  const bom = lavouraHa * (fr('soja') * m.soja.bom + fr('milho') * m.milho.bom + fr('trigo') * m.trigo.bom)
+  const soja = lavouraHa * fr('soja') * m.soja.med, milho = lavouraHa * fr('milho') * m.milho.med, trigo = lavouraHa * fr('trigo') * m.trigo.med
+  return { bom, med: soja + milho + trigo, soja, milho, trigo }
 }
 const arred = v => Math.round(v)
 
@@ -1252,7 +1255,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       }
       x.pendencias = pendenciasProdutor(x)
       return x
-    }).sort((x, y) => pendenciaMax(y) - pendenciaMax(x) || (y.potencial.anoBom - x.potencial.anoBom) || String(x.nome).localeCompare(String(y.nome), 'pt-BR'))
+    }).sort((x, y) => pendenciaMax(y) - pendenciaMax(x) || (y.potencial.media - x.potencial.media) || String(x.nome).localeCompare(String(y.nome), 'pt-BR'))
     return {
       geradoEm: new Date().toISOString(), referencia: { eudr: { corte: EUDR.corte, aplicacao: EUDR.aplicacao }, coberturaDeclarada: COBERTURA_DECLARADA },
       base: { regiao: b.cab.regiao, geradoEm: b.cab.geradoEm, fontes: b.cab.fontes, camadas: b.cab.camadas || null, historico: historicoBase()?.fonte || null, credito: c ? c.fonte : null, embargos: embargosVivo.estado === 'ok' ? { consultadoEm: embargosVivo.consultadoEm } : null },
@@ -1300,13 +1303,13 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       if (v) { t.mapeado.lavouraHa += lavouraMB(v); t.mapeado.sojaHa += v[IDX_MB.soja] || 0; t.mapeado.arrozHa += v[IDX_MB.arroz] || 0; t.mapeado.mataHa += mataMB(v) }
       const pc = porte(modulosDe(r))?.classe || 'sem'; t.portes[pc] = (t.portes[pc] || 0) + 1
       if (r.risco?.nivel === 'critico') t.alertas.critico++; else if (r.risco?.nivel === 'atencao') t.alertas.atencao++
-      const f = faixa(d); f.imoveis++; f.lavouraHa += r.lav || 0; f.potencialT += r.pot.bom || 0
+      const f = faixa(d); f.imoveis++; f.lavouraHa += r.lav || 0; f.potencialT += r.pot.med || 0
       const ps = vinc.get(r.id)
       const m = porMun.get(r.mun) || { codigoIbge: r.mun, municipio: r.municipio, imoveis: 0, potencialT: 0, valPotencialT: 0 }
-      m.imoveis++; m.potencialT += r.pot.bom || 0
+      m.imoveis++; m.potencialT += r.pot.med || 0
       if (ps?.length) {
-        val.imoveis++; val.lavouraHa += r.lav || 0; val.potencialT += r.pot.bom || 0; f.valPotencialT += r.pot.bom || 0; m.valPotencialT += r.pot.bom || 0
-        for (const p of ps) { const x = val.produtores.get(p) || { id: p, potencialT: 0, areas: 0, km: d }; x.potencialT += r.pot.bom || 0; x.areas++; x.km = Math.min(x.km, d); val.produtores.set(p, x) }
+        val.imoveis++; val.lavouraHa += r.lav || 0; val.potencialT += r.pot.med || 0; f.valPotencialT += r.pot.med || 0; m.valPotencialT += r.pot.med || 0
+        for (const p of ps) { const x = val.produtores.get(p) || { id: p, potencialT: 0, areas: 0, km: d }; x.potencialT += r.pot.med || 0; x.areas++; x.km = Math.min(x.km, d); val.produtores.set(p, x) }
       }
       porMun.set(r.mun, m)
     }
@@ -1323,8 +1326,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     // produtores do VAL com pino no raio (mesmo sem área vinculada)
     const produtores = await store.all('producers'), nomes = new Map(produtores.map(p => [p.id, p.name]))
     const comPino = produtores.filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lng) && dist(p.lng, p.lat) <= km)
-    const semCliente = dentro.filter(x => !vinc.get(x.r.id)?.length).sort((a, c) => (c.r.pot.bom || 0) - (a.r.pot.bom || 0))
-    const pot = t.potencial.anoBom
+    const semCliente = dentro.filter(x => !vinc.get(x.r.id)?.length).sort((a, c) => (c.r.pot.med || 0) - (a.r.pot.med || 0))
+    const pot = t.potencial.media
     // produtores com pino no raio: os da base (nome de área SIGEF, armazém, CNPJ, outorga) e os clientes do VAL
     const prod = await produtoresNoRaio({ centros: [{ nome: 'centro', ponto: [lng, lat] }], km, limite: 40 })
     const arred1 = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v) : v]))
@@ -1342,7 +1345,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         itens: prod.itens.map(x => ({ id: x.id, nome: x.nome, tipo: x.tipo, municipio: x.municipio, km: x.km, rumo: x.rumo, areaHa: x.areaHa, potencialT: x.potencialT, cliente: x.cliente?.nome || null, ponto: x.ponto, fontes: x.fontes })),
         clientesVal: prod.clientesVal.slice(0, 60).map(({ centro, ...x }) => x) },
       municipios: [...porMun.values()].sort((a, c) => c.potencialT - a.potencialT).slice(0, 20).map(m => ({ ...m, potencialT: Math.round(m.potencialT), valPotencialT: Math.round(m.valPotencialT) })),
-      oportunidades: { total: semCliente.length, potencialT: Math.round(semCliente.reduce((s, x) => s + (x.r.pot.bom || 0), 0)),
+      oportunidades: { total: semCliente.length, potencialT: Math.round(semCliente.reduce((s, x) => s + (x.r.pot.med || 0), 0)),
         itens: semCliente.slice(0, 30).map(({ r, d }) => ({ id: r.id, fonte: r.f, nome: r.nome || '', municipio: r.municipio, areaHa: r1(r.a || 0), lavouraHa: r1(r.lav || 0), potencialT: Math.round(r.pot.bom || 0), km: r1(d), porte: porte(modulosDe(r))?.rotulo || '', risco: r.risco?.nivel || 'ok', car: r.car || '', ponto: r.c })) }
     }
   }
@@ -1500,7 +1503,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const soma = f => rs.reduce((s, r) => s + (f(r) || 0), 0), r1 = v => Math.round(v * 10) / 10
     const areas = rs.map(r => {
       const eu = eudrDaArea(r), so = soloCurto(r), rv = relevoCurto(r), carRel = r.f === 'CAR' ? r : (r.lk ? b.porId.get(r.lk) : null)
-      return { id: r.id, ...linhaDeArea(r, {}), situacaoCar: carRel?.st || '', potencialT: Math.round(r.pot?.bom || 0), porte: porte(modulosDe(r))?.rotulo || '',
+      return { id: r.id, ...linhaDeArea(r, {}), situacaoCar: carRel?.st || '', potencialT: Math.round(r.pot?.med || 0), porte: porte(modulosDe(r))?.rotulo || '',
         risco: r.risco?.nivel || 'ok', riscoMotivo: r.risco?.motivos?.[0]?.texto || '', eudr: eu.nivel, eudrMotivo: eu.motivo || '',
         solo: so ? `${so.nome} (${Math.round(so.pct)}%)` : '', mecanizavelPct: rv ? rv.mecanizavelPct : null, creditoAtivo: creditoCurto(r).creditoAtivo || null }
     })
@@ -1968,7 +1971,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     { titulo: 'Imóvel', chave: 'imovel', largura: 32 }, { titulo: 'Fonte', chave: 'fonte', largura: 8 }, { titulo: 'Código do CAR', chave: 'car', largura: 44 },
     { titulo: 'Parcela SIGEF', chave: 'parcela', largura: 38 }, { titulo: 'Matrícula(s)', chave: 'matriculas', largura: 20 }, { titulo: 'Cartório (CNS)', chave: 'cns', largura: 12 },
     { titulo: 'Município', chave: 'municipio', largura: 20 }, { titulo: 'Área (ha)', chave: 'areaHa', tipo: 'numero', largura: 11 }, { titulo: 'Lavoura est. (ha)', chave: 'lavouraHa', tipo: 'numero', largura: 13 },
-    { titulo: 'Potencial do produtor (t)', chave: 'potencialT', tipo: 'numero', largura: 14 }, { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 12 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 12 },
+    { titulo: 'Potencial do produtor, safra média (t)', chave: 'potencialT', tipo: 'numero', largura: 16 }, { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 12 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 12 },
     { titulo: 'Google Maps', chave: 'mapa', tipo: 'link', largura: 44 }
   ]
   const linkMapa = (lat, lng) => `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lng.toFixed(6)}`
@@ -2003,7 +2006,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       await valLinhas(r.clientesVal, c => ({ km: c.km, rumo: c.rumo }))
       titulo = `Produtores a ${km} km de ${centros.length > 1 ? `${centros[0].nome} (${centros.length} unidades)` : centros[0].nome}`
       subtitulo = centros.length > 1 ? `Centro do raio: as ${centros.length} unidades com armazém na CONAB${unidadesDaEmpresa > centros.length ? ` (de ${unidadesDaEmpresa})` : ''}` : `${centros[0].rotulo}${centros[0].municipio ? ` · ${centros[0].municipio}` : ''}`
-      resumo = `${r.total} produtores da base com pino somam ${Math.round(r.potencialT).toLocaleString('pt-BR')} t em ano bom; ${r.naoClientes} ainda não são clientes. ${r.clientesVal.length} clientes do VAL no raio.`
+      resumo = `${r.total} produtores da base com pino somam ${Math.round(r.potencialT).toLocaleString('pt-BR')} t na safra média; ${r.naoClientes} ainda não são clientes. ${r.clientesVal.length} clientes do VAL no raio.`
     } else if (pd.tipo === 'municipio') {
       const cod = codigoDe(b, pd.municipio || ''); if (!b.cab.municipios[cod]) throw domainError('Município fora da base.', 404)
       const lista = filtrarProspectos(prospectos().lista, { municipios: [cod], tipo: pd.tp || '', areaMin: Number(pd.areaMin) || 0, potMin: Number(pd.potMin) || 0, naoClientes: pd.nc === '1', ordenar: 'potencial' }, { clienteDe: ctx.clienteDe })
@@ -2042,7 +2045,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       ...(f.areasPelaBase ? [['Origem das áreas', 'mesmo nome na base de produtores do município (ainda não vinculadas ao cliente: confira e vincule)']] : []),
       ['Áreas na base', `${n.areas}${n.matriculas ? ` (${n.matriculas} ${n.matriculas === 1 ? 'matrícula' : 'matrículas'})` : ''}`], ['Área somada', `${nBr(n.areaHa, 1)} ha`], ['Lavoura estimada', `${nBr(n.lavouraHa)} ha`],
       ...(n.porte ? [['Porte', `${n.porte} (${nBr(n.modulosFiscais, 1)} módulos fiscais)`]] : []),
-      ['Potencial em ano bom', `${nBr(pt.anoBom)} t`], ['Potencial na média', `${nBr(pt.media)} t`],
+      ['Potencial na safra média', `${nBr(pt.media)} t`], ['Em ano bom', `${nBr(pt.anoBom)} t`],
       ...(pt.soja || pt.milho || pt.trigo ? [['Soja · milho · trigo', `${nBr(pt.soja)} · ${nBr(pt.milho)} · ${nBr(pt.trigo)} t`]] : []),
       ...(n.armazemT ? [['Armazém próprio (CONAB)', `${nBr(n.armazemT)} t de capacidade`]] : [])
     ] })
@@ -2061,17 +2064,17 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       ...f.perto.armazens.slice(0, 3).map(a => `Armazém ${a.dono.toLowerCase()}: ${a.nome}${a.municipio ? ` (${a.municipio})` : ''} · ${nBr(a.capacidadeT)} t · ${pertoTxt(a)}`),
       ...(f.perto.clientesVal.length ? [`Clientes do VAL a até 30 km: ${f.perto.clientesVal.slice(0, 4).map(x => `${x.nome} (${nBr(x.km, 1)} km)`).join(', ')}`] : ['Nenhum cliente do VAL a até 30 km.'])
     ] })
-    const kpis = [['Área', `${nBr(n.areaHa)} ha`], ['Lavoura est.', `${nBr(n.lavouraHa)} ha`], ['Potencial (ano bom)', `${nBr(pt.anoBom)} t`], ['Áreas · matrículas', `${n.areas} · ${n.matriculas}`],
+    const kpis = [['Área', `${nBr(n.areaHa)} ha`], ['Lavoura est.', `${nBr(n.lavouraHa)} ha`], ['Potencial (safra média)', `${nBr(pt.media)} t`], ['Áreas · matrículas', `${n.areas} · ${n.matriculas}`],
       ['Socioambiental', NIVEL_TXT[socio.nivel] || socio.nivel], ['EUDR', eu.areas ? (eu.bloqueio ? `${eu.bloqueio} com bloqueio` : eu.conferir ? `${eu.conferir} a conferir` : 'livre') : '—']]
     const colunas = [
       { titulo: 'Imóvel', chave: 'imovel', largura: 30 }, { titulo: 'Fonte', chave: 'fonte', largura: 7 }, { titulo: 'Código do CAR', chave: 'car', largura: 44 }, { titulo: 'Situação do CAR', chave: 'situacaoCar', largura: 14 },
       { titulo: 'Parcela SIGEF', chave: 'parcela', largura: 38 }, { titulo: 'Matrícula(s)', chave: 'matriculas', largura: 18 }, { titulo: 'Cartório (CNS)', chave: 'cns', largura: 12 }, { titulo: 'Município', chave: 'municipio', largura: 18 },
-      { titulo: 'Área (ha)', chave: 'areaHa', tipo: 'numero', largura: 10 }, { titulo: 'Lavoura est. (ha)', chave: 'lavouraHa', tipo: 'numero', largura: 12 }, { titulo: 'Potencial ano bom (t)', chave: 'potencialT', tipo: 'numero', largura: 12 },
+      { titulo: 'Área (ha)', chave: 'areaHa', tipo: 'numero', largura: 10 }, { titulo: 'Lavoura est. (ha)', chave: 'lavouraHa', tipo: 'numero', largura: 12 }, { titulo: 'Potencial safra média (t)', chave: 'potencialT', tipo: 'numero', largura: 12 },
       { titulo: 'Porte', chave: 'porte', largura: 14 }, { titulo: 'Socioambiental', chave: 'riscoTxt', largura: 13 }, { titulo: 'Motivo', chave: 'riscoMotivo', largura: 40 }, { titulo: 'EUDR', chave: 'eudrTxt', largura: 10 }, { titulo: 'Motivo EUDR', chave: 'eudrMotivo', largura: 40 },
       { titulo: 'Solo principal', chave: 'solo', largura: 28 }, { titulo: 'Mecanizável (%)', chave: 'mecanizavelPct', tipo: 'numero', largura: 11 }, { titulo: 'Crédito ativo (R$)', chave: 'creditoAtivoR', tipo: 'numero', largura: 14 },
       { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 12 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 12 }, { titulo: 'Google Maps', chave: 'mapa', tipo: 'link', largura: 44 }]
     const linhas = f.areas.map(a => ({ ...a, imovel: a.imovel === `CAR ${a.car}` ? 'Sem nome (CAR)' : /^Parcela SIGEF /.test(a.imovel) && a.imovel === `Parcela SIGEF ${a.parcela || a.id}` ? 'Sem nome (SIGEF)' : a.imovel, riscoTxt: NIVEL_TXT[a.risco] || a.risco, eudrTxt: EUDR_TXT[a.eudr] || a.eudr, creditoAtivoR: a.creditoAtivo ? Math.round(a.creditoAtivo.valor) : null }))
-    const resumo = `${f.nome}${f.municipio ? `, de ${f.municipio}` : ''}: ${n.areas ? `${n.areas} ${n.areas === 1 ? 'área' : 'áreas'} com ${nBr(n.areaHa)} ha e ~${nBr(pt.anoBom)} t de potencial em ano bom` : 'sem área ligada na base'}${f.cliente ? '; já é cliente do VAL' : '; ainda não é cliente do VAL'}.`
+    const resumo = `${f.nome}${f.municipio ? `, de ${f.municipio}` : ''}: ${n.areas ? `${n.areas} ${n.areas === 1 ? 'área' : 'áreas'} com ${nBr(n.areaHa)} ha e ~${nBr(pt.media)} t de potencial na safra média` : 'sem área ligada na base'}${f.cliente ? '; já é cliente do VAL' : '; ainda não é cliente do VAL'}.`
     return { titulo: `Ficha do produtor: ${f.nome}`, subtitulo: `${f.tipo === 'empresa' ? 'Empresa' : 'Pessoa'}${f.municipio ? ` · ${f.municipio}` : ''}${f.origem === 'val' ? ' · cliente do VAL' : ' · produtor da base'}`, resumo, kpis, secoes, colunas, linhas }
   }
   async function enviarFicha(response, pd, formato) {
@@ -2124,7 +2127,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const colunas = [{ titulo: 'Ordem', chave: 'ordem', tipo: 'numero', largura: 7 }, { titulo: 'Produtor', chave: 'nome', largura: 34 }, { titulo: 'Tipo', chave: 'tipoTxt', largura: 9 }, { titulo: 'Cliente do VAL', chave: 'cliente', largura: 18 },
       { titulo: 'Município', chave: 'municipio', largura: 20 }, { titulo: 'Km do trecho', chave: 'kmTrecho', tipo: 'numero', largura: 11 }, { titulo: 'Km acumulado', chave: 'kmAcumulado', tipo: 'numero', largura: 12 },
       { titulo: 'Chegada (desde a saída)', chave: 'chegada', largura: 14 }, { titulo: 'Distância da saída (km, reta)', chave: 'kmDaSaida', tipo: 'numero', largura: 14 }, { titulo: 'Área (ha)', chave: 'areaHa', tipo: 'numero', largura: 10 },
-      { titulo: 'Potencial ano bom (t)', chave: 'potencialT', tipo: 'numero', largura: 12 }, ...(r.porCredito ? [{ titulo: 'Crédito vencendo (R$)', chave: 'creditoVencendo', tipo: 'numero', largura: 15 }, { titulo: 'Primeiro vencimento', chave: 'venceTxt', largura: 13 }] : []), { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 12 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 12 },
+      { titulo: 'Potencial safra média (t)', chave: 'potencialT', tipo: 'numero', largura: 12 }, ...(r.porCredito ? [{ titulo: 'Crédito vencendo (R$)', chave: 'creditoVencendo', tipo: 'numero', largura: 15 }, { titulo: 'Primeiro vencimento', chave: 'venceTxt', largura: 13 }] : []), { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 12 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 12 },
       { titulo: 'Google Maps', chave: 'mapa', tipo: 'link', largura: 44 }, { titulo: 'Anotações', chave: 'anot', largura: 40 }]
     let corpo
     if (formato === 'csv') corpo = planilhaCsv({ colunas, linhas })
@@ -2331,7 +2334,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     if (pd.tipo === 'roteiro') return enviarRoteiro(response, pd, formato)
     const l = await listaParaArquivo(pd)
     const notas = ['Nomes de produtores são pistas de cadastros públicos (nome da parcela no SIGEF, armazém da CONAB, CNPJ do agro, outorga de água): o CAR não publica o proprietário. Confirme pela matrícula ou com o próprio produtor.',
-      'Coordenadas: centro do imóvel (SIRGAS 2000/WGS 84). Matrículas normalizadas a partir do SIGEF; parcela sem matrícula no registro fica em branco. Potencial em toneladas em ano bom (estimativa calibrada pelo IBGE).',
+      'Coordenadas: centro do imóvel (SIRGAS 2000/WGS 84). Matrículas normalizadas a partir do SIGEF; parcela sem matrícula no registro fica em branco. Potencial em toneladas na safra média, com as secas (estimativa calibrada pelo IBGE).',
       ...(l.cortada ? [`Lista cortada nas primeiras ${l.linhas.length} linhas.`] : [])]
     const nomeArq = `val-${slugArq(l.titulo)}-${new Date().toISOString().slice(0, 10)}`
     if (formato === 'pdf') {
@@ -2386,7 +2389,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   function compacto(r, vinc, nomesVal) {
     const pc = porte(modulosDe(r))
     return {
-      id: r.id, fonte: r.f, nome: r.nome || '', municipio: r.municipio, areaHa: r1(r.a || 0), lavouraHa: r1(r.lav || 0), potencialAnoBomT: arred(r.pot?.bom || 0),
+      id: r.id, fonte: r.f, nome: r.nome || '', municipio: r.municipio, areaHa: r1(r.a || 0), lavouraHa: r1(r.lav || 0), potencialMediaT: arred(r.pot?.med || 0), potencialAnoBomT: arred(r.pot?.bom || 0),
       ...(r.f === 'CAR' ? { situacaoCar: r.st || '', tipo: r.tp || '', ...(r.gem ? { repeteOPoligonoDoCar: base.porId.get(r.lk)?.car || r.lk } : {}) } : { dentroDeCar: r.dup ? r.lk : '' }), ...(r.mat ? { matricula: r.mat } : {}),
       porte: pc ? `${pc.rotulo} (${pc.modulos} MF)` : '', risco: r.risco ? { nivel: r.risco.nivel, motivo: r.risco.motivos?.[0]?.texto || '' } : { nivel: 'ok' },
       produtoresVal: (vinc.get(r.id) || []).map(id => nomesVal.get(id) || id), ...creditoCurto(r), ...coberturaIA(r), ...relevoSoloIA(r), ...historicoIA(r)
@@ -2899,7 +2902,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         const pan = panorama().find(x => x.codigoIbge === cod)
         const pros = prospectos().porMun.get(cod) || []
         return json(response, 200, { ...f, territorio: { ...f.territorio, areaMunicipioHa: areaMun, carSobreMunicipioPct: areaMun ? Math.round(f.territorio.areaCarHa / areaMun * 1000) / 10 : null }, imoveisVinculados: vinc.size,
-          producaoAnoBomT: pan?.potencialAnoBomT || 0, estrutura: estruturaDe(cod), fontesEstrutura: pre.estrutura?.fontes || null,
+          producaoAnoBomT: pan?.potencialAnoBomT || 0, producaoMediaT: pan?.potencialMediaT || 0, estrutura: estruturaDe(cod), fontesEstrutura: pre.estrutura?.fontes || null,
           empresas: empresas.resumoMunicipio(cod), produtoresBase: { total: pros.length, comPin: pros.filter(p => p.ponto).length, pessoas: pros.filter(p => p.tipo === 'pessoa').length, empresas: pros.filter(p => p.tipo === 'empresa').length, comArmazem: pros.filter(p => p.fontes.conab).length } })
       }
       if (parte === 'culturas') return json(response, 200, await fontes.culturas(cod), { 'Cache-Control': 'private, max-age=3600' })
@@ -3048,7 +3051,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       const vinculados = new Set(contaveis(links.map(l => l.imovelId)).filter(x => b.porId.get(x).mun === cod))
       const soma = (lista, f) => lista.reduce((s, r) => s + (f(r) || 0), 0)
       const lavouraHa = soma(contam, r => r.lav), potBom = soma(contam, r => r.pot.bom), potMed = soma(contam, r => r.pot.med)
-      const lavVinc = soma([...vinculados].map(x => b.porId.get(x)), r => r.lav), potVinc = soma([...vinculados].map(x => b.porId.get(x)), r => r.pot.bom)
+      const lavVinc = soma([...vinculados].map(x => b.porId.get(x)), r => r.lav), potVinc = soma([...vinculados].map(x => b.porId.get(x)), r => r.pot.bom), potVincMed = soma([...vinculados].map(x => b.porId.get(x)), r => r.pot.med)
       // porte dos imóveis do CAR (Lei 8.629/93)
       const portes = {}
       for (const r of doMun) if (r.f === 'CAR' && !r.gem) { const c = porte(modulosDe(r))?.classe || 'sem'; portes[c] ||= { imoveis: 0, areaHa: 0, lavouraHa: 0 }; portes[c].imoveis++; portes[c].areaHa += r.a || 0; portes[c].lavouraHa += r.lav || 0 }
@@ -3066,7 +3069,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         municipio: { nome, codigoIbge: cod, mercado: b.mercado[nome] || null, moduloFiscalHa: b.moduloHa[cod] || null },
         imoveis: { car: doMun.filter(r => r.f === 'CAR' && !r.gem).length, carRepetidos: doMun.filter(r => r.gem).length, sigef: doMun.filter(r => r.f === 'SIGEF').length, carComNome: doMun.filter(r => r.f === 'CAR' && !r.gem && r.nome).length,
           areaCarHa: Math.round(soma(doMun.filter(r => r.f === 'CAR' && !r.gem), r => r.a)), lavouraHa: Math.round(lavouraHa), potencialAnoBomT: arred(potBom), potencialMediaT: arred(potMed) },
-        cobertura: { imoveisVinculados: vinculados.size, lavouraHa: Math.round(lavVinc), potencialAnoBomT: arred(potVinc), percentual: potBom > 0 ? Math.round(potVinc / potBom * 1000) / 10 : 0 },
+        cobertura: { imoveisVinculados: vinculados.size, lavouraHa: Math.round(lavVinc), potencialAnoBomT: arred(potVinc), potencialMediaT: arred(potVincMed), percentual: potMed > 0 ? Math.round(potVincMed / potMed * 1000) / 10 : 0 },
         portes, carteira, oportunidades,
         socioambiental: { critico: comAlerta.filter(r => r.risco.nivel === 'critico').length, atencao: comAlerta.filter(r => r.risco.nivel === 'atencao').length, imoveis: alertas }
       })

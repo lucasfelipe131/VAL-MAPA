@@ -176,7 +176,7 @@ function estilo(f) {
 }
 function aoCriarFeicao(f, layer) {
   const p = f.properties
-  layer.bindTooltip(`<b>${esc(rotulo(p))}</b><br>${esc(p.fonte)}${p.dentroDoCar ? ' (dentro de um CAR)' : ''} · ${esc(p.municipio)} · ${fmt(p.areaHa, 1)} ha${p.potencialT.anoBom ? ` · ~${potTxt(p.potencialT.anoBom, '/ano')}` : ''}${p.matricula ? `<br>mat. ${esc(p.matricula)}` : ''}${p.produtores?.length ? `<br>Vinculado a ${esc(p.produtores.map(produtorNome).join(', '))}` : ''}${p.porte ? `<br>${esc(p.porte.rotulo)} · ${fmt(p.porte.modulos, 1)} MF` : ''}${p.socioambiental && p.socioambiental.nivel !== 'ok' ? `<br><b style="color:${p.socioambiental.nivel === 'critico' ? '#b42318' : '#8a5a00'}">${p.socioambiental.nivel === 'critico' ? 'Risco crítico' : 'Atenção'}:</b> ${esc(p.socioambiental.motivos[0]?.texto || '')}` : ''}`, { sticky: true })
+  layer.bindTooltip(`<b>${esc(rotulo(p))}</b><br>${esc(p.fonte)}${p.dentroDoCar ? ' (dentro de um CAR)' : ''} · ${esc(p.municipio)} · ${fmt(p.areaHa, 1)} ha${p.potencialT.media ? ` · ~${potTxt(p.potencialT.media, '/ano')}` : ''}${p.matricula ? `<br>mat. ${esc(p.matricula)}` : ''}${p.produtores?.length ? `<br>Vinculado a ${esc(p.produtores.map(produtorNome).join(', '))}` : ''}${p.porte ? `<br>${esc(p.porte.rotulo)} · ${fmt(p.porte.modulos, 1)} MF` : ''}${p.socioambiental && p.socioambiental.nivel !== 'ok' ? `<br><b style="color:${p.socioambiental.nivel === 'critico' ? '#b42318' : '#8a5a00'}">${p.socioambiental.nivel === 'critico' ? 'Risco crítico' : 'Atenção'}:</b> ${esc(p.socioambiental.motivos[0]?.texto || '')}` : ''}`, { sticky: true })
   layer.on('click', e => {
     if (V.state.plan?.active) return   // planejando rota: o clique vai para o mapa (centro da visita)
     L.DomEvent.stopPropagation(e)
@@ -241,9 +241,9 @@ function htmlFicha(p, outros) {
     <div class="gf-kpis">
       <div><span>Área</span><b>${fmt(p.areaHa, 1)} ha</b></div>
       <div><span>Lavoura est.</span><b>${fmt(p.lavouraHa)} ha</b></div>
-      <div><span>Potencial</span><b>${pot.anoBom ? `~${potTxt(pot.anoBom)}` : '—'}</b></div>
+      <div><span>Potencial</span><b>${pot.media ? `~${potTxt(pot.media)}` : '—'}</b></div>
     </div>
-    ${pot.anoBom ? `<div class="gf-culturas">${[['Soja', pot.soja], ['Milho', pot.milho], ['Trigo', pot.trigo]].filter(([, v]) => v > 0).map(([n, v]) => `<span><i class="c-${n.toLowerCase()}"></i>${n} ${potTxt(v)}</span>`).join('')}</div>` : ''}
+    ${pot.media ? `<div class="gf-culturas">${[['Soja', pot.soja], ['Milho', pot.milho], ['Trigo', pot.trigo]].filter(([, v]) => v > 0).map(([n, v]) => `<span><i class="c-${n.toLowerCase()}"></i>${n} ${potTxt(v)}</span>`).join('')}</div>` : ''}
     ${htmlCobertura(p.cobertura)}
     ${htmlTerreno(p.relevo, p.solo, p.historico)}
     <ul class="gf-linhas">
@@ -434,12 +434,12 @@ function desenharResultado() {
   const sel = G.itens.filter(i => G.sel.has(i.id)), somaSel = somaSelecao(sel)
   const produtores = (V.state.data?.producers || []).slice().sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
   box.innerHTML = `
-    <p class="geo-soma"><b>${fmt(G.itens.length)} área${G.itens.length === 1 ? '' : 's'}</b> · ${fmt(soma.areaHa)} ha · lavoura estimada ${fmt(soma.lavouraHa)} ha · ~${potTxt(soma.anoBom, '/ano')} em ano bom</p>
+    <p class="geo-soma"><b>${fmt(G.itens.length)} área${G.itens.length === 1 ? '' : 's'}</b> · ${fmt(soma.areaHa)} ha · lavoura estimada ${fmt(soma.lavouraHa)} ha · ~${potTxt(soma.media, '/ano')} na safra média</p>
     <label class="toggle"><input type="checkbox" data-geo-todos ${sel.length === G.itens.length ? 'checked' : ''}><span>Selecionar todas</span></label>
     <ul class="geo-lista">${G.itens.map(i => `<li class="${G.sel.has(i.id) ? 'on' : ''} ${i.relacao ? `rel-${i.relacao}` : ''} ${i.socioambiental?.nivel === 'critico' ? 'risco' : ''}">
       <input type="checkbox" data-geo-sel="${esc(i.id)}" ${G.sel.has(i.id) ? 'checked' : ''} aria-label="Selecionar ${esc(rotulo(i))}">
       <div class="geo-item"><b>${esc(rotulo(i))}</b>
-        <span>${esc(i.fonte)}${i.dentroDoCar ? ' · dentro de um CAR' : ''} · ${esc(i.municipio)}${i.noMunicipio === false && G.busca?.munNome ? ` <em>(fora de ${esc(G.busca.munNome)})</em>` : ''} · ${fmt(i.areaHa, 1)} ha${i.potencialT.anoBom ? ` · ~${potTxt(i.potencialT.anoBom, '/ano')}` : ''}</span>
+        <span>${esc(i.fonte)}${i.dentroDoCar ? ' · dentro de um CAR' : ''} · ${esc(i.municipio)}${i.noMunicipio === false && G.busca?.munNome ? ` <em>(fora de ${esc(G.busca.munNome)})</em>` : ''} · ${fmt(i.areaHa, 1)} ha${i.potencialT.media ? ` · ~${potTxt(i.potencialT.media, '/ano')}` : ''}</span>
         ${i.matricula ? `<span>mat. ${esc(i.matricula)}${i.cns ? ` · cartório ${esc(i.cns)}` : ''}</span>` : ''}
         ${i.motivos?.length ? `<span class="geo-pistas">${i.motivos.slice(0, 3).map(m => `<i>${esc(m.fonte)}</i> ${esc(m.texto)}`).join('<br>')}</span>` : ''}
         ${i.produtores?.length ? `<span class="geo-vinc">Vinculado a ${esc(i.produtores.map(produtorNome).join(', '))}</span>` : ''}</div>
@@ -449,7 +449,7 @@ function desenharResultado() {
     ${htmlRastros()}
     ${G.busca?.sobrenomeCortado ? `<p class="hint">O sobrenome é comum: mostrando 80 de ${fmt(G.busca.sobrenomeCortado)} áreas com ele. Escreva o nome completo ou escolha o município.</p>` : ''}
     ${sel.length ? `<div class="geo-acoes">
-      <p class="geo-soma"><b>${sel.length} selecionada${sel.length === 1 ? '' : 's'}</b> · lavoura ${fmt(somaSel.lavouraHa)} ha · ~${potTxt(somaSel.anoBom, '/ano')} (soja ${potTxt(somaSel.soja)} · milho ${potTxt(somaSel.milho)} · trigo ${potTxt(somaSel.trigo)})</p>
+      <p class="geo-soma"><b>${sel.length} selecionada${sel.length === 1 ? '' : 's'}</b> · lavoura ${fmt(somaSel.lavouraHa)} ha · ~${potTxt(somaSel.media, '/ano')} na safra média (soja ${potTxt(somaSel.soja)} · milho ${potTxt(somaSel.milho)} · trigo ${potTxt(somaSel.trigo)})</p>
       <label class="field"><span>Vincular a produtor do VAL</span><select id="geo-produtor"><option value="">Escolha…</option>${produtores.map(p => `<option value="${esc(p.id)}">${esc(p.name)} — ${esc(p.municipality)}</option>`).join('')}</select></label>
       <div class="row between"><button class="btn small primary" type="button" data-geo-vincular>Vincular</button><button class="btn small" type="button" data-geo-novo>Cadastrar novo produtor</button></div>
       <button class="btn small ghost" type="button" data-geo-eudr-sel title="Parecer das áreas selecionadas e o arquivo GeoJSON para o TRACES">Dossiê EUDR das selecionadas</button>
@@ -486,7 +486,7 @@ function abrirEudr(alvo) {
 async function vincular(producerId, ids, origem = G.ultimoTipo === 'nome' ? 'busca-nome' : 'busca-matricula', busca = G.ultimaBusca) {
   try {
     const r = await V.api('/api/geo/vinculos', { method: 'POST', body: { producerId, imovelIds: ids, origem, busca } })
-    V.toast(`${r.criados} área(s) vinculada(s) a ${produtorNome(producerId)} · potencial ~${potTxt(r.potencial.anoBom, '/ano')} em ano bom.`)
+    V.toast(`${r.criados} área(s) vinculada(s) a ${produtorNome(producerId)} · potencial ~${potTxt(r.potencial.media, '/ano')} na safra média.`)
     G.ultimaJanela = ''; await carregarJanela()
     for (const i of G.itens) if (ids.includes(i.id)) i.produtores = [...new Set([...(i.produtores || []), producerId])]
     G.sel = new Set(); restilizar(); desenharResultado()
@@ -504,7 +504,7 @@ function abrirNovoProdutor(nomeSugerido) {
     <label class="field"><span>Nome do produtor</span><input id="geo-novo-nome" value="${esc(nomeSugerido ?? (G.ultimoTipo === 'nome' ? titulo(G.ultimaBusca) : ''))}"></label>
     <div class="grid-2"><label class="field"><span>Município</span><input id="geo-novo-mun" value="${esc(mun)}"></label>
     <label class="field"><span>Relacionamento</span><select id="geo-novo-rel">${Object.entries(rel).map(([v, l]) => `<option value="${esc(v)}" ${v === 'prospect' ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div>
-    <p class="hint">O cadastro nasce com o ponto na maior área, a lavoura estimada e o potencial em ano bom das áreas selecionadas. Dá para ajustar depois em Editar.</p>
+    <p class="hint">O cadastro nasce com o ponto na maior área, a lavoura estimada e o potencial na safra média das áreas selecionadas. Dá para ajustar depois em Editar.</p>
     <button class="btn small primary" type="button" data-geo-criar>Cadastrar e vincular</button>`
   document.getElementById('geo-novo-nome').focus()
 }
@@ -516,9 +516,9 @@ async function criarProdutor() {
   const cultures = ['soja', 'milho', 'trigo'].filter(c => soma[c] > 0)
   const body = {
     name, municipality, uf: 'RS', lat: maior.ponto[1], lng: maior.ponto[0], locationPrecision: 'exact',
-    areaHa: Math.round(soma.lavouraHa), ...(UN.atual === 'sc' ? { estimatedVolumeSc: Math.round(soma.anoBom / SC_T), volumeUnit: 'sc' } : { estimatedVolumeT: Math.round(soma.anoBom), volumeUnit: 't' }), cultures,
+    areaHa: Math.round(soma.lavouraHa), ...(UN.atual === 'sc' ? { estimatedVolumeSc: Math.round(soma.media / SC_T), volumeUnit: 'sc' } : { estimatedVolumeT: Math.round(soma.media), volumeUnit: 't' }), cultures,
     relationship: document.getElementById('geo-novo-rel').value || 'prospect',
-    notes: `Áreas identificadas pelo motor geo (CAR/SIGEF): ${sel.length} imóvel(is). Busca: “${G.ultimaBusca}”. Área = lavoura estimada; volume = potencial de grãos em ano bom pelo mix do município (IBGE).`
+    notes: `Áreas identificadas pelo motor geo (CAR/SIGEF): ${sel.length} imóvel(is). Busca: “${G.ultimaBusca}”. Área = lavoura estimada; volume = potencial de grãos na safra média (com as secas) pelo mix do município (IBGE).`
   }
   try {
     const p = await V.api('/api/producers', { method: 'POST', body })
@@ -553,14 +553,14 @@ async function secaoDetalhe(producerId) {
     const pot = r.potencial
     const sa = r.socioambiental
     const nivel = sa?.nivel || 'ok'
-    // barras de soja, milho e trigo no potencial em ano bom
+    // barras de soja, milho e trigo no potencial da safra média
     const culturas = [['Soja', pot.soja], ['Milho', pot.milho], ['Trigo', pot.trigo]].filter(([, v]) => v > 0)
     const maxCult = Math.max(1, ...culturas.map(([, v]) => v))
     sec.innerHTML = `<div class="geo-sec-cab"><span class="geo-ico">${ICO.terra}</span><strong>Áreas no CAR/SIGEF</strong><span class="geo-contagem">${r.imoveisContados}</span></div>
       ${r.vinculos.length ? `
       <div class="geo-kpis">
         <div><span>Lavoura estimada</span><b>${fmt(pot.lavouraHa)} ha</b><small>${r.imoveisContados} imóve${r.imoveisContados === 1 ? 'l' : 'is'} · ${fmt(pot.areaHa)} ha</small></div>
-        <div><span>Potencial ano bom</span><b>${potTxt(pot.anoBom)}</b><small>média de 5 anos: ${potTxt(pot.media)}</small></div>
+        <div><span>Potencial na safra média</span><b>${potTxt(pot.media)}</b><small>ano bom: ${potTxt(pot.anoBom)}</small></div>
         <div><span>Porte</span><b>${r.porte ? esc(r.porte.rotulo.replace(' produtor', '')) : '—'}</b><small>${r.porte ? `${fmt(r.porte.modulos, 1)} módulos fiscais` : ''}</small></div>
         <div class="geo-kpi-risco ${nivel}"><span>Socioambiental</span><b>${ROT_RISCO[nivel].replace(/^./, c => c.toUpperCase())}</b><small>${sa?.motivos?.length ? `${sa.motivos.length} apontamento${sa.motivos.length === 1 ? '' : 's'}` : 'nas camadas consultadas'}</small></div>
       </div>
@@ -569,7 +569,7 @@ async function secaoDetalhe(producerId) {
       ${sa?.motivos?.length ? `<ul class="geo-motivos">${sa.motivos.slice(0, 3).map(m => `<li class="${m.nivel}"><span>${esc(m.texto)}</span><small>${esc(m.imovel)} · ${esc(m.fonte)}</small></li>`).join('')}${sa.motivos.length > 3 ? `<li class="mais"><small>e mais ${sa.motivos.length - 3} no relatório</small></li>` : ''}</ul>` : ''}
       <ul class="geo-lista compacta">${r.vinculos.map(l => `<li><div class="geo-item"><b>${esc(l.imovel ? rotulo(l.imovel) : l.nome || l.imovelId)}</b><span>${esc(l.fonte)} · ${esc(l.municipio)} · ${fmt(l.areaHa, 1)} ha${l.matricula ? ` · mat. ${esc(l.matricula)}` : ''}</span></div>
         <div class="geo-item-acoes">${l.imovel ? badgeRisco(l.imovel) : ''}${l.imovel ? `<button class="btn ghost small" type="button" data-geo-ir="${esc(l.imovelId)}">Ver</button>` : ''}<button class="btn ghost small danger" type="button" data-geo-desvincular="${esc(l.id)}" aria-label="Remover vínculo">×</button></div></li>`).join('')}</ul>
-      <div class="detail-actions geo-acoes-prod"><button class="btn small primary" type="button" data-geo-relatorio>${ICO.relatorio}Relatório do produtor</button><button class="btn small" type="button" data-geo-eudr title="Regulamento europeu contra o desmatamento: parecer de cada área e o arquivo GeoJSON para o TRACES">${ICO.escudo}Dossiê EUDR</button><a class="btn small" href="/api/geo/val/arquivo?formato=xlsx&amp;tipo=ficha&amp;v=${encodeURIComponent(producerId)}" download title="Ficha do produtor em Excel: resumo (potencial, crédito rural, EUDR, o que fica perto) e uma linha por área, com matrícula e coordenadas">Ficha em Excel</a><button class="btn small" type="button" data-geo-mostrar>Mostrar no mapa</button><button class="btn small" type="button" data-geo-buscar-prod>Buscar mais áreas</button>${pot.anoBom ? `<button class="btn small ghost" type="button" data-geo-usar title="Grava a lavoura estimada como área e o potencial em ano bom como volume estimado">Usar no cadastro</button>` : ''}</div>`
+      <div class="detail-actions geo-acoes-prod"><button class="btn small primary" type="button" data-geo-relatorio>${ICO.relatorio}Relatório do produtor</button><button class="btn small" type="button" data-geo-eudr title="Regulamento europeu contra o desmatamento: parecer de cada área e o arquivo GeoJSON para o TRACES">${ICO.escudo}Dossiê EUDR</button><a class="btn small" href="/api/geo/val/arquivo?formato=xlsx&amp;tipo=ficha&amp;v=${encodeURIComponent(producerId)}" download title="Ficha do produtor em Excel: resumo (potencial, crédito rural, EUDR, o que fica perto) e uma linha por área, com matrícula e coordenadas">Ficha em Excel</a><button class="btn small" type="button" data-geo-mostrar>Mostrar no mapa</button><button class="btn small" type="button" data-geo-buscar-prod>Buscar mais áreas</button>${pot.media ? `<button class="btn small ghost" type="button" data-geo-usar title="Grava a lavoura estimada como área e o potencial na safra média como volume estimado">Usar no cadastro</button>` : ''}</div>`
         : `<p class="meta">Nenhuma área vinculada. Confira as sugestões abaixo ou busque pelo nome no painel do mapa.</p><div class="detail-actions geo-acoes-prod"><button class="btn small" type="button" data-geo-buscar-prod>${ICO.busca}Buscar áreas pelo nome</button><button class="btn small" type="button" data-geo-relatorio>${ICO.relatorio}Relatório do produtor</button></div>`}
       <details class="geo-dobra"${r.vinculos.length ? '' : ' open'}><summary><span class="geo-ico">${ICO.lupa}</span>Sugestões de áreas<span class="geo-contagem" id="geo-sug-n">…</span></summary>
         <div class="geo-sug" id="geo-sug"><p class="meta">Procurando sugestões…</p></div></details>
@@ -606,7 +606,7 @@ async function secaoDetalhe(producerId) {
       }
       if (e.target.closest('[data-geo-usar]') && p) {
         const emUnidade = t => (p.volumeUnit === 'sc' ? Math.round(t / SC_T) : t)   // o servidor converte pela unidade do cadastro, como o formulário
-        const body = { ...p, areaHa: Math.round(pot.lavouraHa), estimatedVolumeT: emUnidade(Math.round(pot.anoBom)), storageCapacityT: p.storageCapacityT == null ? null : emUnidade(p.storageCapacityT) }
+        const body = { ...p, areaHa: Math.round(pot.lavouraHa), estimatedVolumeT: emUnidade(Math.round(pot.media)), storageCapacityT: p.storageCapacityT == null ? null : emUnidade(p.storageCapacityT) }
         try { await V.api(`/api/producers/${p.id}`, { method: 'PUT', body }); V.toast('Área e volume atualizados pelas áreas vinculadas.'); await V.reload() } catch (er) { V.toast(er.message, true) }
       }
     }
@@ -694,7 +694,7 @@ function linhaSugestao(i) {
   const tag = i.relacao ? `<span class="badge ${REL[i.relacao][1]}" title="${esc(REL[i.relacao][2])}">${esc(REL[i.relacao][0])}</span>`
     : i.motivo === 'ponto' ? '<span class="badge watch">no ponto</span>' : `<span class="badge incomplete">a ${fmt((i.km || 0) * 1000)} m</span>`
   return `<li><div class="geo-item"><b>${esc(rotulo(i))}</b>
-      <span>${esc(i.fonte)}${i.dentroDoCar ? ' · dentro de um CAR' : ''} · ${esc(i.municipio)} · ${fmt(i.areaHa, 1)} ha${i.potencialT?.anoBom ? ` · ~${potTxt(i.potencialT.anoBom, '/ano')}` : ''}</span>
+      <span>${esc(i.fonte)}${i.dentroDoCar ? ' · dentro de um CAR' : ''} · ${esc(i.municipio)} · ${fmt(i.areaHa, 1)} ha${i.potencialT?.media ? ` · ~${potTxt(i.potencialT.media, '/ano')}` : ''}</span>
       ${i.matricula ? `<span>mat. ${esc(i.matricula)}</span>` : ''}
       ${i.produtores?.length ? `<span class="geo-vinc">Vinculado a ${esc(i.produtores.map(produtorNome).join(', '))}</span>` : ''}</div>
     <div class="geo-item-acoes">${tag}${badgeRisco(i)}<button class="btn ghost small" type="button" data-geo-sug-ver="${esc(i.id)}">Ver</button><button class="btn small" type="button" data-geo-sug-vincular="${esc(i.id)}">Vincular</button></div></li>`

@@ -74,7 +74,7 @@ const topo = () => `
 
 function frase(d) {
   const a = d.armazens, v = d.val, o = d.oportunidades
-  const partes = [`Num raio de <b>${d.km} km</b> há ${fmt(d.imoveis.car)} imóveis no CAR, com <b>${fmt(d.imoveis.lavouraHa)} ha</b> de lavoura estimada e <b>${potC(d.potencialT.anoBom)}</b> de potencial em ano bom.`]
+  const partes = [`Num raio de <b>${d.km} km</b> há ${fmt(d.imoveis.car)} imóveis no CAR, com <b>${fmt(d.imoveis.lavouraHa)} ha</b> de lavoura estimada e <b>${potC(d.potencialT.media)}</b> de potencial na safra média.`]
   partes.push(v.imoveis ? `O VAL tem <b>${fmt(v.fatiaPct, 1)}%</b> desse potencial, em ${fmt(v.imoveis)} ${v.imoveis === 1 ? 'imóvel vinculado' : 'imóveis vinculados'} de ${fmt(v.produtoresComArea)} ${v.produtoresComArea === 1 ? 'produtor' : 'produtores'}.` : 'Nenhuma área do raio está vinculada a produtor do VAL ainda.')
   if (a.capacidadeT) partes.push(`Os armazéns da CONAB no raio guardam ${tCurto(a.capacidadeT)}, <b>${fmt(a.coberturaPct)}% da safra possível</b>${a.coberturaPct < 100 ? ': falta armazém, o que ajuda quem compra na colheita' : ': sobra armazém, a disputa pelo grão é maior'}.`)
   else partes.push('Não há armazém da CONAB com endereço no raio.')
@@ -82,11 +82,11 @@ function frase(d) {
   return partes.join(' ')
 }
 function corpo(d) {
-  const a = d.armazens, v = d.val, o = d.oportunidades, pot = d.potencialT.anoBom || 0
+  const a = d.armazens, v = d.val, o = d.oportunidades, pot = d.potencialT.media || 0
   const maxFaixa = Math.max(1, ...d.faixas.map(f => f.potencialT))
   return `
     <div class="im-fm-kpis tres">
-      <div><span>Potencial</span><b>${potC(pot)}</b><small>ano bom · média ${potC(d.potencialT.media)}</small></div>
+      <div><span>Potencial</span><b>${potC(pot)}</b><small>safra média · ano bom ${potC(d.potencialT.anoBom)}</small></div>
       <div><span>Lavoura est.</span><b>${haCurto(d.imoveis.lavouraHa)}</b><small>${d.mapeado.lavouraHa ? `${haCurto(d.mapeado.sojaHa)} de soja no MapBiomas` : `${haCurto(d.imoveis.areaHa)} de imóveis`}</small></div>
       <div><span>Imóveis</span><b>${fmt(d.imoveis.car)}</b><small>no CAR${d.imoveis.sigefSemCar ? ` + ${fmt(d.imoveis.sigefSemCar)} SIGEF` : ''}</small></div>
       <div class="${v.fatiaPct >= 20 ? 'bom' : ''}"><span>Fatia do VAL</span><b>${fmt(v.fatiaPct, 1)}%</b><small>${fmt(v.produtoresComArea)} produtores com área${v.produtoresComPino > v.produtoresComArea ? ` · ${fmt(v.produtoresComPino)} com pino` : ''}</small></div>
