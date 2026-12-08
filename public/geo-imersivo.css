@@ -205,6 +205,22 @@
 .im-ajuda-card li{display:grid;grid-template-columns:132px 1fr;gap:12px;align-items:center;padding:8px 0;border-top:1px solid #edf2f0;font-size:13.5px}
 .im-ajuda-card li > span{display:flex;gap:4px;flex-wrap:wrap}
 .im-ajuda-acoes{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.im-ajuda-card{max-height:calc(100vh - 32px);overflow:auto}
+/* de quando são os dados: a lista dentro da ajuda (recolhida por padrão) */
+.im-ajuda-dados{margin-top:12px;border-top:1px solid #edf2f0;padding-top:10px}
+.im-ajuda-dados summary{cursor:pointer;font-size:13.5px;font-weight:800;color:var(--val-forest)}
+.im-ajuda-dados ul{max-height:min(46vh,360px);overflow:auto;margin-top:8px}
+.im-ajuda-card .im-ajuda-dados li{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:7px 0;font-size:12.5px}
+.im-ajuda-dados li b{font-size:12.5px}
+.im-ajuda-dados li span{color:var(--val-text)}
+.im-ajuda-dados li small{color:var(--val-muted);font-size:11px;line-height:1.35}
+/* atalhos da ficha do município: a pergunta pronta para a VAL */
+.im-fm-val{display:flex;flex-direction:column;gap:6px;margin:10px 0 2px}
+.im-fm-val > b{font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:var(--val-muted)}
+.im-fm-val > div{display:flex;flex-wrap:wrap;gap:6px}
+.im-chip{padding:6px 10px;border:1px solid #cfe0d9;border-radius:999px;background:#f4faf7;color:var(--val-forest);font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+.im-chip:hover{background:#e6f4ee;border-color:#9fcbb8}
+.im-chip:focus-visible{outline:2px solid var(--val-lime);outline-offset:2px}
 .im-tour-foco{position:fixed;border-radius:18px;box-shadow:0 0 0 9999px rgba(4,20,18,.58),0 0 0 3px var(--val-lime);transition:all .3s var(--im-ease);pointer-events:none}
 .im-tour-foco.redondo{border-radius:50%;animation:im-respira 1.8s ease-in-out infinite}
 @keyframes im-respira{50%{box-shadow:0 0 0 9999px rgba(4,20,18,.58),0 0 0 10px rgba(200,242,94,.5)}}

@@ -2058,6 +2058,50 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   // Alerta socioambiental crítico tira pontos (e o motivo avisa). É triagem para a visita, não promessa de compra.
   // ---------------------------------------------------------------------------------------------
   const RADAR_DIAS = 120, RADAR_POT_MIN = 200
+
+  // ---------------------------------------------------------------------------------------------
+  // De quando é cada base: a fonte, a data em que foi baixada (ou o período dos dados) e o tamanho. Lê o cabeçalho dos
+  // arquivos (os .tsv.gz grandes só até a 1ª linha) e o que já está carregado; refaz quando a base muda.
+  // ---------------------------------------------------------------------------------------------
+  let fontesCache = null
+  function cabecalhoDoArquivo(nome) {
+    try {
+      const buf = fs.readFileSync(path.join(dataDir, nome))
+      if (!nome.endsWith('.gz')) return JSON.parse(buf.toString('utf8'))
+      const txt = zlib.gunzipSync(buf.subarray(0, 1 << 20), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).toString('utf8')
+      const fim = txt.indexOf('\n')
+      return JSON.parse(fim > 0 ? txt.slice(0, fim) : txt)
+    } catch { return null }
+  }
+  function fontesDosDados() {
+    const b = carregar()
+    if (fontesCache?.base === b && fontesCache.embargos === embargosVivo.consultadoEm) return fontesCache.itens
+    const itens = [], dia = s => (s ? String(s).slice(0, 10) : ''), num = v => Number(v || 0).toLocaleString('pt-BR')
+    const add = (base, fonte, data, referencia = '', detalhe = '') => itens.push({ base, fonte, data: dia(data), referencia, detalhe })
+    const ct = b.cab.contagem || {}
+    add('Imóveis rurais (CAR e SIGEF)', 'SICAR (GeoServer público) e INCRA (Geoportal)', b.cab.geradoEm, 'cadastros vigentes no dia', `${num(ct.car)} CARs e ${num(ct.sigef)} parcelas SIGEF`)
+    if (b.cab.camadas) add('Alertas socioambientais', 'INPE (PRODES, terras indígenas, unidades de conservação), ICMBio e IBAMA', b.cab.camadas.geradoEm, 'desmatamento desde 2009', `${num(ct.comAlertaSocioambiental)} imóveis com alerta`)
+    if (embargosVivo.estado === 'ok') add('Embargos do IBAMA (ao vivo)', 'IBAMA, camada pública do PAMGIA', embargosVivo.consultadoEm, 'consultado na carga do servidor', `${num(embargosVivo.ativosRS)} embargos ativos no RS`)
+    const merc = (b.cab.fontes || []).find(f => /^Mercado/.test(f)), safras = merc && (merc.match(/\b20\d\d\s*[–-]\s*20\d\d\b/) || [])[0]
+    if (merc) add('Potencial e produtividade', 'IBGE, Produção Agrícola Municipal (e custeio do SICOR)', b.cab.geradoEm, safras ? `safras ${safras}` : '', 'safra média e ano bom por município')
+    const mb = cabecalhoDoArquivo('mapbiomas-imoveis.tsv.gz'); if (mb) add('Cobertura e uso da terra', `MapBiomas, Coleção ${mb.colecao || ''}`.trim(), mb.geradoEm, mb.ano ? `mapa de ${mb.ano}` : '', 'lavoura, mata e pastagem por imóvel')
+    const hi = cabecalhoDoArquivo('mapbiomas-historico.tsv.gz'); if (hi?.anos) add('Histórico do uso da terra', `MapBiomas, Coleção ${hi.colecao || ''}`.trim(), hi.geradoEm || mb?.geradoEm, `${hi.anos.base}, ${hi.anos.corte} e ${hi.anos.atual}`, 'antes e depois do marco de 2008 e do corte do EUDR')
+    const pv = pivosBase(); if (pv) add('Pivôs centrais', (pv.fontes || [pv.fonte]).map(s => String(s).replace(/ \(.*?\)$/, '')).join('; '), pv.geradoEm, `até ${pv.ultimoLevantamento}`, `${num(pv.pivos.length)} pivôs`)
+    const cr = creditoBase(); if (cr) add('Crédito rural por imóvel', 'Banco Central, microdados do SICOR', cr.geradoEm, cr.anos ? `emissões de ${cr.anos[0]} a ${cr.anos[cr.anos.length - 1]}` : '', `${num(Object.keys(cr.porCar || {}).length)} CARs com operação`)
+    if (pre.credito) add('Crédito rural por município', 'Banco Central, Matriz de Dados do Crédito Rural', pre.credito.geradoEm, pre.credito.dadosAte ? `até ${pre.credito.dadosAte.split('-').reverse().join('/')}` : '', 'custeio por cultura')
+    let arm = null; try { arm = armazensPontos ? JSON.parse(armazensPontos) : null } catch { arm = null }
+    if (arm) add('Armazéns', 'CONAB, cadastro de unidades armazenadoras (SICARM)', (String(arm.fonte).match(/(\d{4}-\d{2}-\d{2})/) || [])[1] || '', 'cadastro vigente', `${num(arm.pontos?.length)} unidades de empresas e cooperativas com ponto`)
+    const emp = empresas.info(); if (emp) add('Empresas do agro (CNPJ)', 'Receita Federal, dados abertos do CNPJ', emp.geradoEm, emp.edicao ? `edição ${emp.edicao.split('-').reverse().join('/')}` : '', `${num(emp.total)} estabelecimentos ativos no RS`)
+    if (responsaveis) add('Responsáveis por embargos', 'IBAMA, dados abertos (termos de embargo)', responsaveis.geradoEm, '', 'nome; CNPJ só de empresa')
+    if (outorgasArq) add('Outorgas de água', 'ANA, dados abertos do SNIRH', outorgasArq.geradoEm, 'outorgas estaduais e federais', `${num(outorgas.length)} outorgas no RS`)
+    const ra = cabecalhoDoArquivo('rastros-nomes.tsv.gz'); if (ra) add('Nomes ligados a lugares', 'IBGE, CNEFE do Censo 2022, e OpenStreetMap', ra.geradoEm, 'Censo 2022', 'fazendas, sobrenomes, estradas e localidades')
+    const re = cabecalhoDoArquivo('relevo-imoveis.tsv.gz'); if (re) add('Relevo por imóvel', String(re.fonte || 'Copernicus DEM').split(';')[0], re.geradoEm || '', 'modelo de 30 m', 'declividade e altitude')
+    const so = cabecalhoDoArquivo('solos-imoveis.tsv.gz'); if (so) add('Solos por imóvel', String(so.fonte || 'IBGE'), so.geradoEm || '', so.versao ? `versão ${so.versao}` : '', 'mapa de solos 1:250.000')
+    const est = pre.estrutura?.fontes
+    if (est) for (const [k, rot] of [['censo', 'Censo Agropecuário'], ['pecuaria', 'Pecuária'], ['vtn', 'Valor da terra nua'], ['logistica', 'Logística']]) if (est[k]) add(rot, String(est[k]).replace(/\s*\(.*$/, ''), pre.estrutura.geradoEm, (String(est[k]).match(/\b(?:19|20)\d\d\b/g) || []).join(' e '), 'por município')
+    fontesCache = { base: b, embargos: embargosVivo.consultadoEm, itens }
+    return itens
+  }
   // pivôs por imóvel (o centro do pivô dentro do CAR/parcela): calculado uma vez por base
   function pivosPorImovel() {
     const d = pivosBase(); if (!d) return new Map()
@@ -3063,7 +3107,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     produtoresRaio: e => produtoresRaioIA(e), raioLugar: e => raioLugarIA(e), produtoresBase: e => produtoresBaseIA(e), produtoresVal: e => produtoresValIA(e),
     lugares: e => lugaresIA(e), matricula: e => matriculaIA(e), buscarNome: e => buscarNomeGeral(e), referencias: e => referencias(e),
     ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e), vencimentos: e => vencimentosCredito(e), pivos: e => pivosNaArea(e), origem: e => origemDoGrao(e), concorrente: e => analiseConcorrente(e), armazensArea: e => armazensDaArea(e),
-    unidadesDasEmpresas: e => unidadesDasEmpresas(e.nomes || [], e.municipio || ''), mercado: e => destinoDoGrao(e), mercadoRS: e => mercadoRS(e), radar: e => radarOportunidades(e)
+    unidadesDasEmpresas: e => unidadesDasEmpresas(e.nomes || [], e.municipio || ''), mercado: e => destinoDoGrao(e), mercadoRS: e => mercadoRS(e), radar: e => radarOportunidades(e), fontes: () => fontesDosDados()
   } })
   const motorDaVal = () => (motorIA || (clienteIA ? 'claude' : process.env.VAL_IA_MOTOR === 'claude' ? 'claude' : 'local')) === 'claude' && ia.status().disponivel ? 'claude' : 'local'
   // lugares pelos IDs da IA: u:<cadastro>, a:<armazém da CONAB>, m:<município>
@@ -3246,6 +3290,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     if (rota === 'mercado-rs' && method === 'GET') return json(response, 200, await mercadoRS(Object.fromEntries(url.searchParams)))
     // radar de oportunidades: ?(municipio= | lugar=&km=)&empresa=&potMin=&limite=
     if (rota === 'radar' && method === 'GET') return json(response, 200, await radarOportunidades(Object.fromEntries(url.searchParams)))
+    // de quando é cada base (fonte, data, período)
+    if (rota === 'fontes' && method === 'GET') return json(response, 200, { itens: fontesDosDados() })
     // análise de concorrente com o plano de ação: ?lugar=&municipio=&km=
     if (rota === 'concorrente' && method === 'GET') { const a = await analiseConcorrente(Object.fromEntries(url.searchParams)); return json(response, 200, { ...a.o, plano: { ...a.plano, itens: a.plano.itens.slice(0, 200) }, roteiroUrl: a.roteiroUrl }) }
     // crédito rural vencendo: ?de=&ate=&(municipio= | lugar=&km= | lat=&lng=&km= | carteira=1)&nc=1&cli=1&finalidade=&produto=&ord=data
