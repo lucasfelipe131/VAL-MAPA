@@ -519,6 +519,51 @@ test('de quando são os dados: cada base com fonte e data, na rota e pela VAL', 
   assert.doesNotMatch((await perguntar('radar de oportunidades em São Luiz Gonzaga')).resposta, /De quando são os dados/)
 })
 
+test('carteira em risco: concorrência, contato, intenção, crédito e distância; grão em jogo, ação, VAL e arquivo', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const dia = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10)
+  fs.writeFileSync(path.join(dir, 'credito-imoveis.json.gz'), zlib.gzipSync(JSON.stringify({ fonte: 'SICOR (teste)', anos: [2026], bancos: { B1: ['BCO DO BRASIL S.A.', ''] }, empreendimentos: { E1: ['Custeio', 'Agrícola', 'Lavoura', 'SOJA'] }, programas: {},
+    porCar: { RSA: [[dia(-100), dia(40), 'B1', 'E1', 'P0', 400000, 300, 'op1']] } })))
+  // um cliente esquecido, com a área grande e crédito vencendo; outro em dia, com visita recente e intenção aberta; um sem local
+  const esquecido = await store.insert('producers', { name: 'Cliente Esquecido', municipality: 'São Luiz Gonzaga', lat: -28.45, lng: -54.95 })
+  const emDia = await store.insert('producers', { name: 'Cliente Em Dia', municipality: 'São Luiz Gonzaga', lat: -28.45, lng: -54.85 })
+  await store.insert('producers', { name: 'Cliente Sem Local', municipality: 'São Luiz Gonzaga' })
+  // sem área vinculada: vale o volume declarado (toneladas) e o "último contato" do cadastro
+  await store.insert('producers', { name: 'Cliente Declarado', municipality: 'São Luiz Gonzaga', lat: -28.45, lng: -54.75, estimatedVolumeT: 900, volumeUnit: 'sc', lastContactAt: new Date(Date.now() - 10 * 864e5).toISOString() })
+  await store.insert('geo_links', { producerId: esquecido.id, imovelId: 'CAR:A' })
+  await store.insert('geo_links', { producerId: emDia.id, imovelId: 'CAR:B' })
+  await store.insert('interactions', { producerId: emDia.id, kind: 'visit', occurredAt: new Date(Date.now() - 5 * 864e5).toISOString(), notes: 'visita' })
+  await store.insert('intents', { producerId: emDia.id, commodity: 'soja', direction: 'sell', status: 'negotiating' })
+  await store.insert('unidades', { nome: 'Nossa Unidade', tipo: 'val', lat: -28.2, lng: -55.3 })   // longe: o concorrente fica mais perto
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  const d = (await chamar(geo, 'GET', '/api/geo/carteira-risco')).body
+  assert.equal(d.total.clientes, 3); assert.equal(d.total.semLocal, 1); assert.equal(d.nossasUnidades, 1)
+  const dec = d.itens.find(x => x.nome === 'Cliente Declarado'); assert.equal(dec.potencialT, 900); assert.equal(dec.diasSemContato, 10)
+  const e = d.itens.find(x => x.nome === 'Cliente Esquecido'), ok = d.itens.find(x => x.nome === 'Cliente Em Dia')
+  assert.equal(d.itens[0].id, e.id, 'o esquecido, com mais grão em jogo, vem primeiro'); assert.ok(e.risco > ok.risco)
+  assert.ok(e.motivos.includes('nenhum contato registrado no VAL')); assert.ok(e.motivos.includes('sem intenção de venda aberta'))
+  assert.equal(e.credito.valor, 400000); assert.ok(e.motivos.some(m => /crédito de R\$ 400 mil vence/.test(m)))
+  assert.ok(e.pontos.distancia > 0 && e.concorrenteMaisPerto && e.nossaUnidade.nome === 'Nossa Unidade'); assert.match(e.acao, /visitar/)
+  assert.equal(ok.diasSemContato, 5); assert.equal(ok.intencaoAberta, true); assert.ok(e.emJogoT > 0 && e.emJogoT <= e.potencialT)
+  assert.match(d.roteiroUrl, /tipo=roteiro.*ids=v%3A/)
+  // empresa de referência e município
+  const f = (await chamar(geo, 'GET', `/api/geo/carteira-risco?municipio=${encodeURIComponent('São Luiz Gonzaga')}&empresa=cotrijal`)).body
+  assert.equal(f.foco.nome, 'Cotrijal Cooperativa Agropecuária e Industrial'); assert.ok(f.itens.every(x => x.fatiaFoco != null)); assert.ok(f.nossasUnidades > 1, 'os armazéns da empresa contam como nossas unidades')
+  // pela VAL
+  const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  const a = await perguntar('carteira em risco')
+  assert.match(a.resposta, /\*\*Carteira em risco\*\*: \*\*3 clientes\*\*/); assert.match(a.resposta, /Quem defender primeiro:/); assert.match(a.resposta, /Cliente Esquecido/)
+  assert.match(a.resposta, /1 cliente ficou de fora/); assert.deepEqual(a.arquivos.map(x => x.formato), ['xlsx', 'pdf', 'pdf']); assert.ok(a.mapa.v.length >= 1)
+  assert.match((await perguntar('quais clientes posso perder em São Luiz Gonzaga para a Cotrijal?')).resposta, /Referência: \*\*Cotrijal/)
+  assert.match((await perguntar('clientes sem visita')).resposta, /\*\*Carteira em risco\*\*/)
+  assert.doesNotMatch((await perguntar('meus clientes em São Luiz Gonzaga')).resposta, /Carteira em risco/, 'a lista da carteira continua a mesma')
+  // arquivo
+  const x = await chamar(geo, 'GET', '/api/geo/val/arquivo?formato=xlsx&tipo=carteira-risco')
+  assert.match(lerZip(x.raw, 'xl/workbook.xml'), /name="Clientes".*name="Resumo"/); assert.match(lerZip(x.raw, 'xl/worksheets/sheet1.xml'), /Cliente Esquecido/)
+  const pdf = (await chamar(geo, 'GET', '/api/geo/val/arquivo?formato=pdf&tipo=carteira-risco')).raw
+  assert.match(pdf, /<h1>Carteira em risco: toda a carteira<\/h1>/); assert.match(pdf, /Grão em jogo/)
+})
+
 test('onde ficam as unidades dos concorrentes: pelo nome, sem nome (município ou raio) e o que não é unidade', async () => {
   const { dir, store } = montar(); await store.migrate()
   const geo = createGeoIntel({ dataDir: dir, store, domainError })

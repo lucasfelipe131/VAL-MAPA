@@ -727,6 +727,7 @@ const ATALHOS_MUN = [
   { id: 'radar', rotulo: 'Radar de oportunidades', dica: 'Quem visitar primeiro: nota com potencial, crédito vencendo, pivô e grão disputado', frase: m => `radar de oportunidades em ${m}` },
   { id: 'mercado', rotulo: 'Quem compra o grão', dica: 'Fatia de cada empresa no grão do município (modelo de gravidade)', frase: m => `quem domina o grão em ${m}` },
   { id: 'maiores', rotulo: 'Maiores fora da carteira', dica: 'Os produtores da base de maior potencial que não são clientes', frase: m => `maiores produtores de ${m} que não são clientes` },
+  { id: 'risco', rotulo: 'Clientes em risco', dica: 'Os clientes do VAL mais expostos a levar o grão para um concorrente, com a ação sugerida', frase: m => `clientes em risco em ${m}` },
   { id: 'credito', rotulo: 'Crédito vencendo', dica: 'Crédito rural vencendo nos próximos 90 dias (Banco Central)', frase: m => `crédito vencendo nos próximos 90 dias em ${m}` },
   { id: 'pivos', rotulo: 'Pivôs', dica: 'Pivôs centrais com potencial irrigado, dono e outorga', frase: m => `pivôs em ${m}` }
 ]

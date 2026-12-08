@@ -35,8 +35,10 @@ const RE_PIVO = /\b(pivos?|pivot|pivots|irrigacao|irrigad[oa]s?)\b/
 // fatia de mercado de uma região ("quem domina o grão em X", "para onde vai o grão de X", "qual a fatia da C.Vale em X")
 // mercado do RS por município: "onde a C.Vale é forte", "mapa de mercado da Cotrijal", "quem lidera o grão em cada município"
 const RE_FORCA = /\bonde (a |o |as |os )?[a-z0-9 .&-]{2,60}? (e|esta|sao|estao|tem|fica) (mais )?(forte|fortes|fraca|fraco|fracas|fracos|lider|lidera|presente)\b|\b(mapa|forca|presenca|fatia|participacao) (de mercado |no mercado )?d[aoe]s? [a-z0-9 .&-]{2,60}? (no|pelo|em todo o|em todo) (rs|estado|rio grande do sul)\b|\bmapa (do|de) mercado\b|\bmapa (dos|de) lideres\b|\b(quem lidera|lider|lideres|lideranca) .{0,30}\b(em cada|por) municipio\b|\b(quem lidera|lideres|lider) .{0,30}\b(no|do) (rs|estado|rio grande do sul)\b/
+// carteira em risco: os clientes mais expostos a levar o grão para um concorrente
+const RE_RISCO = /\b(carteira em risco|clientes? em risco|clientes? (que )?(posso|podemos|vou|vamos|pode|podem) perder|risco de perder|perder (clientes|o cliente|a carteira)|defender (a |minha |nossa )?carteira|clientes? (sem|que nao (tem|recebem?)) (visita|contato)|clientes? esquecidos|retencao (de|da) (clientes|carteira)|reter (os )?clientes)\b/
 // de quando são os dados: a fonte e a data de cada base
-const RE_DADOS = /\b(de quando (sao|e|vem) (os dados|a base|essas? informacoes|esses dados)|data dos dados|quao atualizad|(estao|sao|e|esta) atualizad[ao]s?|dados (estao )?(atualizados|recentes)|atualizacao (dos dados|da base)|fontes? (dos dados|da base|das informacoes)|de onde (vem|saem) (os dados|as informacoes)|quando (foi|foram) atualizad)\b/
+const RE_DADOS =/\b(de quando (sao|e|vem) (os dados|a base|essas? informacoes|esses dados)|data dos dados|quao atualizad|(estao|sao|e|esta) atualizad[ao]s?|dados (estao )?(atualizados|recentes)|atualizacao (dos dados|da base)|fontes? (dos dados|da base|das informacoes)|de onde (vem|saem) (os dados|as informacoes)|quando (foi|foram) atualizad)\b/
 // radar de oportunidades: quem visitar primeiro numa região (nota com os motivos)
 const RE_RADAR = /\b(radar|oportunidades?|quem (devo |vale |)?(visitar|prospectar|atacar)|onde prospectar|prioridades? (de|para|da) (visita|visitas|prospeccao)|melhores (alvos|leads|oportunidades|prospects?)|lista quente|leads? quentes?)\b/
 const RE_MERCADO = /\b(quem domina|domina o grao|dominam|fatia de mercado|market share|participacao (das empresas|de mercado|no mercado)|para onde vai (o grao|a safra|a producao)|quem (recebe|fica com|compra|leva) o grao|lider(es)? (do|no|de) (grao|mercado)|lideranca|fatia d[aoe]s? (empresas|armazens|cooperativas)|qual (e )?a fatia|fatia d[aoe] .+ (em|no|na)|concentracao do mercado|mercado de graos)\b/
@@ -155,6 +157,7 @@ export function createValLocal({ consultas }) {
     if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz|como (funciona|usar))\b/.test(t) || t.length < 3) r = ajuda()
     else if (RE_PIVO.test(t) && !RE_FICHA.test(t)) r = await pivos(original, t, passo)
     else if (RE_DADOS.test(t)) r = dadosDaBase()
+    else if (RE_RISCO.test(t) && !RE_FICHA.test(t) && !/\b(roteiro|rota|itinerario|percurso)\b/.test(t)) r = await carteiraRisco(original, t, passo)
     else if (RE_RADAR.test(t) && !RE_FICHA.test(t) && !/\b(roteiro|rota|itinerario|percurso)\b/.test(t)) r = await radar(original, t, passo)
     else if (RE_FORCA.test(t) && !RE_FICHA.test(t) && !RE_ROTEIRO.test(t) && !acharMunicipios(t).length) r = await mercadoRS(original, t, passo)
     else if (RE_MERCADO.test(t) && !RE_FICHA.test(t) && !RE_ROTEIRO.test(t)) r = await mercado(original, t, passo)
@@ -419,6 +422,50 @@ export function createValLocal({ consultas }) {
     }
   }
 
+  // carteira em risco: os clientes do VAL pelo grão em jogo (potencial × risco), com os motivos, a ação sugerida, o
+  // roteiro dos 8 primeiros e a lista completa em Excel. Sem região: a carteira toda.
+  async function carteiraRisco(original, t, passo) {
+    const ms = acharMunicipios(t)
+    let pd = {}
+    if (RE_KM.test(t) || /\b(raio|ao redor|em volta|perto d|da unidade|das unidades|nossa unidade)\b/.test(t)) {
+      let { lugar, municipio } = lugarDoRaio(original, t)
+      const md = !municipio && lugar.match(/^(.+?)\s+(?:de|do|da)\s+(.+)$/)
+      if (md) { const m2 = acharMunicipio(md[2]); if (m2 && m2.chave.trim() === md[2].replace(/-/g, ' ').trim()) { lugar = md[1]; municipio = m2.nome } }
+      if (lugar || municipio) pd = { lugar: lugar || municipio, municipio: lugar ? municipio : '', km: Number((t.match(RE_KM) || [])[1]?.replace(',', '.')) || 50 }
+    }
+    if (!pd.lugar && ms.length) pd = { municipios: ms.map(m => m.nome) }
+    // empresa de referência ("para a C.Vale", "da C.Vale"): a que está do nosso lado
+    let empresa = ''
+    if (!pd.lugar) {
+      let resto = ` ${t} `; for (const m of ms) resto = resto.replace(new RegExp(`\\s(?:em|de|no|na|do|da)?\\s*${m.chave.trim().replace(/ /g, '[ -]')}\\b`), ' ')
+      const mm = resto.match(/\b(?:para|pra|pela|pelo|da|do) (?:a |o )?([a-z0-9][a-z0-9 .&-]{1,40})/)
+      if (mm && !/^(carteira|minha|nossa|risco|clientes?|concorrencia|concorrente|empresa)\b/.test(mm[1])) empresa = candidatosEmpresa(mm[1].replace(/\b(em|no|na|que|com|sem|risco|clientes?|carteira)\b.*$/, ' ')).find(c => c.length >= 3) || ''
+    }
+    passo(`Medindo o risco de cada cliente ${pd.lugar ? `a ${fmt(pd.km)} km de ${pd.lugar}` : pd.municipios ? `em ${pd.municipios.join(', ')}` : 'da carteira'}: concorrência no ponto, contato, intenção de venda, crédito vencendo e distância das unidades`)
+    let d
+    try { d = await consultas.carteiraRisco({ ...pd, empresa }) } catch (e) { return { texto: e.message } }
+    const tt = d.total, foco = d.foco && !d.foco.naoAchada ? d.foco : null
+    const onde = d.centro ? ` a ${fmt(d.km)} km de **${d.centro.nome}**${d.centro.unidades > 1 ? ` (${d.centro.unidades} unidades)` : d.centro.municipio ? ` em ${d.centro.municipio}` : ''}` : pd.municipios ? ` em **${d.escopo}**` : ''
+    if (!d.itens.length) return { texto: `Nenhum cliente do VAL com pino ou área vinculada${onde || ' na carteira'}.${tt.semLocal ? ` ${plural(tt.semLocal, 'cliente não tem', 'clientes não têm')} pino nem área vinculada: marque no mapa para entrarem na conta.` : ''}` }
+    const L = [`**Carteira em risco**${onde}: **${plural(tt.clientes, 'cliente', 'clientes')}** do VAL, ~${tCurto(tt.potencialT)} de potencial e **~${tCurto(tt.emJogoT)} em jogo** (potencial × risco).`,
+      `Sinais: ${plural(tt.altoRisco, 'com risco alto', 'com risco alto')} (60+) · ${plural(tt.semContato90, 'sem contato', 'sem contato')} há 90 dias ou mais · ${plural(tt.semIntencao, 'sem intenção', 'sem intenção')} de venda aberta · ${plural(tt.comCredito, 'com crédito', 'com crédito')} vencendo${d.nossasUnidades ? ` · ${plural(tt.concorrenteMaisPerto, 'com concorrente', 'com concorrente')} bem mais perto que a nossa unidade` : ''}.`]
+    if (foco) L.push(`Referência: **${foco.nome}**; o risco sobe onde o grão do cliente tende a ir para outras empresas.`)
+    else if (d.foco?.naoAchada) L.push(`Não achei “${d.foco.busca}” entre os armazéns da CONAB; o risco usa a empresa mais forte no ponto de cada cliente.`)
+    if (!d.nossasUnidades) L.push('Sem unidade do VAL cadastrada no mapa, a distância até a nossa unidade não entra (clique direito → Marcar unidade aqui).')
+    if (tt.semLocal) L.push(`${plural(tt.semLocal, 'cliente ficou', 'clientes ficaram')} de fora por não ter pino nem área vinculada.`)
+    L.push('', 'Quem defender primeiro:', ...d.itens.slice(0, 10).map((x, i) => `${i + 1}. **${x.nome}** [[v:${x.id}]] — ${x.municipio || '—'} · **risco ${x.risco}** · ~${tCurto(x.emJogoT)} em jogo · ${x.motivos.join(' · ')} → ${x.acao}`), '',
+      `O risco soma concorrência no ponto (até 30), tempo sem contato (25), sem intenção aberta (10), crédito vencendo (15)${d.nossasUnidades ? ' e concorrente mais perto que a nossa unidade (20)' : ''}. ${d.roteiroUrl ? 'O roteiro com os 8 de mais grão em jogo sai pronto no botão; o' : 'O'} Excel traz todos com a ação sugerida. Registre as visitas no VAL para o risco de contato baixar.`)
+    const q = new URLSearchParams(Object.entries({ tipo: 'carteira-risco', municipio: pd.municipios ? pd.municipios.join(',') : pd.municipio || '', lugar: pd.lugar || '', km: pd.lugar ? pd.km : '', empresa }).filter(([, v]) => v !== '' && v != null).map(([k, v]) => [k, String(v)])).toString()
+    return {
+      texto: L.join('\n'),
+      marcas: { v: d.itens.slice(0, 25).map(x => x.id), u: d.centro?.ids?.slice(0, 25) || [] },
+      circulos: d.centro && d.centro.unidades === 1 ? [{ lat: d.centro.lat, lng: d.centro.lng, km: d.km, nome: d.centro.nome }] : [],
+      arquivos: [{ rotulo: 'Carteira em risco em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${q}`, descricao: 'cada cliente com o risco, os motivos e a ação', legenda: 'Risco, grão em jogo, por que, ação sugerida, último contato, intenção, crédito, concorrente e coordenadas' },
+        { rotulo: 'Carteira em risco em PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&${q}`, descricao: 'relatório para imprimir ou salvar em PDF' },
+        ...(d.roteiroUrl ? [{ rotulo: 'Roteiro dos 8 primeiros', formato: 'pdf', url: d.roteiroUrl, descricao: 'as visitas na ordem mais curta, com os links do Google Maps' }] : [])]
+    }
+  }
+
   // de quando são os dados: cada base com a fonte, a data e o período
   function dadosDaBase() {
     const itens = consultas.fontes ? consultas.fontes() : []
@@ -674,6 +721,7 @@ export function createValLocal({ consultas }) {
       '- "Roteiro de visitas com os 8 maiores que não são clientes a 30 km da Cotrijal em Não-Me-Toque" (ordem mais curta ida e volta, km, horário de cada parada, rota no mapa, navegação no Google Maps e PDF para levar a campo; também "roteiro para visitar meus clientes a 20 km de Ijuí")',
       '- "Quem tem custeio de soja vencendo até março a 30 km da Cotrijal em Não-Me-Toque" (crédito rural do Banco Central por produtor: valor, vencimento, produto e banco; também "vencimentos dos meus clientes nos próximos 90 dias", "crédito vencendo em maio em Ijuí" e "roteiro com quem tem custeio vencendo...")',
       '- "Radar de oportunidades em São Luiz Gonzaga" (quem visitar primeiro: nota com potencial, crédito vencendo, pivô novo e grão disputado, com os motivos, o roteiro dos 8 primeiros e o Excel; também "oportunidades a 40 km da C.Vale de Júlio de Castilhos")',
+      '- "Carteira em risco" (os clientes do VAL mais expostos a levar o grão para um concorrente: risco com concorrência, tempo sem contato, intenção de venda, crédito vencendo e distância, o grão em jogo, a ação sugerida e o roteiro; também "clientes em risco em Ijuí para a C.Vale")',
       '- "Meus clientes em Ijuí"',
       '- "Onde ficam as unidades da Cotrisal?" · "Onde a C.Vale é forte?" (mapa de mercado do RS) · "Pivôs entre São Luiz Gonzaga e São Miguel das Missões"',
       '- "Matrícula 17622 em São Luiz Gonzaga" · "Onde fica a Fazenda Boa Vista?" · "Costa Beber"',
