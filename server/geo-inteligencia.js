@@ -1668,7 +1668,12 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       const d = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(dataDir, 'pivos-rs.json.gz'))).toString('utf8'))
       const grade = new Map()
       d.pivos.forEach((p, i) => { const k = `${Math.floor(p[0] / 0.1)}|${Math.floor(p[1] / 0.1)}`; if (!grade.has(k)) grade.set(k, []); grade.get(k).push(i) })
-      pivosDados = { ...d, grade }
+      // ativo = aparece no levantamento da ANA mais recente (2022) ou depois (MapBiomas); base antiga: só o último levantamento
+      const ativoDesde = d.ativoDesde || d.ultimoLevantamento
+      const mb = d.mapbiomas || null
+      const fonteCurta = mb ? `ANA e Embrapa (1985 a ${d.levantamentoHistorico || 2019}), ANA e INPE (${d.levantamentoAna}) e MapBiomas (${mb.ano})` : `ANA e Embrapa, levantamentos por satélite até ${d.ultimoLevantamento}`
+      const ativoTxt = ativoDesde < d.ultimoLevantamento ? `ativos, vistos em ${ativoDesde} ou ${d.ultimoLevantamento}` : `no levantamento de ${d.ultimoLevantamento}`
+      pivosDados = { ...d, grade, ativoDesde, fonteCurta, ativoTxt }
     } catch { pivosDados = false }
     return pivosDados
   }
@@ -1680,6 +1685,14 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     return out
   }
   const anelPivo = p => { const a = []; for (let k = 0; k + 1 < p[6].length; k += 2) a.push([p[6][k], p[6][k + 1]]); return a }
+  const FONTE_PIVO = { ana22: 'ANA e INPE 2022', ana: 'ANA e Embrapa (até 2019)', mb: 'MapBiomas' }
+  // o que a base diz de cada pivô além da área: fonte do desenho, safra de 2022, se o MapBiomas confirma, se é novo.
+  // O mapa de 30 m do MapBiomas pega só parte dos pivôs do RS: confirmar vale, não confirmar não quer dizer parado.
+  const infoPivo = (d, p) => {
+    const mb = d.mapbiomas, fr = p[9] ?? null, novo = p[7] === 'mb'
+    return { ativo: (p[5] || 0) >= d.ativoDesde, fonte: p[7] === 'mb' && mb ? `MapBiomas ${mb.ano}` : FONTE_PIVO[p[7]] || FONTE_PIVO.ana, novo,
+      safra: p[8] ? String(d.safras?.[p[8]] || '').toLowerCase() : '', vistoMapbiomas: mb && fr != null && fr >= (d.limiarMapbiomas || 0.3) ? true : null, fracaoMapbiomas: fr }
+  }
   async function pivosNaArea(f = {}) {
     const b = carregar(), d = pivosBase()
     if (!d) throw domainError('A base de pivôs ainda não foi gerada neste servidor (scripts/geo-pivos.mjs).', 503)
@@ -1730,25 +1743,27 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         const k = kmReta(pt, [o[1], o[0]]); if (k <= 1.5 && (!outorga || k < outorga.km)) outorga = { km: r2(k), valida: Boolean(o[7]), validaAte: o[8] || '', origem: o[2] || '' }
       }
       const pos = centro ? rumoKm(centro.ponto, pt) : null
-      return { id: `pv:${i}`, lng: p[0], lat: p[1], ha: p[2], codigoIbge: p[3], municipio: b.cab.municipios[p[3]] || '', primeiroAno: p[4], ultimoAno: p[5], ativo: p[5] === d.ultimoLevantamento,
+      return { id: `pv:${i}`, lng: p[0], lat: p[1], ha: p[2], codigoIbge: p[3], municipio: b.cab.municipios[p[3]] || '', primeiroAno: p[4], ultimoAno: p[5], ...infoPivo(d, p),
         imovel: area ? { id: area.id, fonte: area.f, nome: area.nome || '', car: area.f === 'CAR' ? area.car : (area.lk ? b.porId.get(area.lk)?.car : '') || '', areaHa: r2(area.a || 0), matriculas: (area.mats?.length ? area.mats : area.mat ? [area.mat] : []).join(', ') } : null,
         dono, outorga, potencial: potencialPivo(p[2], p[3]), ...(pos ? { km: pos.km, rumo: pos.rumo } : {}), mapa: linkMapa(p[1], p[0]), anel: anelPivo(p) }
     }).sort((x, y) => y.ha - x.ha)
     const soma = l => r2(l.reduce((s, x) => s + x.ha, 0)), somaPot = (l, k) => l.reduce((s, x) => s + (x.potencial[k] || 0), 0)
-    const porMun = new Map(); for (const x of itens) { const m = porMun.get(x.codigoIbge) || { codigoIbge: x.codigoIbge, municipio: x.municipio, pivos: 0, ha: 0, ativos: 0, potencialT: 0, ganhoIrrigacaoT: 0, lavouraVeraoHa: Math.round(b.mercado[x.municipio]?.verao || 0) }; m.pivos++; m.ha += x.ha; if (x.ativo) m.ativos++; m.potencialT += x.potencial.totalT; m.ganhoIrrigacaoT += x.potencial.ganhoIrrigacaoT; porMun.set(x.codigoIbge, m) }
+    const porMun = new Map(); for (const x of itens) { const m = porMun.get(x.codigoIbge) || { codigoIbge: x.codigoIbge, municipio: x.municipio, pivos: 0, ha: 0, ativos: 0, novos: 0, potencialT: 0, ganhoIrrigacaoT: 0, lavouraVeraoHa: Math.round(b.mercado[x.municipio]?.verao || 0) }; m.pivos++; m.ha += x.ha; if (x.ativo) m.ativos++; if (x.novo) m.novos++; m.potencialT += x.potencial.totalT; m.ganhoIrrigacaoT += x.potencial.ganhoIrrigacaoT; porMun.set(x.codigoIbge, m) }
     // municípios pedidos sem nenhum pivô também aparecem (zero é resposta)
-    if (cods) for (const cd of cods) if (!porMun.has(cd)) porMun.set(cd, { codigoIbge: cd, municipio: b.cab.municipios[cd], pivos: 0, ha: 0, ativos: 0, potencialT: 0, ganhoIrrigacaoT: 0, lavouraVeraoHa: Math.round(b.mercado[b.cab.municipios[cd]]?.verao || 0) })
+    if (cods) for (const cd of cods) if (!porMun.has(cd)) porMun.set(cd, { codigoIbge: cd, municipio: b.cab.municipios[cd], pivos: 0, ha: 0, ativos: 0, novos: 0, potencialT: 0, ganhoIrrigacaoT: 0, lavouraVeraoHa: Math.round(b.mercado[b.cab.municipios[cd]]?.verao || 0) })
     const porAno = new Map(); for (const x of itens) { const a = x.primeiroAno || 0; const v = porAno.get(a) || { ano: a, pivos: 0, ha: 0 }; v.pivos++; v.ha += x.ha; porAno.set(a, v) }
     const donos = new Map(); for (const x of itens) if (x.dono) { const k = `${x.dono.ref}:${x.dono.id}`; const g = donos.get(k) || { ...x.dono, pivos: 0, ha: 0, municipios: new Set() }; g.pivos++; g.ha += x.ha; g.municipios.add(x.municipio); donos.set(k, g) }
     return {
       escopo, km, centro: centro ? { id: centro.id, nome: centro.nome, tipo: centro.rotulo, municipio: centro.municipio || '', lat: centro.ponto[1], lng: centro.ponto[0] } : null,
-      total: { pivos: itens.length, ha: soma(itens), ativos: itens.filter(x => x.ativo).length, haAtivos: soma(itens.filter(x => x.ativo)), comDono: itens.filter(x => x.dono).length, clientes: itens.filter(x => x.dono?.cliente).length,
+      total: { pivos: itens.length, ha: soma(itens), ativos: itens.filter(x => x.ativo).length, haAtivos: soma(itens.filter(x => x.ativo)), novos: itens.filter(x => x.novo).length, haNovos: soma(itens.filter(x => x.novo)),
+        vistosMapbiomas: itens.filter(x => x.vistoMapbiomas).length, comDono: itens.filter(x => x.dono).length, clientes: itens.filter(x => x.dono?.cliente).length,
         outorgaValida: itens.filter(x => x.outorga?.valida).length, outorgaVencida: itens.filter(x => x.outorga && !x.outorga.valida).length, semOutorga: itens.filter(x => !x.outorga).length,
         potencialT: somaPot(itens, 'totalT'), sojaT: somaPot(itens, 'sojaT'), trigoT: somaPot(itens, 'trigoT'), milhoT: somaPot(itens, 'milhoT'), ganhoIrrigacaoT: somaPot(itens, 'ganhoIrrigacaoT') },
       porMunicipio: [...porMun.values()].map(m => ({ ...m, ha: r2(m.ha), irrigadoPct: m.lavouraVeraoHa ? Math.round(m.ha / m.lavouraVeraoHa * 1000) / 10 : null })).sort((x, y) => y.ha - x.ha),
       porAno: [...porAno.values()].sort((x, y) => x.ano - y.ano).map(a => ({ ...a, ha: r2(a.ha) })),
       donos: [...donos.values()].map(g => ({ ...g, ha: r2(g.ha), municipios: [...g.municipios] })).sort((x, y) => y.ha - x.ha),
-      itens, ultimoLevantamento: d.ultimoLevantamento, fonte: d.fonte
+      itens, ultimoLevantamento: d.ultimoLevantamento, ativoDesde: d.ativoDesde, levantamentoAna: d.levantamentoAna || d.ultimoLevantamento, mapbiomasAno: d.mapbiomas?.ano || null,
+      fonte: d.fonte, fonteCurta: d.fonteCurta, ativoTxt: d.ativoTxt
     }
   }
 
@@ -2268,27 +2283,29 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   // pivôs centrais em arquivo: Excel (Resumo, Municípios, Pivôs, Donos), CSV dos pivôs e página para PDF
   async function enviarPivos(response, pd, formato) {
     const d = await pivosNaArea({ municipios: pd.municipio || '', lugar: pd.lugar || '', km: pd.km, lat: pd.lat, lng: pd.lng, nome: pd.nome || '', todos: pd.todos === '1' }), t = d.total
-    const titulo = `Pivôs centrais: ${d.escopo}`, subtitulo = `ANA e Embrapa, levantamentos por satélite até ${d.ultimoLevantamento} · potencial irrigado = área × produtividade de ano bom do município (soja no verão e trigo no inverno)`
-    const resumo = `${t.pivos} pivôs com ${haBr(t.ha)} irrigados (${t.ativos} no levantamento de ${d.ultimoLevantamento}); potencial de ${tBr(t.potencialT)} por ano (${tBr(t.sojaT)} de soja e ${tBr(t.trigoT)} de trigo), ${tBr(t.ganhoIrrigacaoT)} a mais que no ano médio graças à irrigação. ${t.comDono} pivôs em imóvel com dono conhecido na base; ${t.outorgaValida} com outorga de irrigação válida perto.`
-    const notas = [d.fonte + '.', 'O pivô que não aparece no último levantamento pode ter sido desativado ou estar fora de uso na data da imagem. O dono é pista da base (área vinculada ao cliente do VAL ou nome na parcela): confirme no campo.',
+    const titulo = `Pivôs centrais: ${d.escopo}`, subtitulo = `${d.fonteCurta} · potencial irrigado = área × produtividade de ano bom do município (soja no verão e trigo no inverno)`
+    const resumo = `${t.pivos} pivôs com ${haBr(t.ha)} irrigados (${t.ativos} ${d.ativoTxt}${d.mapbiomasAno ? `; ${t.novos} novos desde ${d.levantamentoAna}, achados no MapBiomas ${d.mapbiomasAno}` : ''}); potencial de ${tBr(t.potencialT)} por ano (${tBr(t.sojaT)} de soja e ${tBr(t.trigoT)} de trigo), ${tBr(t.ganhoIrrigacaoT)} a mais que no ano médio graças à irrigação. ${t.comDono} pivôs em imóvel com dono conhecido na base; ${t.outorgaValida} com outorga de irrigação válida perto.`
+    const notas = [d.fonte + '.', ...(d.mapbiomasAno ? [`Pivô novo: mancha de pivô do MapBiomas ${d.mapbiomasAno} fora dos pivôs da ANA, com ao menos 8 ha; o contorno é o do satélite de 30 m (aproximado). "Confirmado pelo MapBiomas": ao menos 30% do desenho marcado como pivô no mapa de ${d.mapbiomasAno}. O mapa de 30 m pega só parte dos pivôs do RS: em branco não quer dizer pivô parado.`] : []),
+      'O pivô que não aparece nos levantamentos recentes pode ter sido desativado ou estar fora de uso na data da imagem. O dono é pista da base (área vinculada ao cliente do VAL ou nome na parcela): confirme no campo.',
       'Outorga: a captação de irrigação (ANA/SEMA) mais perto do centro do pivô, a até 1,5 km.']
     const nomeArq = `val-pivos-${slugArq(d.escopo)}-${new Date().toISOString().slice(0, 10)}`
-    const linhas = d.itens.map(x => ({ municipio: x.municipio, ha: x.ha, primeiroAno: x.primeiroAno, ultimoAno: x.ultimoAno, ativoTxt: x.ativo ? 'sim' : 'não', sojaT: x.potencial.sojaT, trigoT: x.potencial.trigoT, totalT: x.potencial.totalT, milhoT: x.potencial.milhoT, ganhoT: x.potencial.ganhoIrrigacaoT,
+    const linhas = d.itens.map(x => ({ municipio: x.municipio, ha: x.ha, primeiroAno: x.primeiroAno, ultimoAno: x.ultimoAno, ativoTxt: x.ativo ? 'sim' : 'não', fonte: x.fonte, safra: x.safra, vistoTxt: x.vistoMapbiomas ? 'sim' : '', sojaT: x.potencial.sojaT, trigoT: x.potencial.trigoT, totalT: x.potencial.totalT, milhoT: x.potencial.milhoT, ganhoT: x.potencial.ganhoIrrigacaoT,
       car: x.imovel?.car || '', imovel: x.imovel?.nome || (x.imovel ? 'sem nome' : ''), matriculas: x.imovel?.matriculas || '', dono: x.dono?.nome || '', quem: x.dono ? ROT_DONO_CRED[x.dono.ref] : '', cliente: x.dono?.cliente || '', outorga: OUTORGA_TXT(x.outorga),
       km: x.km ?? null, lat: x.lat, lng: x.lng, mapa: x.mapa, latlng: `${x.lat.toFixed(5)}, ${x.lng.toFixed(5)}` }))
     if (formato === 'pdf') {
       cabecalhoArquivo(response, 'pdf')
-      const cols = [{ titulo: 'Município', chave: 'municipio' }, { titulo: 'Área (ha)', chave: 'ha', tipo: 'numero' }, { titulo: 'Desde', chave: 'primeiroAno', classe: 'nw' }, { titulo: `Em ${d.ultimoLevantamento}`, chave: 'ativoTxt', classe: 'nw' },
+      const cols = [{ titulo: 'Município', chave: 'municipio' }, { titulo: 'Área (ha)', chave: 'ha', tipo: 'numero' }, { titulo: 'Desde', chave: 'primeiroAno', classe: 'nw' }, { titulo: 'Ativo', chave: 'ativoTxt', classe: 'nw' }, ...(d.mapbiomasAno ? [{ titulo: `MapBiomas ${d.mapbiomasAno}`, chave: 'vistoTxt', classe: 'nw' }] : []),
         { titulo: 'Potencial (t/ano)', chave: 'totalT', tipo: 'numero' }, { titulo: 'Imóvel', chave: 'imovel' }, { titulo: 'Dono (pista)', chave: 'dono' }, { titulo: 'Cliente do VAL', chave: 'cliente' }, { titulo: 'Outorga', chave: 'outorga' }, { titulo: 'Latitude, longitude', chave: 'latlng', classe: 'cod nw' }, { titulo: 'Mapa', chave: 'mapa', tipo: 'link' }]
       return response.end(paginaPdf({ titulo, subtitulo, resumo,
-        kpis: [['Pivôs', t.pivos], ['Hectares irrigados', haBr(t.ha)], [`No levantamento de ${d.ultimoLevantamento}`, t.ativos], ['Potencial por ano', tBr(t.potencialT)], ['Ganho da irrigação', tBr(t.ganhoIrrigacaoT)], ['Outorga válida perto', t.outorgaValida]],
+        kpis: [['Pivôs', t.pivos], ['Hectares irrigados', haBr(t.ha)], ['Ativos', t.ativos], ...(d.mapbiomasAno ? [[`Novos desde ${d.levantamentoAna}`, t.novos]] : []), ['Potencial por ano', tBr(t.potencialT)], ['Ganho da irrigação', tBr(t.ganhoIrrigacaoT)], ['Outorga válida perto', t.outorgaValida]],
         secoes: [{ titulo: 'Por município', pares: d.porMunicipio.slice(0, 14).map(m => [m.municipio, `${m.pivos} pivôs · ${haBr(m.ha)} · ${tBr(m.potencialT)}${m.irrigadoPct != null ? ` · ${String(m.irrigadoPct).replace('.', ',')}% da lavoura de verão` : ''}`]) },
           { titulo: 'Quando foram instalados (primeiro levantamento)', pares: d.porAno.filter(a => a.ano).map(a => [String(a.ano), `${a.pivos} pivôs · ${haBr(a.ha)}`]) },
           ...(d.donos.length ? [{ titulo: 'Quem tem mais pivôs (pista da base)', itens: d.donos.slice(0, 10).map(g => `${g.nome}: ${g.pivos} pivôs, ${haBr(g.ha)}${g.cliente ? ' · cliente do VAL' : ''}`) }] : [])],
         tituloTabela: `Pivôs (${linhas.length})`, colunas: cols, linhas: linhas.slice(0, 1500), notas }))
     }
     const colunas = [{ titulo: 'Município', chave: 'municipio', largura: 20 }, { titulo: 'Área (ha)', chave: 'ha', tipo: 'numero', largura: 10 }, { titulo: 'Primeiro levantamento', chave: 'primeiroAno', tipo: 'numero', largura: 12 }, { titulo: 'Último levantamento', chave: 'ultimoAno', tipo: 'numero', largura: 12 },
-      { titulo: `No levantamento de ${d.ultimoLevantamento}`, chave: 'ativoTxt', largura: 12 }, { titulo: 'Soja ano bom (t)', chave: 'sojaT', tipo: 'numero', largura: 12 }, { titulo: 'Trigo ano bom (t)', chave: 'trigoT', tipo: 'numero', largura: 12 }, { titulo: 'Potencial por ano (t)', chave: 'totalT', tipo: 'numero', largura: 13 },
+      { titulo: `Ativo (visto em ${d.ativoDesde} ou depois)`, chave: 'ativoTxt', largura: 12 }, ...(d.mapbiomasAno ? [{ titulo: `Confirmado pelo MapBiomas ${d.mapbiomasAno}`, chave: 'vistoTxt', largura: 14 }] : []),
+      { titulo: 'Fonte do desenho', chave: 'fonte', largura: 20 }, { titulo: `Safra em ${d.levantamentoAna} (ANA)`, chave: 'safra', largura: 18 }, { titulo: 'Soja ano bom (t)', chave: 'sojaT', tipo: 'numero', largura: 12 }, { titulo: 'Trigo ano bom (t)', chave: 'trigoT', tipo: 'numero', largura: 12 }, { titulo: 'Potencial por ano (t)', chave: 'totalT', tipo: 'numero', largura: 13 },
       { titulo: 'Milho no verão (t, alternativa)', chave: 'milhoT', tipo: 'numero', largura: 14 }, { titulo: 'Ganho da irrigação (t)', chave: 'ganhoT', tipo: 'numero', largura: 13 }, { titulo: 'CAR do imóvel', chave: 'car', largura: 44 }, { titulo: 'Imóvel', chave: 'imovel', largura: 28 }, { titulo: 'Matrícula(s)', chave: 'matriculas', largura: 16 },
       { titulo: 'Dono (pista)', chave: 'dono', largura: 30 }, { titulo: 'Quem é', chave: 'quem', largura: 16 }, { titulo: 'Cliente do VAL', chave: 'cliente', largura: 18 }, { titulo: 'Outorga de irrigação', chave: 'outorga', largura: 26 },
       ...(d.centro ? [{ titulo: 'Distância (km)', chave: 'km', tipo: 'numero', largura: 11 }] : []), { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 12 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 12 }, { titulo: 'Google Maps', chave: 'mapa', tipo: 'link', largura: 44 }]
@@ -2297,7 +2314,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     else {
       const res = [{ secao: true, item: titulo, valor: subtitulo }, { item: 'Resumo', valor: resumo }, { secao: true, item: 'Quando foram instalados', valor: '' }, ...d.porAno.filter(a => a.ano).map(a => ({ item: String(a.ano), valor: `${a.pivos} pivôs, ${haBr(a.ha)}` })), { secao: true, item: 'Notas', valor: '' }, ...notas.map(n => ({ item: '', valor: n }))]
       corpo = planilhaXlsx({ abas: [{ titulo: 'Resumo', colunas: COLS_PAR, linhas: res },
-        { titulo: 'Municípios', colunas: [{ titulo: 'Município', chave: 'municipio', largura: 24 }, { titulo: 'Pivôs', chave: 'pivos', tipo: 'numero', largura: 8 }, { titulo: `No levantamento de ${d.ultimoLevantamento}`, chave: 'ativos', tipo: 'numero', largura: 12 }, { titulo: 'Área irrigada (ha)', chave: 'ha', tipo: 'numero', largura: 14 },
+        { titulo: 'Municípios', colunas: [{ titulo: 'Município', chave: 'municipio', largura: 24 }, { titulo: 'Pivôs', chave: 'pivos', tipo: 'numero', largura: 8 }, { titulo: 'Ativos', chave: 'ativos', tipo: 'numero', largura: 9 }, ...(d.mapbiomasAno ? [{ titulo: `Novos desde ${d.levantamentoAna}`, chave: 'novos', tipo: 'numero', largura: 10 }] : []), { titulo: 'Área irrigada (ha)', chave: 'ha', tipo: 'numero', largura: 14 },
           { titulo: 'Lavoura de verão IBGE (ha)', chave: 'lavouraVeraoHa', tipo: 'numero', largura: 14 }, { titulo: 'Irrigado (% da lavoura de verão)', chave: 'irrigadoPct', tipo: 'numero', largura: 14 }, { titulo: 'Potencial irrigado por ano (t)', chave: 'potencialT', tipo: 'numero', largura: 16 }, { titulo: 'Ganho da irrigação (t)', chave: 'ganhoIrrigacaoT', tipo: 'numero', largura: 14 }], linhas: d.porMunicipio },
         { titulo: 'Pivôs', colunas, linhas },
         { titulo: 'Donos', colunas: [{ titulo: 'Dono (pista)', chave: 'nome', largura: 34 }, { titulo: 'Quem é', chave: 'quem', largura: 16 }, { titulo: 'Pivôs', chave: 'pivos', tipo: 'numero', largura: 8 }, { titulo: 'Área (ha)', chave: 'ha', tipo: 'numero', largura: 10 }, { titulo: 'Municípios', chave: 'munTxt', largura: 30 }, { titulo: 'Cliente do VAL', chave: 'cliente', largura: 18 }],
@@ -2921,7 +2938,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       if (bb.length === 4 && bb.every(Number.isFinite)) {
         const d = pivosBase(); if (!d) throw domainError('A base de pivôs ainda não foi gerada neste servidor (scripts/geo-pivos.mjs).', 503)
         const idx = pivosNaCaixa(bb).slice(0, 4000)
-        return json(response, 200, { ultimoLevantamento: d.ultimoLevantamento, fonte: d.fonte, total: idx.length, itens: idx.map(i => { const p = d.pivos[i]; return { id: `pv:${i}`, ha: p[2], municipio: carregar().cab.municipios[p[3]] || '', primeiroAno: p[4], ultimoAno: p[5], ativo: p[5] === d.ultimoLevantamento, anel: anelPivo(p) } }) })
+        return json(response, 200, { ultimoLevantamento: d.ultimoLevantamento, ativoDesde: d.ativoDesde, levantamentoAna: d.levantamentoAna || d.ultimoLevantamento, mapbiomasAno: d.mapbiomas?.ano || null, fonte: d.fonte, fonteCurta: d.fonteCurta, total: idx.length,
+          itens: idx.map(i => { const p = d.pivos[i]; return { id: `pv:${i}`, ha: p[2], municipio: carregar().cab.municipios[p[3]] || '', primeiroAno: p[4], ultimoAno: p[5], ...infoPivo(d, p), anel: anelPivo(p) } }) })
       }
       return json(response, 200, await pivosNaArea(Object.fromEntries(url.searchParams)))
     }

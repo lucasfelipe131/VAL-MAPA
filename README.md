@@ -41,6 +41,32 @@ Módulo independente (`server/geo-inteligencia.js` + `public/geo-inteligencia.js
 - **Relatórios** para imprimir ou salvar em PDF (`/relatorio.html`): o **do produtor** (no cadastro dele) traz mapa das áreas, matrículas e cartório, situação do CAR, lavoura e potencial por cultura, porte, análise socioambiental, cadastro comercial com prioridade, histórico e documentos. O **do município** (no painel do mapa) traz potencial e mercado (IBGE e custeio do SICOR), porte dos imóveis, cobertura da carteira do VAL, os maiores imóveis sem produtor e os alertas socioambientais.
 - **Documentos** no cadastro do produtor: matrícula, KML do GeoMart, laudos, contratos (PDF, KML/KMZ, imagens, Office, CSV, TXT, ZIP, até 10 MB). Ficam na tabela `mapa_documents` (arquivo em `bytea`), saem sempre como download e são apagados junto com o produtor ou no "APAGAR TUDO".
 
+### Atualização dos dados (8 de dezembro de 2026)
+
+| Base | Fonte e data dos dados | Como refazer |
+| --- | --- | --- |
+| Imóveis (CAR e SIGEF) | SICAR e INCRA em 08/12/2026: 676.835 CARs e 120.956 parcelas SIGEF (antes 675.797 e 119.698, de 17/11) | ver abaixo |
+| Camadas socioambientais | INPE PRODES, TIs e UCs, ICMBio e embargos do IBAMA de 08/12/2026, por lote | `geo-camadas.mjs` (dentro da reconstrução) |
+| Tabelas por imóvel | MapBiomas 2008, 2020 e 2025, Copernicus DEM, solos do IBGE, CNEFE 2022 e OSM, recalculados para a base nova | `geo-mapbiomas`, `geo-mapbiomas-historico`, `geo-relevo`, `geo-solos`, `geo-rastros` |
+| Pivôs centrais | ANA/Embrapa até 2019, ANA/INPE 2022 e MapBiomas 2025 | `geo-pivos.mjs` |
+| Crédito rural por imóvel | microdados do SICOR publicados pelo Banco Central em 06/12/2026 (emissões de 2024 a 2026) | `geo-sicor.mjs` |
+| Crédito por município | Matriz do SICOR até novembro de 2026 | `geo-municipios.mjs --credito` |
+| Armazéns | CONAB/SICARM de 06/12/2026 | `geo-estrutura.mjs --armazens` e `geo-nomes.mjs --conab` |
+| Embargos (nomes) | IBAMA, CSV de 08/12/2026 | `geo-nomes.mjs --embargos` |
+| Outorgas de água | ANA/SNIRH em 08/12/2026 | `geo-nomes.mjs --outorgas` |
+| Já eram as mais novas | CNPJ edição 2026-11 (a de dezembro ainda não saiu), PAM e PPM 2025, VTN 2026, Censo Agro 2017, MapBiomas Coleção 11 | — |
+
+**Refazer a base de imóveis** (cerca de 1 h 30 para o RS inteiro):
+1. Baixar as páginas do CAR e do SIGEF. Cerca de 800 páginas de 1.000 registros, 3 em paralelo, uns 40 minutos; os lotes saem do cabeçalho dos arquivos atuais:
+   `node scripts/geo-imoveis-baixar.mjs <pasta>`
+2. Para cada lote, em sequência (o PC tem 7,8 GB de RAM):
+   - recorte com área consolidada e cruzamento SIGEF × CAR (`ferramentas/recortar-imoveis.js` do mapa 3D, `--municipios` e `--consolidada`);
+   - `geo-build.mjs`;
+   - `geo-camadas.mjs` com cache próprio do lote, porque o cache é por nome de camada e não por área;
+   - `geo-build.mjs --camadas`.
+   O INPE responde 503 às vezes, e o `geo-camadas` repete a consulta; pode parecer parado por até 20 minutos.
+3. Recalcular as tabelas por imóvel, que usam o id do imóvel: MapBiomas, histórico, relevo, solos e rastros.
+
 ### Mapa imersivo (`public/geo-imersivo.js`)
 
 - **Mapa em tela cheia** com o painel flutuante, que esconde e mostra pela aba na borda ou pela tecla **P**. No celular, o painel vira uma gaveta que sobe de baixo.
@@ -307,10 +333,20 @@ O inverso da análise de concorrente: em vez de uma empresa, todas as que disput
 
 ### Pivôs centrais (`GET /api/geo/pivos`, `scripts/geo-pivos.mjs`)
 
-**Fonte e base:**
-- ANA e Embrapa, levantamento por satélite dos pivôs centrais de irrigação, baixado do SNIRH: `node scripts/geo-pivos.mjs` grava `data/geo/pivos-rs.json.gz`.
-- A camada repete cada pivô em cada levantamento (2000 a 2019): 6.270 desenhos no RS, que viram **2.220 pivôs** (centros a até 120 m são o mesmo pivô), **143,6 mil ha**.
-- Cada pivô guarda o primeiro e o último ano em que aparece; o que não aparece no levantamento de 2019 é marcado.
+**Fontes (três levantamentos por satélite):**
+1. **ANA e Embrapa, 1985 a 2019** (SNIRH, ArcGIS REST). A camada repete cada pivô em cada levantamento: 6.270 desenhos no RS viram 2.220 pivôs (centros a até 120 m são o mesmo pivô). Dá o **ano em que cada pivô aparece pela primeira vez**.
+2. **ANA e INPE, 2022** (shapefile "Pivôs Mapeados em 2022" do catálogo de metadados da ANA, registro `e2d38e3f-5e62-41ad-87ab-990490841073`, 42 MB, Brasil inteiro). No RS são **3.104 pivôs, 195,3 mil ha**, o mesmo total por município da tabela oficial da ANA (Boletim SNIRH nº 4). É o desenho de cada pivô, com o município e a **dinâmica de safra** (simples, dupla, tripla, dupla de inverno...).
+3. **MapBiomas Coleção 11, Sistema de Irrigação 2025** (30 m). Na plataforma: Downloads → Gerar mapa personalizado → Rio Grande do Sul → Agricultura → Sistema de Irrigação; o ano exportado é o mais recente. Ele confirma quais pivôs ainda aparecem em 2025 (ao menos 30% do desenho marcado como pivô) e acha os **pivôs novos**: manchas de pivô fora dos desenhos da ANA, com ao menos 8 ha e preenchimento de círculo (contorno = casco convexo dos pixels; município pela malha do IBGE).
+
+```
+node --max-old-space-size=4096 scripts/geo-pivos.mjs --ana2022 <pasta do shapefile> --mapbiomas <irrigacao-2025.tif>
+```
+
+Grava `data/geo/pivos-rs.json.gz`. Cada pivô: centro, hectares, município, primeiro e último ano em que aparece, contorno, fonte do desenho (`ana22`, `ana` = só no histórico, `mb` = novo do MapBiomas), safra de 2022 e fração vista pelo MapBiomas.
+
+**Resultado (dezembro de 2026):** 3.587 pivôs, 218,2 mil ha. São 3.104 da ANA 2022, 171 só do histórico (33 deles o MapBiomas ainda vê) e **312 novos do MapBiomas, 12,8 mil ha**, concentrados em São Borja, São Luiz Gonzaga, Santo Antônio e São Miguel das Missões e Jóia. Dá para comparar com a Embrapa: o RS passou de 195,3 para 205,6 mil ha entre 2022 e 2024 (Boletim de Pesquisa 261, só tabelas, sem os polígonos).
+
+**Ativo:** visto em 2022 (ANA) ou em 2025 (MapBiomas). O pivô só do histórico que o MapBiomas não vê fica "não aparece desde <ano>". O mapa de 30 m do MapBiomas marca só uns 87 mil ha de pivô no RS, cerca de 45% da área da ANA. Por isso ele serve para **confirmar** um pivô ("confirmado pelo MapBiomas 2025": 1.194 pivôs) e para **achar os novos**, nunca para dizer que um pivô parou.
 
 **Pedidos à VAL:**
 - "áreas de pivô entre São Luiz Gonzaga e São Miguel das Missões" (todos os municípios citados);
@@ -327,7 +363,9 @@ O inverso da análise de concorrente: em vez de uma empresa, todas as que disput
 
 **Arquivos:** `tipo=pivos&municipio=A,B | lugar=&km= | todos=1`. O Excel tem as abas Resumo, Municípios, Pivôs e Donos; o PDF traz destaques, os municípios, quando os pivôs foram instalados, quem tem mais pivôs e a tabela.
 
-**Mapa:** camada **Pivôs centrais** em Camadas (tecla V, a partir do zoom 8): azul se está no último levantamento, cinza tracejado se não aparece mais.
+**Mapa:** camada **Pivôs centrais** em Camadas (tecla V, a partir do zoom 8): azul se ativo, **verde se novo** (achado no MapBiomas depois de 2022), cinza tracejado se não aparece mais. A dica mostra a safra de 2022 e a fonte do desenho.
+
+**A VAL** diz quantos pivôs são novos desde 2022 e marca cada um ("novo, MapBiomas"); o Excel traz as colunas Ativo, Visto pelo MapBiomas, Fonte do desenho e Safra.
 
 ### Crédito rural vencendo (`GET /api/geo/credito-vencendo`)
 
