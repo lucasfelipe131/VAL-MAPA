@@ -337,7 +337,7 @@ function desenharCamadas() {
       ${chk('armazens', 'Armazéns (CONAB)', !!I.armOn, 'Empresas e cooperativas, pela capacidade (A)')}
       ${chk('glebas', 'Crédito rural (glebas)', !!window.valPesquisa?.extraAtiva('glebas'), 'Áreas financiadas, Banco Central, zoom 11+ (C)')}
       ${chk('outorgas', 'Outorgas de água (ANA)', !!window.valPesquisa?.extraAtiva('outorgas'), 'Irrigação, criação e barragens, zoom 9+ (O)')}
-      ${chk('pivos', 'Pivôs centrais (ANA e Embrapa)', !!window.valPesquisa?.extraAtiva('pivos'), 'Área irrigada por pivô, por satélite, zoom 8+ (V)')}
+      ${chk('pivos', 'Pivôs centrais (ANA e MapBiomas)', !!window.valPesquisa?.extraAtiva('pivos'), 'Área irrigada por pivô, por satélite até 2025 (verde = novo), zoom 8+ (V)')}
       ${chk('limites', 'Limites dos municípios', map.hasLayer(V.state.muniLayer), 'IBGE; em verde, os que têm produtores do VAL')}
       ${chk('estados', 'Divisa dos estados', !!I.ufOn, 'IBGE, linha forte acima dos municípios')}
       <b class="im-cam-tit">Unidade do potencial</b>

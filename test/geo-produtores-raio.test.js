@@ -428,6 +428,38 @@ test('pivôs centrais: por município, no mapa, com imóvel, dono e potencial ir
   assert.match(pdf, /<h1>Pivôs centrais: São Luiz Gonzaga<\/h1>/); assert.match(pdf, /Potencial por ano/)
 })
 
+test('pivôs atualizados: ANA 2022 + MapBiomas 2025 (novos, vistos, antigos) na consulta, no mapa, na VAL e no arquivo', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const anel = (x, y) => [x - 0.003, y - 0.003, x + 0.003, y - 0.003, x + 0.003, y + 0.003, x - 0.003, y + 0.003, x - 0.003, y - 0.003]
+  fs.writeFileSync(path.join(dir, 'pivos-rs.json.gz'), zlib.gzipSync(JSON.stringify({ fonte: 'ANA e Embrapa; ANA e INPE 2022; MapBiomas 2025 (teste)', ultimoLevantamento: 2025, ativoDesde: 2022,
+    levantamentoAna: 2022, levantamentoHistorico: 2019, mapbiomas: { ano: 2025, vistos: 1, novos: 1 }, limiarMapbiomas: 0.3, safras: { SD: 'SAFRA DUPLA' },
+    pivos: [[-54.955, -28.45, 80, SLG, 2010, 2025, anel(-54.955, -28.45), 'ana22', 'SD', 0.92],     // da ANA, visto em 2025
+      [-54.85, -28.45, 50, SLG, 2022, 2022, anel(-54.85, -28.45), 'ana22', 'SD', 0.05],              // da ANA 2022, o MapBiomas não vê
+      [-54.65, -28.45, 30, SLG, 2005, 2014, anel(-54.65, -28.45), 'ana', '', 0],                     // só no histórico
+      [-54.75, -28.47, 40, SLG, 2025, 2025, anel(-54.75, -28.47), 'mb', '', 1]] })))                // novo, achado no MapBiomas
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  const d = (await chamar(geo, 'GET', `/api/geo/pivos?municipio=${encodeURIComponent('São Luiz Gonzaga')}`)).body
+  assert.equal(d.total.pivos, 4); assert.equal(d.total.ativos, 3, 'visto em 2022 ou depois'); assert.equal(d.total.novos, 1); assert.equal(d.total.haNovos, 40); assert.equal(d.total.vistosMapbiomas, 2)
+  assert.equal(d.porMunicipio[0].novos, 1); assert.match(d.fonteCurta, /ANA e INPE \(2022\) e MapBiomas \(2025\)/); assert.match(d.ativoTxt, /vistos em 2022 ou 2025/)
+  const porHa = ha => d.itens.find(x => x.ha === ha)
+  assert.deepEqual([porHa(80).ativo, porHa(80).vistoMapbiomas, porHa(80).safra, porHa(80).fonte], [true, true, 'safra dupla', 'ANA e INPE 2022'])
+  assert.deepEqual([porHa(50).ativo, porHa(50).vistoMapbiomas], [true, null], 'da ANA 2022: ativo mesmo sem o MapBiomas (sem marca de "não visto")')
+  assert.deepEqual([porHa(30).ativo, porHa(40).novo, porHa(40).fonte], [false, true, 'MapBiomas 2025'])
+  assert.deepEqual(d.porAno.map(a => a.ano), [2005, 2010, 2022, 2025])
+  // camada do mapa: novo e visto vêm junto
+  const c = (await chamar(geo, 'GET', '/api/geo/pivos?bbox=-55,-28.5,-54.6,-28.4')).body
+  assert.equal(c.mapbiomasAno, 2025); assert.equal(c.levantamentoAna, 2022); assert.equal(c.itens.find(x => x.ha === 40).novo, true); assert.equal(c.itens.find(x => x.ha === 30).ativo, false)
+  // VAL: fonte, ativos e novos; o novo vai verde no mapa
+  const v = JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta: 'pivôs em São Luiz Gonzaga' })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  assert.match(v.resposta, /MapBiomas \(2025\)\): \*\*4 pivôs\*\*/); assert.match(v.resposta, /3 ativos, vistos em 2022 ou 2025\)/)
+  assert.match(v.resposta, /\*\*1 pivô novo\*\* desde 2022 \(40 ha\), achado no MapBiomas 2025/); assert.match(v.resposta, /\(\*\*novo\*\*, MapBiomas\)/); assert.match(v.resposta, /não aparece desde 2014/)
+  assert.equal(v.mapa.contornos.filter(x => x.novo).length, 1)
+  // arquivo: colunas novas
+  const x = await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=xlsx&tipo=pivos&municipio=${encodeURIComponent('São Luiz Gonzaga')}`)
+  const aba = lerZip(x.raw, 'xl/worksheets/sheet3.xml'); assert.match(aba, /Confirmado pelo MapBiomas 2025/); assert.match(aba, /MapBiomas 2025/); assert.match(aba, /safra dupla/)
+  assert.match(lerZip(x.raw, 'xl/worksheets/sheet1.xml'), /1 novos desde 2022, achados no MapBiomas 2025/)
+})
+
 test('onde ficam as unidades dos concorrentes: pelo nome, sem nome (município ou raio) e o que não é unidade', async () => {
   const { dir, store } = montar(); await store.migrate()
   const geo = createGeoIntel({ dataDir: dir, store, domainError })
