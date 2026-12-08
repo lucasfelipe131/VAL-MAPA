@@ -460,6 +460,47 @@ test('pivôs atualizados: ANA 2022 + MapBiomas 2025 (novos, vistos, antigos) na 
   assert.match(lerZip(x.raw, 'xl/worksheets/sheet1.xml'), /1 novos desde 2022, achados no MapBiomas 2025/)
 })
 
+test('radar de oportunidades: nota com crédito vencendo, pivô novo e grão disputado, sem clientes, pela VAL e em arquivo', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const dia = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10)
+  fs.writeFileSync(path.join(dir, 'credito-imoveis.json.gz'), zlib.gzipSync(JSON.stringify({ fonte: 'SICOR (teste)', anos: [2026], bancos: { B1: ['BCO DO BRASIL S.A.', ''] }, empreendimentos: { E1: ['Custeio', 'Agrícola', 'Lavoura', 'SOJA'] }, programas: {},
+    porCar: { RSA: [[dia(-100), dia(30), 'B1', 'E1', 'P0', 500000, 300, 'op1'], [dia(-100), dia(400), 'B1', 'E1', 'P0', 900000, 300, 'op2']] } })))
+  const anel = (x, y) => [x - 0.003, y - 0.003, x + 0.003, y - 0.003, x + 0.003, y + 0.003, x - 0.003, y + 0.003, x - 0.003, y - 0.003]
+  fs.writeFileSync(path.join(dir, 'pivos-rs.json.gz'), zlib.gzipSync(JSON.stringify({ fonte: 'teste', ultimoLevantamento: 2025, ativoDesde: 2022, levantamentoAna: 2022, mapbiomas: { ano: 2025 }, safras: {},
+    pivos: [[-54.955, -28.455, 80, SLG, 2025, 2025, anel(-54.955, -28.455), 'mb', '', 1]] })))   // dentro da parcela SIGEF:1
+  await store.insert('producers', { name: 'Pedro Alves Seibt', municipality: 'São Luiz Gonzaga' })   // já é cliente: fica de fora
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  const d = (await chamar(geo, 'GET', `/api/geo/radar?municipio=${encodeURIComponent('São Luiz Gonzaga')}&potMin=1`)).body
+  assert.ok(d.total.candidatos >= 1); assert.ok(d.total.clientesFora >= 1, 'o cliente do VAL sai da lista'); assert.ok(!d.itens.some(x => /Seibt/i.test(x.nome)))
+  const cb = d.itens.find(x => /Costa Beber/i.test(x.nome))
+  assert.ok(cb, 'o dono do CAR com crédito e pivô aparece'); assert.equal(d.itens[0].id, cb.id, 'e fica em primeiro')
+  assert.equal(cb.credito.valor, 500000, 'só a operação que vence nos próximos 120 dias'); assert.equal(cb.pivos.novos, 1)
+  assert.ok(cb.motivos.some(m => /crédito de R\$ 500 mil vence/.test(m))); assert.ok(cb.motivos.some(m => /pivô novo desde 2022/.test(m)))
+  assert.ok(cb.nota > 0 && cb.nota <= 100); assert.ok(cb.lider && cb.lider.pct > 0); assert.equal(d.total.comCredito, 1); assert.equal(d.total.comPivoNovo, 1)
+  assert.match(d.roteiroUrl, /tipo=roteiro.*ids=p%3A/)
+  // empresa de referência: a nota usa o grão que vai para as outras
+  const e = (await chamar(geo, 'GET', `/api/geo/radar?municipio=${encodeURIComponent('São Luiz Gonzaga')}&potMin=1&empresa=cotrijal`)).body
+  assert.equal(e.foco.nome, 'Cotrijal Cooperativa Agropecuária e Industrial'); assert.ok(e.itens.every(x => x.fatiaFoco != null))
+  // raio de uma unidade: distância entra na nota
+  const r = (await chamar(geo, 'GET', `/api/geo/radar?lugar=cotrijal&municipio=${encodeURIComponent('São Luiz Gonzaga')}&km=40&potMin=1`)).body
+  assert.ok(r.centro && r.centro.municipio === 'São Luiz Gonzaga'); assert.ok(r.itens.every(x => x.km != null && x.km <= 40)); assert.ok(r.foco)
+  await assert.rejects(chamar(geo, 'GET', '/api/geo/radar'), /Diga a região/)
+  // pela VAL
+  const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  const a = await perguntar('radar de oportunidades em São Luiz Gonzaga')
+  assert.match(a.resposta, /\*\*Radar de oportunidades\*\* em \*\*São Luiz Gonzaga\*\*/); assert.match(a.resposta, /Quem visitar primeiro:/); assert.match(a.resposta, /Costa Beber/)
+  assert.deepEqual(a.arquivos.map(x => x.formato), ['xlsx', 'pdf', 'pdf']); assert.ok(a.mapa.p.length >= 1)
+  assert.match((await perguntar('quem visitar primeiro em São Luiz Gonzaga para a Cotrijal')).resposta, /Referência: \*\*Cotrijal/)
+  assert.match((await perguntar('oportunidades a 40 km da Cotrijal de São Luiz Gonzaga')).resposta, /a 40 km de \*\*Cotrijal[^*]*\*\* em São Luiz Gonzaga/)
+  assert.match((await perguntar('radar de oportunidades')).resposta, /De qual região\?/)
+  assert.match((await perguntar('roteiro de visitas com os 3 maiores a 30 km de São Luiz Gonzaga')).resposta, /\*\*Roteiro de visitas\*\*/, 'roteiro continua roteiro')
+  // arquivo
+  const x = await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=xlsx&tipo=radar&municipio=${encodeURIComponent('São Luiz Gonzaga')}`)
+  assert.match(lerZip(x.raw, 'xl/workbook.xml'), /name="Oportunidades".*name="Resumo"/)
+  const pdf = (await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=pdf&tipo=radar&municipio=${encodeURIComponent('São Luiz Gonzaga')}`)).raw
+  assert.match(pdf, /<h1>Radar de oportunidades: São Luiz Gonzaga<\/h1>/); assert.match(pdf, /Por que visitar/)
+})
+
 test('onde ficam as unidades dos concorrentes: pelo nome, sem nome (município ou raio) e o que não é unidade', async () => {
   const { dir, store } = montar(); await store.migrate()
   const geo = createGeoIntel({ dataDir: dir, store, domainError })

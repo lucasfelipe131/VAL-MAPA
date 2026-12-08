@@ -35,6 +35,8 @@ const RE_PIVO = /\b(pivos?|pivot|pivots|irrigacao|irrigad[oa]s?)\b/
 // fatia de mercado de uma região ("quem domina o grão em X", "para onde vai o grão de X", "qual a fatia da C.Vale em X")
 // mercado do RS por município: "onde a C.Vale é forte", "mapa de mercado da Cotrijal", "quem lidera o grão em cada município"
 const RE_FORCA = /\bonde (a |o |as |os )?[a-z0-9 .&-]{2,60}? (e|esta|sao|estao|tem|fica) (mais )?(forte|fortes|fraca|fraco|fracas|fracos|lider|lidera|presente)\b|\b(mapa|forca|presenca|fatia|participacao) (de mercado |no mercado )?d[aoe]s? [a-z0-9 .&-]{2,60}? (no|pelo|em todo o|em todo) (rs|estado|rio grande do sul)\b|\bmapa (do|de) mercado\b|\bmapa (dos|de) lideres\b|\b(quem lidera|lider|lideres|lideranca) .{0,30}\b(em cada|por) municipio\b|\b(quem lidera|lideres|lider) .{0,30}\b(no|do) (rs|estado|rio grande do sul)\b/
+// radar de oportunidades: quem visitar primeiro numa região (nota com os motivos)
+const RE_RADAR = /\b(radar|oportunidades?|quem (devo |vale |)?(visitar|prospectar|atacar)|onde prospectar|prioridades? (de|para|da) (visita|visitas|prospeccao)|melhores (alvos|leads|oportunidades|prospects?)|lista quente|leads? quentes?)\b/
 const RE_MERCADO = /\b(quem domina|domina o grao|dominam|fatia de mercado|market share|participacao (das empresas|de mercado|no mercado)|para onde vai (o grao|a safra|a producao)|quem (recebe|fica com|compra|leva) o grao|lider(es)? (do|no|de) (grao|mercado)|lideranca|fatia d[aoe]s? (empresas|armazens|cooperativas)|qual (e )?a fatia|fatia d[aoe] .+ (em|no|na)|concentracao do mercado|mercado de graos)\b/
 // pergunta de lugar ("onde ficam as unidades do concorrente X") e pedido de análise (origem do grão, plano, relatório)
 const RE_ONDE = /\b(onde (fica|ficam|sao|estao|esta|tem|existem|ha)|localizacao|localize|localizar|aponte|apontar|mostre no mapa|marque no mapa|coordenadas d)\b/
@@ -150,6 +152,7 @@ export function createValLocal({ consultas }) {
     let r
     if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz|como (funciona|usar))\b/.test(t) || t.length < 3) r = ajuda()
     else if (RE_PIVO.test(t) && !RE_FICHA.test(t)) r = await pivos(original, t, passo)
+    else if (RE_RADAR.test(t) && !RE_FICHA.test(t) && !/\b(roteiro|rota|itinerario|percurso)\b/.test(t)) r = await radar(original, t, passo)
     else if (RE_FORCA.test(t) && !RE_FICHA.test(t) && !RE_ROTEIRO.test(t) && !acharMunicipios(t).length) r = await mercadoRS(original, t, passo)
     else if (RE_MERCADO.test(t) && !RE_FICHA.test(t) && !RE_ROTEIRO.test(t)) r = await mercado(original, t, passo)
     else if (RE_ONDE.test(t) && !RE_ANALISE.test(t) && !RE_ROTEIRO.test(t) && !RE_CREDITO.test(t) && !/\bprodutor/.test(t)) r = await lugares(original, t, passo)
@@ -413,6 +416,50 @@ export function createValLocal({ consultas }) {
     }
   }
 
+  // radar de oportunidades: os produtores da região que ainda não são clientes, pela nota (potencial, crédito vencendo,
+  // pivô, grão disputado e distância), com os motivos, o roteiro dos 8 primeiros e a lista completa em Excel
+  async function radar(original, t, passo) {
+    const ms = acharMunicipios(t)
+    let pd = null
+    if (RE_KM.test(t) || /\b(raio|ao redor|em volta|perto d|da unidade|das unidades|nossa unidade)\b/.test(t)) {
+      let { lugar, municipio } = lugarDoRaio(original, t)
+      // "da C.Vale de Júlio de Castilhos": o fim é o município da unidade
+      const md = !municipio && lugar.match(/^(.+?)\s+(?:de|do|da)\s+(.+)$/)
+      if (md) { const m2 = acharMunicipio(md[2]); if (m2 && m2.chave.trim() === md[2].replace(/-/g, ' ').trim()) { lugar = md[1]; municipio = m2.nome } }
+      if (lugar || municipio) pd = { lugar: lugar || municipio, municipio: lugar ? municipio : '', km: Number((t.match(RE_KM) || [])[1]?.replace(',', '.')) || 30 }
+    }
+    if (!pd && ms.length) pd = { municipios: ms.map(m => m.nome) }
+    if (!pd) return { texto: 'De qual região? Diga os municípios ("radar de oportunidades em São Luiz Gonzaga e Caibaté"), um raio ("oportunidades a 40 km da C.Vale de Júlio de Castilhos") ou a empresa de referência ("quem visitar primeiro em Tupanciretã para a C.Vale").' }
+    // empresa de referência só com "para a X" / "pela X" (no raio de uma empresa ela já vem do centro)
+    let empresa = ''
+    if (pd.municipios) {
+      let resto = ` ${t} `; for (const m of ms) resto = resto.replace(new RegExp(`\s(?:em|de|no|na|do|da)?\s*${m.chave.trim().replace(/ /g, '[ -]')}\b`), ' ')
+      const mm = resto.match(/\b(?:para|pra|pela|pelo) (?:a |o )?([a-z0-9][a-z0-9 .&-]{1,40})/)
+      if (mm) empresa = candidatosEmpresa(mm[1].replace(/\b(visitar|prospectar|primeiro|semana|mes|safra|venda|compra)\b.*$/, ' ')).find(c => c.length >= 3) || ''
+    }
+    passo(`Montando o radar ${pd.lugar ? `a ${fmt(pd.km)} km de ${pd.lugar}` : `em ${pd.municipios.join(', ')}`}: potencial, crédito vencendo, pivôs e quem compra o grão de cada produtor`)
+    let d
+    try { d = await consultas.radar({ ...pd, empresa }) } catch (e) { return { texto: e.message } }
+    const tt = d.total
+    const onde = d.centro ? `a ${fmt(d.km)} km de **${d.centro.nome}**${d.centro.unidades > 1 ? ` (${d.centro.unidades} unidades)` : d.centro.municipio ? ` em ${d.centro.municipio}` : ''}` : `em **${d.escopo}**`
+    if (!d.itens.length) return { texto: `Nenhum produtor da base com pelo menos ${fmt(d.modelo.potencialMinT)} t na safra média ${onde} fora da carteira do VAL${tt.clientesFora ? ` (${plural(tt.clientesFora, 'cliente ficou', 'clientes ficaram')} de fora)` : ''}.` }
+    const L = [`**Radar de oportunidades** ${onde}: **${plural(tt.candidatos, 'produtor', 'produtores')}** da base que ainda não são clientes do VAL, ~**${tCurto(tt.potencialT)}** na safra média${tt.clientesFora ? ` (${plural(tt.clientesFora, 'cliente ficou', 'clientes ficaram')} de fora)` : ''}.`,
+      `Sinais: ${plural(tt.comCredito, 'tem', 'têm')} crédito rural vencendo nos próximos ${d.modelo.creditoDias} dias (${realC(tt.creditoValor)}) · ${plural(tt.comPivo, 'tem pivô', 'têm pivô')}${tt.comPivoNovo ? ` (${fmt(tt.comPivoNovo)} com pivô novo desde 2022)` : ''}${tt.criticos ? ` · ${plural(tt.criticos, 'com alerta socioambiental crítico', 'com alerta socioambiental crítico')}` : ''}.`]
+    if (d.foco) L.push(`Referência: **${d.foco.nome}**; a nota sobe onde o grão hoje tende a ir para outras empresas.`)
+    else if (empresa) L.push(`Não achei “${empresa}” entre os armazéns da CONAB; a nota usa o grão disputado por todas as empresas.`)
+    L.push('', 'Quem visitar primeiro:', ...d.itens.slice(0, 10).map((x, i) => `${i + 1}. **${x.nome}** [[p:${x.id}]] — ${x.municipio} · **nota ${x.nota}** · ${x.motivos.join(' · ')}`), '',
+      `A nota soma potencial (até 35), crédito vencendo (20), pivô (15), grão disputado (15)${d.centro ? ' e distância (10)' : ''}; alerta crítico tira 25. ${d.roteiroUrl ? 'O roteiro com os 8 primeiros sai pronto no botão; o' : 'O'} Excel traz a lista completa com os motivos e as coordenadas. Nomes são pistas de cadastros públicos: confirme com o produtor.`)
+    const q = new URLSearchParams(Object.entries({ tipo: 'radar', municipio: pd.municipios ? pd.municipios.join(',') : pd.municipio || '', lugar: pd.lugar || '', km: pd.lugar ? pd.km : '', empresa }).filter(([, v]) => v !== '' && v != null).map(([k, v]) => [k, String(v)])).toString()
+    return {
+      texto: L.join('\n'),
+      marcas: { p: d.itens.slice(0, 25).map(x => x.id), u: d.centro?.ids?.slice(0, 25) || [] },
+      circulos: d.centro && d.centro.unidades === 1 ? [{ lat: d.centro.lat, lng: d.centro.lng, km: d.km, nome: d.centro.nome }] : [],
+      arquivos: [{ rotulo: 'Radar em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${q}`, descricao: 'a lista completa com a nota e os motivos', legenda: 'Cada produtor com a nota, por que visitar, crédito vencendo, pivôs, quem compra o grão perto e as coordenadas' },
+        { rotulo: 'Radar em PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&${q}`, descricao: 'relatório para imprimir ou salvar em PDF' },
+        ...(d.roteiroUrl ? [{ rotulo: 'Roteiro dos 8 primeiros', formato: 'pdf', url: d.roteiroUrl, descricao: 'as visitas na ordem mais curta, com os links do Google Maps' }] : [])]
+    }
+  }
+
   // análise de concorrente: unidades, de onde vem o grão (modelo de gravidade), quem disputa a região, produtores perto
   // das unidades e o plano de ação para atendimento; relatório em PDF, plano em Excel e o roteiro da primeira semana
   const pctTxt = v => `${fmt(v, 1)}%`
@@ -613,8 +660,9 @@ export function createValLocal({ consultas }) {
       '- "Ficha do produtor Costa Beber em Santo Ângelo" (tudo dele numa página: áreas, matrículas, coordenadas, potencial, crédito rural, EUDR, empresas e o que fica perto; com Excel e PDF)',
       '- "Roteiro de visitas com os 8 maiores que não são clientes a 30 km da Cotrijal em Não-Me-Toque" (ordem mais curta ida e volta, km, horário de cada parada, rota no mapa, navegação no Google Maps e PDF para levar a campo; também "roteiro para visitar meus clientes a 20 km de Ijuí")',
       '- "Quem tem custeio de soja vencendo até março a 30 km da Cotrijal em Não-Me-Toque" (crédito rural do Banco Central por produtor: valor, vencimento, produto e banco; também "vencimentos dos meus clientes nos próximos 90 dias", "crédito vencendo em maio em Ijuí" e "roteiro com quem tem custeio vencendo...")',
+      '- "Radar de oportunidades em São Luiz Gonzaga" (quem visitar primeiro: nota com potencial, crédito vencendo, pivô novo e grão disputado, com os motivos, o roteiro dos 8 primeiros e o Excel; também "oportunidades a 40 km da C.Vale de Júlio de Castilhos")',
       '- "Meus clientes em Ijuí"',
-      '- "Onde ficam as unidades da Cotrisal?"',
+      '- "Onde ficam as unidades da Cotrisal?" · "Onde a C.Vale é forte?" (mapa de mercado do RS) · "Pivôs entre São Luiz Gonzaga e São Miguel das Missões"',
       '- "Matrícula 17622 em São Luiz Gonzaga" · "Onde fica a Fazenda Boa Vista?" · "Costa Beber"',
       '', 'Em qualquer lista, peça "e gere Excel" ou "em PDF": a planilha sai com as áreas, os números de matrícula, o CAR, a parcela SIGEF e as coordenadas de cada produtor.',
       'Para que a VAL ache a sua unidade pelo nome, cadastre no mapa: clique direito → Marcar unidade aqui.'].join('\n') }
