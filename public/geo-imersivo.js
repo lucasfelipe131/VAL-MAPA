@@ -35,7 +35,7 @@ const ICO = {
 const REL = { nome: 'nome completo', parecido: 'nome parecido', parcial: 'parcial', sobrenome: 'mesmo sobrenome' }
 
 if (V) iniciar()
-window.valImersivo = { voarMunicipio: (...a) => voarMunicipio(...a), painel: (abrir, opcoes) => painel(abrir, opcoes), abrirFichaMun: c => abrirFichaMun(c), fecharFichaMun: () => fecharFichaMun(), desenharCamadas: () => desenharCamadas(), pulso: l => pulso(l), nomeMunicipio: c => I.feiPorCod.get(c)?.name || '', municipios: () => I.feicoes.map(f => ({ code: f.code, name: f.name })), pontoMunicipio: c => pontoDentro(c), ICO }
+window.valImersivo = { voarMunicipio: (...a) => voarMunicipio(...a), mercado: o => mostrarMercado(o), painel: (abrir, opcoes) => painel(abrir, opcoes), abrirFichaMun: c => abrirFichaMun(c), fecharFichaMun: () => fecharFichaMun(), desenharCamadas: () => desenharCamadas(), pulso: l => pulso(l), nomeMunicipio: c => I.feiPorCod.get(c)?.name || '', municipios: () => I.feicoes.map(f => ({ code: f.code, name: f.name })), pontoMunicipio: c => pontoDentro(c), ICO }
 
 function iniciar() {
   const t = setInterval(() => {
@@ -330,7 +330,7 @@ function desenharCamadas() {
       <b class="im-cam-tit">Mapa base</b>
       <div class="im-cam-bases">${BASES.map(b => `<button type="button" data-base="${esc(b.nome)}" class="${b.nome === atual.nome ? 'on' : ''}" style="--thumb:url('${b.thumb}')"><span>${b.rotulo}</span></button>`).join('')}</div>
       <b class="im-cam-tit">Camadas do Geomap</b>
-      ${chk('panorama', 'Panorama do RS', I.panAtivo, 'Municípios por potencial, alertas ou carteira (E)')}
+      ${chk('panorama', 'Panorama do RS', I.panAtivo, 'Municípios por potencial, alertas, carteira ou quem lidera a compra de grão (E)')}
       ${chk('imoveis', 'Imóveis rurais', !!window.valGeo?.G.ativo, 'CAR e SIGEF, a partir do zoom 11 (I)')}
       ${chk('produtores', 'Produtores do VAL', map.hasLayer(V.state.layer), 'Cor pela prioridade, tamanho pelo volume')}
       ${chk('prospectos', 'Produtores da base', !!window.valPesquisa?.ativo(), 'Pessoas e empresas dos cadastros públicos, com filtros (R)')}
@@ -384,13 +384,53 @@ const METRICAS = {
   alertas: { rotulo: 'Alertas', titulo: '% dos imóveis do CAR com alerta crítico', fonte: 'INPE, IBAMA e ICMBio', rampa: ['#fbe6c8', '#f6c88f', '#ee9f55', '#d4722a', '#9c4612'], valor: d => (d?.car ? d.criticos / d.car * 100 : 0), texto: v => `${fmt(v, v < 10 ? 1 : 0)}%`, curto: v => `${fmt(v, v < 10 ? 1 : 0)}%` },
   armazem: { rotulo: 'Armazém', titulo: 'Quanto da safra média cabe nos armazéns', fonte: 'CONAB (SICARM) e IBGE PAM', rampa: ['#ece4f7', '#cdb8ec', '#a587d9', '#7a57bf', '#4f2d94'], valor: d => (d?.potencialMediaT > 0 && d.armazemT > 0 ? d.armazemT / d.potencialMediaT * 100 : 0), texto: v => `${fmt(v)}% da safra`, curto: v => `${fmt(v)}%` },
   terra: { rotulo: 'Terra', titulo: 'Valor da terra nua, lavoura boa (R$/ha)', fonte: 'Receita Federal (VTN do ITR, 2026 e 2025)', rampa: ['#f3efd6', '#e2d79b', '#c9b85c', '#a08f2e', '#6e6216'], valor: d => d?.vtnLavouraBoa || 0, texto: v => `R$ ${fmt(v)}/ha`, curto: v => `${fmt(v / 1000, 0)} mil` },
-  carteira: { rotulo: 'Carteira VAL', titulo: 'Produtores do VAL no município', fonte: 'Cadastro do VAL', rampa: ['#d6e7fd', '#a9cbf8', '#6ea5ef', '#3a7fdc', '#1555b0'], valor: d => d?.produtoresVal || 0, texto: v => `${fmt(v)} produtor${v === 1 ? '' : 'es'}`, curto: v => fmt(v) }
+  carteira: { rotulo: 'Carteira VAL', titulo: 'Produtores do VAL no município', fonte: 'Cadastro do VAL', rampa: ['#d6e7fd', '#a9cbf8', '#6ea5ef', '#3a7fdc', '#1555b0'], valor: d => d?.produtoresVal || 0, texto: v => `${fmt(v)} produtor${v === 1 ? '' : 'es'}`, curto: v => fmt(v) },
+  // quem compra o grão (modelo de gravidade sobre os armazéns da CONAB): o líder de cada município, a concentração
+  // ou a fatia de uma empresa escolhida; os dados vêm de /api/geo/mercado-rs quando a aba abre
+  mercado: {
+    rotulo: 'Mercado',
+    get titulo() { return I.mercModo === 'fatia' ? `Fatia ${I.merc?.foco?.nome ? `da ${curtoEmpresa(I.merc.foco.nome)}` : 'da empresa'} no grão do município` : I.mercModo === 'disputa' ? 'Concentração da compra de grão (HHI)' : 'Quem lidera a compra de grão' },
+    fonte: 'CONAB e safra média dos imóveis, modelo de gravidade',
+    get rampa() { return I.mercModo === 'disputa' ? ['#ece4f7', '#cdb8ec', '#a587d9', '#7a57bf', '#4f2d94'] : ['#cde2fb', '#9ec5f4', '#5598e7', '#256abf', '#104281'] },
+    valor: d => (!d?.mercado ? 0 : I.mercModo === 'fatia' ? d.mercado.foco?.pct || 0 : I.mercModo === 'disputa' ? d.mercado.hhi || 0 : d.mercado.lider ? 1 : 0),
+    texto: v => (I.mercModo === 'disputa' ? `HHI ${fmt(v)}` : `${fmt(v, v < 10 ? 1 : 0)}%`),
+    curto: v => (I.mercModo === 'disputa' ? fmt(v) : `${fmt(v, v < 10 ? 1 : 0)}%`)
+  }
+}
+// as 8 empresas que lideram mais municípios ganham as cores categóricas, na ordem; as outras ficam cinza
+const CORES_LIDER = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6', '#e34948'], COR_OUTRA = '#c3ccc9'
+const MODOS_MERC = { lider: 'Líder', disputa: 'Disputa', fatia: 'Empresa' }
+const curtoEmpresa = n => { const p = String(n || '').replace(/\b(cooperativa|agroindustrial|agropecu[aá]ria|agr[ií]cola|mista|regional|ltda|s\/a|s\.a\.?|sa|ind[uú]stria|com[eé]rcio|e|de|da|do|dos|industrial|alimentos?|agro)\b\.?/gi, ' ').replace(/[-–,]/g, ' ').replace(/\s+/g, ' ').trim(); return (p || String(n || '')).split(' ').slice(0, 3).join(' ') }
+async function carregarMercado(empresa = I.mercEmpresa || '') {
+  const seq = (I.mercSeq = (I.mercSeq || 0) + 1)
+  I.mercCarregando = true; if (I.metrica === 'mercado') desenharLegenda()
+  try {
+    const r = await V.api(`/api/geo/mercado-rs${empresa ? `?empresa=${encodeURIComponent(empresa)}` : ''}`)
+    if (seq !== I.mercSeq) return
+    I.merc = r; I.mercPor = new Map(r.itens.map(x => [x.codigoIbge, x]))
+    I.mercCores = new Map(r.lideres.slice(0, CORES_LIDER.length).map((e, i) => [e.empresa, CORES_LIDER[i]]))
+    if (empresa && r.foco?.naoAchada) { V.toast(`Não achei “${empresa}” entre os armazéns da CONAB.`, true); I.mercModo = 'lider'; I.mercEmpresa = ''; guardar('val-geomap-merc-empresa', '') }
+  } catch (e) { if (seq === I.mercSeq) V.toast(`Mercado indisponível agora: ${e.message}`, true) }
+  if (seq !== I.mercSeq) return
+  I.mercCarregando = false
+  if (I.metrica === 'mercado') { pintar(); desenharLegenda() }
+}
+// a VAL abre o panorama em Mercado: líder, disputa ou a fatia de uma empresa
+function mostrarMercado({ modo = 'lider', empresa = '' } = {}) {
+  I.metrica = 'mercado'; guardar('val-geomap-metrica', 'mercado')
+  I.mercModo = MODOS_MERC[modo] ? modo : 'lider'; guardar('val-geomap-merc-modo', I.mercModo)
+  if (empresa) { I.mercEmpresa = empresa; guardar('val-geomap-merc-empresa', empresa) }
+  I.legRecolhida = false
+  panorama(true)
+  if (!I.merc || (I.mercModo === 'fatia' && norm(I.merc.foco?.busca || '') !== norm(I.mercEmpresa || ''))) carregarMercado(I.mercModo === 'fatia' ? I.mercEmpresa : '')
 }
 const SEM_DADO = '#aab5b1'
 async function carregarPanorama() {
   const map = V.state.map
   I.panAtivo = ler('val-geomap-panorama') !== '0'
   I.metrica = METRICAS[ler('val-geomap-metrica')] ? ler('val-geomap-metrica') : 'potencial'
+  I.mercModo = MODOS_MERC[ler('val-geomap-merc-modo')] ? ler('val-geomap-merc-modo') : 'lider'; I.mercEmpresa = ler('val-geomap-merc-empresa') || ''
+  if (I.mercModo === 'fatia' && !I.mercEmpresa) I.mercModo = 'lider'
   try {
     I.malha = await V.loadMesh('RS')
     I.feicoes = I.malha.features.map(f => ({ code: f.properties.code, name: f.properties.name, slug: f.properties.slug || norm(f.properties.name), feature: f, bbox: caixa(f.geometry) }))
@@ -426,9 +466,10 @@ async function carregarPanorama() {
   // com uma ficha aberta, a legenda recolhe para não cobrir a ficha
   map.on('popupopen popupclose', e => { I.fichaAberta = e.type === 'popupopen'; if (I.legRecolhida == null && I.panAtivo) desenharLegenda() })
   const legenda = L.control({ position: 'bottomleft' })
-  legenda.onAdd = () => { const d = L.DomUtil.create('div', 'im-pan-leg'); L.DomEvent.disableClickPropagation(d); d.addEventListener('click', cliqueLegenda); return d }
+  legenda.onAdd = () => { const d = L.DomUtil.create('div', 'im-pan-leg'); L.DomEvent.disableClickPropagation(d); L.DomEvent.disableScrollPropagation(d); d.addEventListener('click', cliqueLegenda); d.addEventListener('submit', enviarLegenda); return d }
   I.legenda = legenda
   panorama(I.panAtivo, { salvar: false })
+  if (I.metrica === 'mercado') carregarMercado(I.mercModo === 'fatia' ? I.mercEmpresa : '')
   // sem produtores para enquadrar, o mapa abre no Brasil: voa até o RS
   if (map.getZoom() < 6) map.flyToBounds(I.camada.getBounds(), { paddingTopLeft: L.point(innerWidth > 900 && !document.getElementById('view-map').classList.contains('painel-fechado') ? 390 : 20, 20), duration: 1.6 })
   if (ler('val-geomap-tour') !== '1') setTimeout(() => { if (V.state.view === 'map' && document.getElementById('modal').hidden) tour(0) }, 1400)
@@ -457,10 +498,13 @@ function carteira() {
 function dadosMunicipio(code) {
   const d = I.porCodigo.get(code), f = I.feiPorCod.get(code)
   if (!f) return null
-  return { ...(d || {}), municipio: d?.municipio || f.name, produtoresVal: I.cart?.get(f.slug) || 0 }
+  return { ...(d || {}), municipio: d?.municipio || f.name, produtoresVal: I.cart?.get(f.slug) || 0, mercado: I.mercPor?.get(code) || null }
 }
 function quebras() {
   const met = METRICAS[I.metrica]
+  if (I.metrica === 'mercado' && I.mercModo === 'lider') return []
+  // fatia e concentração têm leitura própria: faixas fixas em vez dos quintis
+  if (I.metrica === 'mercado') return I.mercModo === 'fatia' ? [1, 5, 10, 20] : [1000, 1500, 2500, 4000]
   const vals = I.feicoes.map(f => met.valor(dadosMunicipio(f.code))).filter(v => v > 0).sort((a, b) => a - b)
   if (!vals.length) return []
   const q = p => vals[Math.min(vals.length - 1, Math.floor(p * vals.length))]
@@ -469,11 +513,20 @@ function quebras() {
 function classe(v) { if (!(v > 0)) return -1; let i = 0; while (i < I.quebras.length && v > I.quebras[i]) i++; return Math.min(i, METRICAS[I.metrica].rampa.length - 1) }
 function opacidade() { const z = V.state.map.getZoom(); return z <= 7 ? .72 : z <= 8 ? .64 : z <= 9 ? .52 : z <= 10 ? .34 : .06 }
 function estiloPan(f) {
-  const d = dadosMunicipio(f.properties.code), c = classe(METRICAS[I.metrica].valor(d)), z = V.state.map.getZoom()
-  return { color: z >= 11 ? '#071b19' : '#ffffff', weight: z >= 11 ? 1.6 : 1.25, opacity: z >= 11 ? .6 : .95, fillColor: c < 0 ? SEM_DADO : METRICAS[I.metrica].rampa[c], fillOpacity: c < 0 ? opacidade() * .3 : opacidade() }
+  const d = dadosMunicipio(f.properties.code), z = V.state.map.getZoom()
+  let cor, op = opacidade()
+  if (I.metrica === 'mercado' && I.mercModo === 'lider') { const e = d?.mercado?.lider?.empresa; cor = e ? I.mercCores?.get(e) || COR_OUTRA : SEM_DADO; if (!e) op *= .3 }
+  else { const c = classe(METRICAS[I.metrica].valor(d)); cor = c < 0 ? SEM_DADO : METRICAS[I.metrica].rampa[c]; if (c < 0) op *= .3 }
+  return { color: z >= 11 ? '#071b19' : '#ffffff', weight: z >= 11 ? 1.6 : 1.25, opacity: z >= 11 ? .6 : .95, fillColor: cor, fillOpacity: op }
 }
 function dicaMunicipio(p) {
   const d = dadosMunicipio(p.code), met = METRICAS[I.metrica], v = met.valor(d)
+  if (I.metrica === 'mercado') {
+    const m = d?.mercado, pc = x => `${fmt(x, x < 10 ? 1 : 0)}%`
+    if (!m) return `<b>${esc(p.name)}</b><span>${I.mercCarregando || !I.merc ? 'Calculando o mercado…' : 'Sem grão estimado no município'}</span><small>Clique para abrir a ficha</small>`
+    const foco = I.mercModo === 'fatia' && I.merc?.foco?.nome ? `<span class="im-tip-v">${esc(curtoEmpresa(I.merc.foco.nome))}: <b>${m.foco?.posicao ? `${pc(m.foco.pct)} · ${m.foco.posicao}ª` : 'não recebe'}</b></span>` : ''
+    return `<b>${esc(p.name)}</b>${foco}<span class="im-tip-v">Líder: <b>${m.lider ? `${esc(m.lider.nome)} ${pc(m.lider.pct)}` : '—'}</b></span>${m.segundo ? `<span>2º: ${esc(m.segundo.nome)} ${pc(m.segundo.pct)}</span>` : ''}<span>Concentração ${esc(m.concentracao)} (HHI ${fmt(m.hhi)}) · ~${esc(abrev(m.t))} na safra média</span><small>Estimativa pelo modelo de gravidade · clique para a ficha</small>`
+  }
   return `<b>${esc(p.name)}</b><span class="im-tip-v">${esc(met.rotulo)}: <b>${v > 0 ? esc(met.texto(v)) : 'sem dado'}</b></span>${d?.car ? `<span>${fmt(d.car)} imóveis no CAR · ${fmt(d.criticos)} com alerta crítico</span>` : ''}${d?.produtoresVal ? `<span>${fmt(d.produtoresVal)} produtor${d.produtoresVal === 1 ? '' : 'es'} do VAL</span>` : ''}<small>Clique para abrir a ficha</small>`
 }
 function panorama(on, { salvar = true } = {}) {
@@ -500,16 +553,51 @@ function desenharLegenda() {
   d.classList.toggle('recolhida', recolhida)
   d.innerHTML = `<div class="im-pan-cab"><button type="button" class="im-pan-titulo" data-pan-recolher aria-expanded="${!recolhida}" title="${recolhida ? 'Abrir a legenda' : 'Recolher a legenda'}"><b>Panorama do RS</b>${recolhida ? `<span>· ${esc(met.rotulo)}</span>` : ''}<svg class="geo-svg im-seta" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button type="button" data-pan-fechar title="Desligar o panorama (E)" aria-label="Desligar o panorama">${ICO.fechar}</button></div>
     ${recolhida ? '' : `<div class="im-metricas" role="tablist" aria-label="Indicador do panorama">${Object.entries(METRICAS).map(([k, m]) => `<button type="button" role="tab" data-metrica="${k}" aria-selected="${k === I.metrica}">${m.rotulo}</button>`).join('')}</div>
-    <p class="im-pan-tit">${esc(met.titulo)}</p>
+    ${I.metrica === 'mercado' ? legendaMercado(faixa, cores, q) : `<p class="im-pan-tit">${esc(met.titulo)}</p>
     <div class="im-escala" style="--n:${cores.length}">${faixa}</div>
     <div class="im-escala-rot" style="--n:${cores.length}">${q.map(v => `<span>${esc(met.curto(v))}</span>`).join('')}</div>
-    <div class="im-pan-rodape"><span class="im-faixa"><i style="background:${SEM_DADO};opacity:.45"></i>sem dado</span><small>${fmt(n)} de ${fmt(I.feicoes.length)} municípios · ${esc(met.fonte)}</small></div>`}`
+    <div class="im-pan-rodape"><span class="im-faixa"><i style="background:${SEM_DADO};opacity:.45"></i>sem dado</span><small>${fmt(n)} de ${fmt(I.feicoes.length)} municípios · ${esc(met.fonte)}</small></div>`}`}`
+}
+// legenda do Mercado: o modo (líder, disputa, empresa), a empresa escolhida e, no modo líder, as cores das 8 que
+// lideram mais municípios (sempre com o nome: a cor sozinha não identifica a empresa)
+function legendaMercado(faixa, cores, q) {
+  const r = I.merc, modo = I.mercModo, met = METRICAS.mercado
+  const botoes = `<div class="im-merc-modos" role="group" aria-label="Modo do mercado">${Object.entries(MODOS_MERC).map(([k, rot]) => `<button type="button" data-merc-modo="${k}" aria-pressed="${k === modo}">${rot}</button>`).join('')}</div>`
+  const empresas = r ? [...new Map([...r.maiores, ...r.lideres.slice(0, 30)].map(e => [e.empresa, e])).values()] : []
+  const campo = modo === 'fatia' ? `<form class="im-merc-emp" data-merc-form><input name="empresa" list="im-merc-lista" placeholder="Empresa (ex.: C.Vale, Cotrijal)" value="${esc(I.mercEmpresa || '')}" aria-label="Empresa" autocomplete="off"><button type="submit" class="btn small">Ver</button><datalist id="im-merc-lista">${empresas.map(e => `<option value="${esc(curtoEmpresa(e.nome))}">${esc(e.nome)}</option>`).join('')}</datalist></form>` : ''
+  if (I.mercCarregando || !r) return `${botoes}${campo}<p class="im-pan-tit">${esc(met.titulo)}</p><p class="im-merc-nota">Calculando o mercado do RS (alguns segundos na primeira vez)…</p>`
+  let corpo
+  if (modo === 'lider') {
+    const lista = r.lideres.slice(0, CORES_LIDER.length), outras = r.itens.filter(x => x.lider && !I.mercCores.has(x.lider.empresa)).length
+    corpo = `<ul class="im-merc-lideres">${lista.map((e, i) => `<li><i style="background:${CORES_LIDER[i]}"></i><span title="${esc(e.nome)}">${esc(curtoEmpresa(e.nome))}</span><b title="municípios em que lidera">${fmt(e.municipiosLider)}</b></li>`).join('')}<li><i style="background:${COR_OUTRA}"></i><span>Outras ${fmt(r.lideres.length - lista.length)} empresas</span><b>${fmt(outras)}</b></li></ul><small class="im-merc-nota">Número = municípios em que lidera</small>`
+  } else if (modo === 'fatia' && !(r.foco && !r.foco.naoAchada)) corpo = '<p class="im-merc-nota">Escreva a empresa e clique em Ver.</p>'
+  else {
+    corpo = `<div class="im-escala" style="--n:${cores.length}">${faixa}</div><div class="im-escala-rot" style="--n:${cores.length}">${q.map(v => `<span>${esc(met.curto(v))}</span>`).join('')}</div>`
+    if (modo === 'disputa') corpo += '<small class="im-merc-nota">HHI até 1.500: disputado · 1.500 a 2.500: moderado · acima: dominado</small>'
+    else corpo = `<p class="im-merc-foco"><b>${esc(curtoEmpresa(r.foco.nome))}</b>: ${fmt(r.foco.posicaoRS)}ª do RS · ${fmt(r.foco.pct, 1)}% do grão · líder em ${fmt(r.foco.municipiosLider)} município${r.foco.municipiosLider === 1 ? '' : 's'}</p>${corpo}`
+  }
+  return `${botoes}${campo}<p class="im-pan-tit">${esc(met.titulo)}</p>${corpo}<div class="im-pan-rodape"><small>${fmt(r.municipios)} municípios · ${esc(met.fonte)}</small></div>`
+}
+function enviarLegenda(e) {
+  const f = e.target.closest('[data-merc-form]'); if (!f) return
+  e.preventDefault()
+  const v = f.elements.empresa.value.trim(); if (!v) return
+  I.mercEmpresa = v; guardar('val-geomap-merc-empresa', v); I.mercModo = 'fatia'; guardar('val-geomap-merc-modo', 'fatia')
+  carregarMercado(v)
 }
 function cliqueLegenda(e) {
   if (e.target.closest('[data-pan-fechar]')) return panorama(false)
   if (e.target.closest('[data-pan-recolher]')) { I.legRecolhida = !(I.legRecolhida ?? (V.state.map.getZoom() >= 11 || I.fichaAberta || innerWidth <= 900)); return desenharLegenda() }
+  const mm = e.target.closest('[data-merc-modo]')
+  if (mm) {
+    I.mercModo = mm.dataset.mercModo; guardar('val-geomap-merc-modo', I.mercModo)
+    if (I.mercModo === 'fatia' && I.mercEmpresa && norm(I.merc?.foco?.busca || '') !== norm(I.mercEmpresa)) carregarMercado(I.mercEmpresa)
+    pintar(); desenharLegenda()
+    if (I.mercModo === 'fatia' && !I.mercEmpresa) document.querySelector('.im-merc-emp input')?.focus()
+    return
+  }
   const b = e.target.closest('[data-metrica]')
-  if (b) { I.metrica = b.dataset.metrica; guardar('val-geomap-metrica', I.metrica); pintar(); desenharLegenda() }
+  if (b) { I.metrica = b.dataset.metrica; guardar('val-geomap-metrica', I.metrica); if (I.metrica === 'mercado' && !I.merc && !I.mercCarregando) carregarMercado(I.mercModo === 'fatia' ? I.mercEmpresa : ''); pintar(); desenharLegenda() }
 }
 // voa até o município; com ficha, abre na hora o painel da direita (que carrega enquanto o mapa voa)
 const painelFechado = () => document.getElementById('view-map').classList.contains('painel-fechado')
@@ -1026,7 +1114,7 @@ function ajuda() {
 const PASSOS = [
   { alvo: '.im-busca', titulo: 'Busca única', texto: 'Digite o nome de um produtor do VAL, um município, o nome que aparece no registro do imóvel, uma matrícula ou uma coordenada. O mapa voa até o resultado. Atalho: tecla /.' },
   { alvo: '#view-map .map-panel', titulo: 'Painel', texto: 'Filtros dos produtores, planejamento de rota e a busca de imóveis com seleção, soma do potencial e vínculo. Esconda com a tecla P para ter o mapa inteiro.', antes: () => painel(true) },
-  { alvo: '.im-pan-leg', titulo: 'Panorama do RS', texto: 'Os 497 municípios pintados pelo potencial de grãos, pelos alertas socioambientais ou pela carteira do VAL. Clique num município para voar até ele e abrir a ficha.', antes: () => { if (innerWidth <= 900) painel(false, { salvar: false }); if (!I.panAtivo) panorama(true) } },
+  { alvo: '.im-pan-leg', titulo: 'Panorama do RS', texto: 'Os 497 municípios pintados pelo potencial de grãos, pelos alertas socioambientais, pela carteira do VAL ou por quem lidera a compra de grão (aba Mercado, com a fatia de qualquer empresa). Clique num município para voar até ele e abrir a ficha.', antes: () => { if (innerWidth <= 900) painel(false, { salvar: false }); if (!I.panAtivo) panorama(true) } },
   { alvo: '.im-camadas', titulo: 'Camadas', texto: 'Troque mapa e satélite e ligue os imóveis rurais do CAR e do SIGEF (a partir do zoom 11). Clique num imóvel para ver a ficha: área, potencial, porte, risco e vínculo.' },
   { alvo: '#map', titulo: 'Clique direito no mapa', texto: 'Em qualquer ponto: o que tem aqui, ficha do município, rota a partir dali, cadastro de produtor com o ponto marcado e coordenadas. No celular, segure o dedo no mapa.', centro: true }
 ]
