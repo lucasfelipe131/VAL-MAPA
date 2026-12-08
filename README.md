@@ -417,7 +417,27 @@ A nota é a soma dividida pelo máximo possível naquele pedido (sem raio, a dis
 
   A resposta traz os 10 primeiros com os motivos, os pinos de 25 no mapa e os botões Excel, PDF e Roteiro dos 8 primeiros.
 - **Arquivos:** `tipo=radar` gera Excel (abas Oportunidades e Resumo, com coordenadas e link do Google Maps) e PDF.
-- **Base real:** em São Luiz Gonzaga são 48 produtores fora da carteira, com 38 mil t. 13 têm crédito vencendo (R$ 7,6 mi) e 23 têm pivô (8 novos). O primeiro tem R$ 800 mil vencendo em fevereiro e 6 pivôs. Na primeira chamada leva cerca de 15 s, porque liga os pivôs aos imóveis; depois, menos de 0,1 s.
+- **Base real:** em São Luiz Gonzaga são 48 produtores fora da carteira, com 38 mil t. 13 têm crédito vencendo (R$ 7,6 mi) e 23 têm pivô (8 novos). O primeiro tem R$ 800 mil vencendo em fevereiro e 6 pivôs.
+- **Tempo de resposta:** o servidor liga os pivôs aos imóveis, monta o mercado do RS e carrega o crédito logo depois da carga (cerca de 2 s, "Pré-cálculo" no log). Assim a primeira consulta do radar sai em menos de meio segundo.
+
+### Carteira em risco (`GET /api/geo/carteira-risco`)
+
+É o par do radar: em vez de quem conquistar, os **clientes do VAL** mais expostos a levar o grão para um concorrente. Entram os clientes do RS com pino ou área vinculada; os sem local são contados à parte. Cada cliente tem um **risco de 0 a 100**, com o motivo de cada ponto:
+
+| Sinal | Pontos | De onde vem |
+| --- | --- | --- |
+| Concorrente forte no ponto do cliente | até 30 | modelo de gravidade: a fatia da empresa mais forte; com empresa de referência, o grão que tende a ir para as outras |
+| Tempo sem contato | até 25 (cheio a partir de 180 dias ou sem registro) | a interação mais recente do VAL ou o "último contato" do cadastro, o que for mais novo |
+| Sem intenção de venda aberta | 10 | intenções do VAL que não estão fechadas nem canceladas |
+| Crédito rural vencendo em 120 dias | 15 | SICOR nos CARs das áreas vinculadas; vai vender grão |
+| Unidade de concorrente bem mais perto | até 20 | armazém de concorrente com pelo menos 3 mil t, a mais de 5 km mais perto que a nossa unidade. Só conta com unidades do VAL cadastradas no mapa ou com empresa de referência (cujos armazéns contam como nossos) |
+
+- **Grão em jogo:** potencial (das áreas vinculadas ou o volume declarado no cadastro) × risco. A lista sai por esse valor, cada cliente com a **ação sugerida**: visitar, abrir a intenção de venda, oferecer compra ou troca antes do vencimento, ou reforçar a condição comercial.
+- **Pedido:** toda a carteira, `municipio=A,B` ou `lugar=&municipio=&km=` (padrão 50 km); também aceita `empresa=` (referência) e `limite=`.
+- **Roteiro:** os 8 de mais grão em jogo com risco 40+ saem num roteiro (`roteiroUrl`).
+- **VAL:** "carteira em risco", "clientes em risco em Ijuí para a C.Vale", "quais clientes posso perder", "clientes sem visita". Responde com os 10 primeiros, os pinos e os botões Excel, PDF e Roteiro.
+- **Ficha do município:** o atalho "Clientes em risco".
+- **Arquivos:** `tipo=carteira-risco` gera Excel (abas Clientes e Resumo) e PDF.
 
 ### Crédito rural vencendo (`GET /api/geo/credito-vencendo`)
 
