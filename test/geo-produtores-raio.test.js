@@ -475,3 +475,30 @@ test('todas as unidades de várias empresas: sigla (C.Vale), marca (Coopatrigo) 
   assert.match((await perguntar('analise o concorrente 3 Tentos')).resposta, /Análise de concorrente: Três Tentos/)
   assert.match((await perguntar('onde ficam as unidades da c.vale?')).resposta, /C\.vale - Cooperativa Agroindustrial\*\* — 2 unidades/i)
 })
+
+test('para onde vai o grão: fatia de cada empresa, líder, concentração e a empresa pedida, pela VAL e em arquivo', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  const mun = encodeURIComponent('São Luiz Gonzaga')
+  const d = (await chamar(geo, 'GET', `/api/geo/destino-grao?municipio=${mun}&empresa=cerealista`)).body
+  assert.ok(d.totalT > 0); assert.deepEqual(d.empresas.map(e => e.nome).sort(), ['Cerealista Outra Ltda', 'Cotrijal Cooperativa Agropecuária e Industrial'])
+  assert.ok(Math.abs(d.empresas.reduce((s, e) => s + e.pct, 0) - 100) < 0.5, 'as fatias fecham 100%'); assert.ok(d.hhi > 0 && ['baixa', 'moderada', 'alta'].includes(d.concentracao))
+  assert.equal(d.porMunicipio[0].municipio, 'São Luiz Gonzaga'); assert.equal(d.porMunicipio[0].lider.nome, d.empresas[0].nome)
+  assert.equal(d.destaque.nome, 'Cerealista Outra Ltda'); assert.ok(d.destaque.posicao >= 1)
+  assert.ok(d.empresas[0].principais[0].id.startsWith('a:'))
+  await assert.rejects(chamar(geo, 'GET', '/api/geo/destino-grao'), /Diga o município/)
+  // pela VAL
+  const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  const a = await perguntar('Quem domina o grão em São Luiz Gonzaga?')
+  assert.match(a.resposta, /\*\*Para onde vai o grão\*\* de \*\*São Luiz Gonzaga\*\*/); assert.match(a.resposta, /concentração (baixa|moderada|alta)/)
+  assert.doesNotMatch(a.resposta, /Não achei/, '"quem domina" não pede empresa nenhuma')
+  assert.ok(a.mapa.u.length >= 2); assert.match(a.arquivos[0].url, /tipo=mercado&municipio=S%C3%A3o\+Luiz\+Gonzaga/)
+  const b = await perguntar('qual a fatia da Cotrijal em São Luiz Gonzaga?')
+  assert.match(b.resposta, /\*\*Cotrijal Cooperativa Agropecuária e Industrial\*\*: \dª posição, com/)
+  assert.match((await perguntar('para onde vai o grão?')).resposta, /De qual região\?/)
+  // arquivos
+  const x = await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=xlsx&tipo=mercado&municipio=${mun}`)
+  assert.match(lerZip(x.raw, 'xl/workbook.xml'), /name="Empresas".*name="Municípios".*name="Resumo"/)
+  const pdf = (await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=pdf&tipo=mercado&municipio=${mun}&empresa=cotrijal`)).raw
+  assert.match(pdf, /<h1>Para onde vai o grão: São Luiz Gonzaga<\/h1>/); assert.match(pdf, /Concentração/)
+})

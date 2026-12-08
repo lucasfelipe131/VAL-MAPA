@@ -1869,6 +1869,80 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     }
   }
 
+  // Para onde vai o grão de uma região (município ou raio): o mesmo modelo de gravidade, para todos os armazéns da
+  // CONAB a até 60 km de cada imóvel. A fatia de cada empresa é o grão da safra média que tende a ir para ela; a
+  // concentração (soma dos quadrados das fatias, o HHI) diz se o mercado é disputado ou dominado.
+  async function destinoDoGrao(f = {}) {
+    const b = carregar(), A = armazensTodos(), C = armazensComNome(), alcance = ORIGEM_ALCANCE
+    let centro = null, km = 0, cods = null, escopo = ''
+    if (f.lugar) {
+      km = Math.min(100, Math.max(1, Number(f.km) || 30))
+      const { centros } = await centrosDoPedido({ lugar: f.lugar, municipio: f.municipio || '', todas_as_unidades: false })
+      centro = centros[0]; escopo = `${km} km de ${centro.nome}`
+    } else {
+      const lista = Array.isArray(f.municipios) ? f.municipios : String(f.municipios || f.municipio || '').split(',').map(s => s.trim()).filter(Boolean)
+      cods = new Set(lista.map(m => codigoDe(b, m)).filter(cd => b.cab.municipios[cd]))
+      if (!cods.size) throw domainError('Diga o município ("quem domina o grão em São Luiz Gonzaga") ou o raio ("a 30 km da nossa unidade").', 422)
+      escopo = [...cods].map(cd => b.cab.municipios[cd]).join(', ')
+    }
+    const dentro = r => (centro ? kmReta(centro.ponto, r.c) <= km : cods.has(r.mun))
+    const CEL = 0.02, celulas = new Map()
+    const celula = r => {
+      const gx = Math.floor(r.c[0] / CEL), gy = Math.floor(r.c[1] / CEL), k = `${gx}|${gy}`
+      let c = celulas.get(k)
+      if (!c) {
+        const pc = [(gx + 0.5) * CEL, (gy + 0.5) * CEL], m = alcance / 110.57, mx = alcance / (111.32 * Math.cos(pc[1] * Math.PI / 180))
+        let soma = 0; const pesos = []
+        for (const j of armazensNaCaixa([pc[0] - mx, pc[1] - m, pc[0] + mx, pc[1] + m])) { const a = A[j], d = kmReta(pc, [a[1], a[0]]); if (d > alcance) continue; const w = (a[2] || 0) / Math.max(ORIGEM_DMIN, d) ** 2; if (w > 0) { soma += w; pesos.push([j, w]) } }
+        c = { pesos: soma ? pesos.map(([j, w]) => [j, w / soma]) : [], pot: 0, porMun: new Map() }
+        celulas.set(k, c)
+      }
+      return c
+    }
+    let total = 0, semArmazem = 0
+    for (const r of b.imoveis) {
+      if (r.dup || !r.c || !(r.pot?.med > 0) || !dentro(r)) continue
+      const c = celula(r)
+      total += r.pot.med
+      if (!c.pesos.length) { semArmazem += r.pot.med; continue }
+      c.pot += r.pot.med; c.porMun.set(r.mun, (c.porMun.get(r.mun) || 0) + r.pot.med)
+    }
+    // soma por empresa (e por município da origem)
+    const porEmp = new Map(), munEmp = new Map(), totMun = new Map()
+    for (const c of celulas.values()) {
+      if (!c.pot) continue
+      for (const [mun, t] of c.porMun) totMun.set(mun, (totMun.get(mun) || 0) + t)
+      for (const [j, pj] of c.pesos) {
+        const k = C[j].chave, e = porEmp.get(k) || { empresa: k, nome: C[j].nome, dono: ROT_DONO[A[j][4]] || 'Empresa', t: 0, unidades: new Map() }
+        e.t += pj * c.pot; e.unidades.set(j, (e.unidades.get(j) || 0) + pj * c.pot); porEmp.set(k, e)
+        for (const [mun, t] of c.porMun) { const km2 = `${mun}|${k}`; munEmp.set(km2, (munEmp.get(km2) || 0) + pj * t) }
+      }
+    }
+    const r0 = v => Math.round(v), r1 = v => Math.round(v * 10) / 10
+    const empresas = [...porEmp.values()].map(e => {
+      const us = [...e.unidades.entries()].sort((x, y) => y[1] - x[1])
+      return { empresa: e.empresa, nome: e.nome, dono: e.dono, t: r0(e.t), pct: total ? r1(e.t / total * 100) : 0, unidades: us.length, capacidadeT: r0(us.reduce((s, [j]) => s + (A[j][2] || 0), 0)),
+        principais: us.slice(0, 5).map(([j, t]) => ({ id: `a:${j}`, nome: C[j].nome, municipio: b.cab.municipios[A[j][6]] || '', capacidadeT: r0(A[j][2] || 0), t: r0(t), lat: A[j][0], lng: A[j][1] })) }
+    }).filter(e => e.t >= 1).sort((x, y) => y.t - x.t)
+    const hhi = Math.round(empresas.reduce((s, e) => s + e.pct * e.pct, 0))
+    const top3 = r1(empresas.slice(0, 3).reduce((s, e) => s + e.pct, 0))
+    const porMunicipio = [...totMun.entries()].map(([mun, t]) => {
+      const lista = empresas.map(e => ({ nome: e.nome, t: munEmp.get(`${mun}|${e.empresa}`) || 0 })).filter(x => x.t > 0).sort((x, y) => y.t - x.t)
+      return { codigoIbge: mun, municipio: b.cab.municipios[mun] || '', t: r0(t), lider: lista[0] ? { nome: lista[0].nome, pct: r1(lista[0].t / t * 100) } : null, top: lista.slice(0, 5).map(x => ({ nome: x.nome, pct: r1(x.t / t * 100), t: r0(x.t) })) }
+    }).sort((x, y) => y.t - x.t)
+    // a empresa pedida ("qual a fatia da C.Vale em São Luiz Gonzaga"): posição e fatia dela
+    let destaque = null
+    if (f.empresa) {
+      const achados = await buscarLugares({ nome: f.empresa }, 50).catch(() => [])
+      const ch = achados.find(x => x.empresa)?.empresa
+      const i = ch ? empresas.findIndex(e => e.empresa === ch) : -1
+      destaque = ch ? { busca: f.empresa, nome: achados.find(x => x.empresa)?.nome || f.empresa, posicao: i >= 0 ? i + 1 : null, ...(i >= 0 ? { t: empresas[i].t, pct: empresas[i].pct, unidades: empresas[i].unidades } : { t: 0, pct: 0 }) } : { busca: f.empresa, naoAchada: true }
+    }
+    return { escopo, km, centro: centro ? { id: centro.id, nome: centro.nome, lat: centro.ponto[1], lng: centro.ponto[0] } : null,
+      totalT: r0(total), semArmazemT: r0(semArmazem), hhi, concentracao: hhi >= 2500 ? 'alta' : hhi >= 1500 ? 'moderada' : 'baixa', top3Pct: top3,
+      empresas, porMunicipio, destaque, modelo: { alcanceKm: alcance, distanciaMinimaKm: ORIGEM_DMIN, potencial: 'safra média' } }
+  }
+
   // Plano de ação para atender os produtores da área de um concorrente: quem defender, quem conquistar, o que fazer,
   // quando (o crédito rural vencendo adianta a visita) e as metas. Prioridade A: nossos clientes na área dele;
   // B: grão dividido (chance do concorrente abaixo de 25%: numa região com muitos armazéns, ninguém passa muito disso)
@@ -2324,8 +2398,40 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     cabecalhoArquivo(response, formato, nomeArq)
     return response.end(corpo)
   }
+  // fatia de mercado em arquivo: Excel (Empresas, Municípios) e página para PDF
+  async function enviarMercado(response, pd, formato) {
+    const d = await destinoDoGrao({ municipios: pd.municipio || '', lugar: pd.lugar || '', km: pd.km, empresa: pd.empresa || '' })
+    const titulo = `Para onde vai o grão: ${d.escopo}`, subtitulo = `Fatia de cada empresa no grão da safra média (${tBr(d.totalT)}), pelo modelo de gravidade sobre os armazéns da CONAB a até ${d.modelo.alcanceKm} km`
+    const pct = v => `${String(v).replace('.', ',')}%`
+    const resumo = `${d.empresas[0] ? `${d.empresas[0].nome} lidera com ${pct(d.empresas[0].pct)}; as 3 maiores ficam com ${pct(d.top3Pct)}. ` : ''}Concentração ${d.concentracao} (HHI ${d.hhi}).${d.destaque && !d.destaque.naoAchada ? ` ${d.destaque.nome}: ${d.destaque.posicao ? `${d.destaque.posicao}ª, com ${pct(d.destaque.pct)}` : 'sem armazém que alcance a região'}.` : ''}${d.semArmazemT ? ` ${tBr(d.semArmazemT)} ficam sem armazém da CONAB a até ${d.modelo.alcanceKm} km.` : ''}`
+    const notas = ['Modelo de gravidade (Huff): cada imóvel tende a entregar nos armazéns maiores e mais perto, na proporção capacidade ÷ distância² entre os armazéns da CONAB a até 60 km dele. É estimativa para orientar a estratégia, não dado de entrega; não conta o armazém do próprio produtor.',
+      'Concentração pelo HHI (soma dos quadrados das fatias): abaixo de 1.500 é mercado disputado, de 1.500 a 2.500 moderado, acima de 2.500 concentrado.']
+    const nomeArq = `val-mercado-${slugArq(d.escopo)}-${new Date().toISOString().slice(0, 10)}`
+    const linhas = d.empresas.map((e, i) => ({ pos: i + 1, nome: e.nome, dono: e.dono, pct: e.pct, t: e.t, unidades: e.unidades, capacidadeT: e.capacidadeT, principais: e.principais.slice(0, 3).map(u => `${u.municipio} (${tBr(u.t)})`).join('; '), novo: d.destaque && !d.destaque.naoAchada && e.nome === d.destaque.nome }))
+    if (formato === 'pdf') {
+      cabecalhoArquivo(response, 'pdf')
+      const cols = [{ titulo: '#', chave: 'pos', classe: 'nw' }, { titulo: 'Empresa', chave: 'nome' }, { titulo: 'Tipo', chave: 'dono', classe: 'nw' }, { titulo: 'Fatia (%)', chave: 'pct', tipo: 'numero' }, { titulo: 'Grão (t)', chave: 't', tipo: 'numero' }, { titulo: 'Unidades que recebem', chave: 'unidades', tipo: 'numero' }, { titulo: 'Principais unidades', chave: 'principais' }]
+      return response.end(paginaPdf({ titulo, subtitulo, resumo,
+        kpis: [['Grão da região', tBr(d.totalT)], ['Líder', d.empresas[0] ? `${d.empresas[0].nome.split(' ').slice(0, 3).join(' ')} · ${pct(d.empresas[0].pct)}` : '—'], ['3 maiores', pct(d.top3Pct)], ['Concentração', `${d.concentracao} (HHI ${d.hhi})`]],
+        secoes: d.porMunicipio.length > 1 ? [{ titulo: 'Por município', pares: d.porMunicipio.slice(0, 16).map(m => [m.municipio, m.lider ? `${m.lider.nome} ${pct(m.lider.pct)}` : '—']) }] : [],
+        tituloTabela: 'Empresas', colunas: cols, linhas: linhas.slice(0, 60), notas }))
+    }
+    const colEmp = [{ titulo: 'Posição', chave: 'pos', tipo: 'numero', largura: 8 }, { titulo: 'Empresa', chave: 'nome', largura: 44 }, { titulo: 'Tipo', chave: 'dono', largura: 12 }, { titulo: 'Fatia (%)', chave: 'pct', tipo: 'numero', largura: 9 },
+      { titulo: 'Grão da safra média (t)', chave: 't', tipo: 'numero', largura: 14 }, { titulo: 'Unidades que recebem', chave: 'unidades', tipo: 'numero', largura: 11 }, { titulo: 'Capacidade dessas unidades (t)', chave: 'capacidadeT', tipo: 'numero', largura: 15 }, { titulo: 'Principais unidades', chave: 'principais', largura: 60 }]
+    let corpo
+    if (formato === 'csv') corpo = planilhaCsv({ colunas: colEmp, linhas })
+    else {
+      const mun = d.porMunicipio.flatMap(m => m.top.map((x, i) => ({ municipio: i ? '' : m.municipio, total: i ? null : m.t, empresa: x.nome, pct: x.pct, t: x.t })))
+      corpo = planilhaXlsx({ abas: [{ titulo: 'Empresas', colunas: colEmp, linhas },
+        { titulo: 'Municípios', colunas: [{ titulo: 'Município', chave: 'municipio', largura: 24 }, { titulo: 'Grão do município (t)', chave: 'total', tipo: 'numero', largura: 14 }, { titulo: 'Empresa', chave: 'empresa', largura: 44 }, { titulo: 'Fatia (%)', chave: 'pct', tipo: 'numero', largura: 9 }, { titulo: 'Grão (t)', chave: 't', tipo: 'numero', largura: 12 }], linhas: mun },
+        { titulo: 'Resumo', colunas: COLS_PAR, linhas: [{ secao: true, item: titulo, valor: subtitulo }, { item: 'Resumo', valor: resumo }, { secao: true, item: 'Notas', valor: '' }, ...notas.map(n => ({ item: '', valor: n }))] }] })
+    }
+    cabecalhoArquivo(response, formato, nomeArq)
+    return response.end(corpo)
+  }
   async function enviarArquivoVal(response, sp) {
     const pd = Object.fromEntries(sp), formato = ['xlsx', 'csv', 'pdf'].includes(pd.formato) ? pd.formato : 'xlsx'
+    if (pd.tipo === 'mercado') return enviarMercado(response, pd, formato)
     if (pd.tipo === 'unidades') return enviarUnidades(response, pd, formato)
     if (pd.tipo === 'pivos') return enviarPivos(response, pd, formato)
     if (pd.tipo === 'concorrente') return enviarConcorrente(response, pd, formato)
@@ -2645,7 +2751,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     produtoresRaio: e => produtoresRaioIA(e), raioLugar: e => raioLugarIA(e), produtoresBase: e => produtoresBaseIA(e), produtoresVal: e => produtoresValIA(e),
     lugares: e => lugaresIA(e), matricula: e => matriculaIA(e), buscarNome: e => buscarNomeGeral(e), referencias: e => referencias(e),
     ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e), vencimentos: e => vencimentosCredito(e), pivos: e => pivosNaArea(e), origem: e => origemDoGrao(e), concorrente: e => analiseConcorrente(e), armazensArea: e => armazensDaArea(e),
-    unidadesDasEmpresas: e => unidadesDasEmpresas(e.nomes || [], e.municipio || '')
+    unidadesDasEmpresas: e => unidadesDasEmpresas(e.nomes || [], e.municipio || ''), mercado: e => destinoDoGrao(e)
   } })
   const motorDaVal = () => (motorIA || (clienteIA ? 'claude' : process.env.VAL_IA_MOTOR === 'claude' ? 'claude' : 'local')) === 'claude' && ia.status().disponivel ? 'claude' : 'local'
   // lugares pelos IDs da IA: u:<cadastro>, a:<armazém da CONAB>, m:<município>
@@ -2821,6 +2927,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     }
     // origem do grão de uma empresa (modelo de gravidade sobre os armazéns da CONAB): ?lugar=&municipio=&km=
     if (rota === 'origem-grao' && method === 'GET') return json(response, 200, await origemDoGrao(Object.fromEntries(url.searchParams)))
+    // para onde vai o grão (fatia de mercado das empresas): ?municipio=A,B | lugar=&km=  (&empresa= destaca uma)
+    if (rota === 'destino-grao' && method === 'GET') return json(response, 200, await destinoDoGrao(Object.fromEntries(url.searchParams)))
     // análise de concorrente com o plano de ação: ?lugar=&municipio=&km=
     if (rota === 'concorrente' && method === 'GET') { const a = await analiseConcorrente(Object.fromEntries(url.searchParams)); return json(response, 200, { ...a.o, plano: { ...a.plano, itens: a.plano.itens.slice(0, 200) }, roteiroUrl: a.roteiroUrl }) }
     // crédito rural vencendo: ?de=&ate=&(municipio= | lugar=&km= | lat=&lng=&km= | carteira=1)&nc=1&cli=1&finalidade=&produto=&ord=data

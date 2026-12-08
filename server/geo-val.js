@@ -32,6 +32,8 @@ const RE_NAO_CLIENTE = /\b(nao (sao|e|sejam|forem) (nossos |meus )?clientes?|sem
 const FIM_LUGAR = /\s(?:que |e gere|e gera|gere|gerar|em pdf|em excel|numa planilha|na planilha|com (?:as |os )?matr|com coord|ordenad|mais perto|so os|so as|somente|apenas|acima de|com mais de|com pelo menos|e (?:me )?(?:mostre|liste|mande)|para (?:o|um) (?:excel|pdf)|com (?:os |as )?(?:\d|maiores|principais|clientes|meus|nossos)|para (?:os |as )?\d|visitando|para visitar|pra visitar|sem voltar?|so ida|vencendo|vence|vencem|com (?:credito|custeio|financiamento|vencimento)|de (?:credito|custeio)|nos proxim|no proxim|na proxim|ate (?:o fim|o final|janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|em (?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|entre (?:janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)|e volta|ida e volta|num raio|no raio|em um raio|ate \d)\b.*$/
 const RE_ROTEIRO = /\b(roteiro|rota|itinerario|percurso|visitas|visitar)\b/
 const RE_PIVO = /\b(pivos?|pivot|pivots|irrigacao|irrigad[oa]s?)\b/
+// fatia de mercado de uma região ("quem domina o grão em X", "para onde vai o grão de X", "qual a fatia da C.Vale em X")
+const RE_MERCADO = /\b(quem domina|domina o grao|dominam|fatia de mercado|market share|participacao (das empresas|de mercado|no mercado)|para onde vai (o grao|a safra|a producao)|quem (recebe|fica com|compra|leva) o grao|lider(es)? (do|no|de) (grao|mercado)|lideranca|fatia d[aoe]s? (empresas|armazens|cooperativas)|qual (e )?a fatia|fatia d[aoe] .+ (em|no|na)|concentracao do mercado|mercado de graos)\b/
 // pergunta de lugar ("onde ficam as unidades do concorrente X") e pedido de análise (origem do grão, plano, relatório)
 const RE_ONDE = /\b(onde (fica|ficam|sao|estao|esta|tem|existem|ha)|localizacao|localize|localizar|aponte|apontar|mostre no mapa|marque no mapa|coordenadas d)\b/
 const RE_ANALISE = /\b(analis|avali|de onde (vem|vi?em|sai|saem|chega|chegam|recebe|recebem|compra|compram)|origem|captacao|plano de acao|relatorio|quem (entrega|vende)|area de influencia)/
@@ -44,7 +46,8 @@ const FORA_DO_NOME = new Set(('onde sao estao ficam fica esta tem quais qual me 
   'grao graos safra vem vi chega recebe compra mim nos nosso nossa produtores produtor atender atendimento atendermos acao plano raio km completo completa geral detalhado detalhada favor por ' +
   'seja possivel eu voce vc gostaria consegue conseguir pode poderia isso este esse esta essa aqui agora hoje entao tambem ai la so apenas sempre ' +
   'tenha ter capacidade buscar busque busca procure procurar encontre encontrar achar ache todas todos toda todo localize localizar aponte apontar mapa marque lugares endereco enderecos ' +
-  'ltda sa industrial agroindustrial cooperativa agropecuaria agricola comercio').split(' '))
+  'ltda sa industrial agroindustrial cooperativa agropecuaria agricola comercio ' +
+  'fatia qual mercado participacao domina dominam lider lideres lideranca vai recebe fica leva concentracao market share regiao municipio').split(' '))
 // trechos da frase que podem ser o nome, do mais comprido ao mais curto (quem chama tenta um por um)
 export function candidatosEmpresa(t, m = null) {
   let s = ` ${t} `
@@ -145,6 +148,7 @@ export function createValLocal({ consultas }) {
     let r
     if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz|como (funciona|usar))\b/.test(t) || t.length < 3) r = ajuda()
     else if (RE_PIVO.test(t) && !RE_FICHA.test(t)) r = await pivos(original, t, passo)
+    else if (RE_MERCADO.test(t) && !RE_FICHA.test(t) && !RE_ROTEIRO.test(t)) r = await mercado(original, t, passo)
     else if (RE_ONDE.test(t) && !RE_ANALISE.test(t) && !RE_ROTEIRO.test(t) && !RE_CREDITO.test(t) && !/\bprodutor/.test(t)) r = await lugares(original, t, passo)
     else if (RE_CONCORRENTE.test(t) && !(RE_ROTEIRO.test(t) && !/\b(plano de acao|analis|concorren)/.test(t)) && !RE_CREDITO.test(t) && !RE_FICHA.test(t)) r = await concorrente(original, t, passo)
     else if (RE_ROTEIRO.test(t) && !RE_FICHA.test(t)) r = await roteiro(original, t, passo)
@@ -334,6 +338,40 @@ export function createValLocal({ consultas }) {
       circulos: d.centro ? [{ lat: d.centro.lat, lng: d.centro.lng, km: d.km, nome: d.centro.nome }] : [],
       arquivos: [{ rotulo: 'Vencimentos em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${q}`, descricao: 'produtores e cada operação: vencimento, produto, banco, valor, CAR e coordenadas', legenda: 'Resumo por mês e produto, produtores e cada operação (vencimento, produto, banco, valor, CAR, coordenadas)' },
         { rotulo: 'Vencimentos em PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&${q}`, descricao: 'página pronta para imprimir ou salvar em PDF' }]
+    }
+  }
+
+  // para onde vai o grão de uma região: a fatia de cada empresa (modelo de gravidade), o líder, a concentração e,
+  // se a frase cita uma empresa ("qual a fatia da C.Vale em São Luiz Gonzaga"), a posição dela
+  async function mercado(original, t, passo) {
+    const ms = acharMunicipios(t), raio = (RE_KM.test(t) || /\b(raio|ao redor|em volta|perto d)\b/.test(t)) ? lugarDoRaio(original, t) : null
+    const km = Number((t.match(RE_KM) || [])[1]?.replace(',', '.')) || 30
+    const pd = raio?.lugar ? { lugar: raio.lugar, municipio: raio.municipio, km } : ms.length ? { municipios: ms.map(m => m.nome) } : null
+    if (!pd) return { texto: 'De qual região? Diga o município ("quem domina o grão em São Luiz Gonzaga") ou o raio ("fatia de mercado a 30 km da nossa unidade de Santo Ângelo").' }
+    // empresa citada: o que sobra da frase sem os municípios e sem as palavras do pedido
+    let semMun = ` ${t} `; for (const m of ms) semMun = semMun.replace(new RegExp(`\\s(?:em|de|no|na|do|da)?\\s*${m.chave.trim().replace(/ /g, '[ -]')}\\b`), ' ')
+    // só quando a frase pede a fatia (ou a posição) de alguém: "qual a fatia da C.Vale", "posição da Cotrijal"
+    const pedeEmpresa = !raio?.lugar && /\b(fatia|posicao|participacao|parte|quanto (pega|leva|recebe|fica)) d[aoe]s?\b/.test(t) && !/\bfatia d[aoe]s? (empresas|armazens|cooperativas|mercado)\b/.test(t)
+    const empresa = pedeEmpresa ? (candidatosEmpresa(semMun.replace(/\b(grao|graos|safra|producao|armazens|empresas|cooperativas|quem|quanto|pega|parte|posicao)\b/g, ' ')).find(c => c.length >= 3) || '') : ''
+    passo(`Somando para onde vai o grão ${pd.lugar ? `a ${fmt(km)} km de ${pd.lugar}` : `de ${pd.municipios.join(', ')}`} (modelo de gravidade, safra média)`)
+    let d
+    try { d = await consultas.mercado({ ...pd, empresa }) } catch (e) { return { texto: e.message } }
+    if (!d.empresas.length) return { texto: `Não há armazém da CONAB a até ${d.modelo.alcanceKm} km dos imóveis ${d.centro ? `a ${fmt(d.km)} km de ${d.centro.nome}` : `de ${d.escopo}`}.` }
+    const onde = d.centro ? `a ${fmt(d.km)} km de **${d.centro.nome}**${d.centro.id ? ` [[u:${d.centro.id}]]` : ''}` : `de **${d.escopo}**`
+    const L = [`**Para onde vai o grão** ${onde} (safra média ~${tCurto(d.totalT)}; estimativa pelo modelo de gravidade):`, '',
+      ...d.empresas.slice(0, 8).map((e, i) => `${i + 1}. **${e.nome}** — ${fmt(e.pct, 1)}% · ~${tCurto(e.t)} · ${plural(e.unidades, 'unidade recebe', 'unidades recebem')}${e.principais[0] ? ` (mais: ${e.principais.slice(0, 2).map(u => `${u.municipio} [[u:${u.id}]]`).join(', ')})` : ''}`),
+      '', `As 3 maiores ficam com ${fmt(d.top3Pct, 1)}%; concentração ${d.concentracao} (HHI ${fmt(d.hhi)}: ${d.concentracao === 'baixa' ? 'mercado disputado' : d.concentracao === 'moderada' ? 'algumas empresas pesam mais' : 'uma ou duas empresas dominam'}).`]
+    if (d.destaque) L.push(d.destaque.naoAchada ? `Não achei “${d.destaque.busca}” entre os armazéns da CONAB.` : d.destaque.posicao ? `**${d.destaque.nome}**: ${d.destaque.posicao}ª posição, com ${fmt(d.destaque.pct, 1)}% (~${tCurto(d.destaque.t)}).` : `**${d.destaque.nome}** não tem armazém que alcance esta região (até ${d.modelo.alcanceKm} km).`)
+    if (d.porMunicipio.length > 1) L.push('', 'Líder em cada município:', ...d.porMunicipio.slice(0, 10).map(m => `- ${m.municipio}: ${m.lider ? `${m.lider.nome} ${fmt(m.lider.pct, 1)}%` : '—'}`))
+    if (d.semArmazemT) L.push('', `${tCurto(d.semArmazemT)} ficam sem armazém da CONAB a até ${d.modelo.alcanceKm} km.`)
+    L.push('', 'O mapa marca as unidades das empresas que mais recebem. Para a análise de uma delas com o plano de ação, peça "analise o concorrente <nome>". Não conta o armazém do próprio produtor.')
+    const q = new URLSearchParams(Object.entries({ tipo: 'mercado', municipio: pd.municipios ? pd.municipios.join(',') : '', lugar: pd.lugar || '', km: pd.lugar ? km : '', empresa }).filter(([, v]) => v !== '' && v != null).map(([k, v]) => [k, String(v)])).toString()
+    return {
+      texto: L.join('\n'),
+      marcas: { u: [...(d.centro?.id ? [d.centro.id] : []), ...d.empresas.slice(0, 8).flatMap(e => e.principais.map(u => u.id))] },
+      circulos: d.centro ? [{ lat: d.centro.lat, lng: d.centro.lng, km: d.km, nome: d.centro.nome }] : [],
+      arquivos: [{ rotulo: 'Fatias em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${q}`, descricao: 'empresas e municípios', legenda: 'Fatia de cada empresa, unidades que recebem e o líder de cada município' },
+        { rotulo: 'Fatias em PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&${q}`, descricao: 'relatório para imprimir ou salvar em PDF' }]
     }
   }
 

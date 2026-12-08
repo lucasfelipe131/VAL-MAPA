@@ -292,6 +292,19 @@ Peça à VAL "analise o concorrente Viera Agrocereais e gere um PDF com os produ
 - **Arquivos** (`/api/geo/val/arquivo?tipo=concorrente&lugar=…`): PDF de relatório e Excel com as abas Resumo, Plano de ação, Unidades, Municípios e Concorrência.
 - É estimativa para orientar a prospecção, não dado de entrega. O SICOR e a CONAB não dizem quem entrega onde.
 
+### Para onde vai o grão: fatia de mercado (`GET /api/geo/destino-grao`)
+
+O inverso da análise de concorrente: em vez de uma empresa, todas as que disputam o grão de uma região. Pergunte à VAL "quem domina o grão em São Luiz Gonzaga?", "para onde vai o grão de Santo Ângelo e Entre-Ijuís" ou "qual a fatia da C.Vale em São Luiz Gonzaga?". Também vale num raio ("fatia de mercado a 30 km da nossa unidade de X").
+- **Modelo:** o mesmo de gravidade da origem do grão. Para cada imóvel com lavoura da região, a chance de cada armazém da CONAB a até 60 km é capacidade ÷ distância². A fatia de cada empresa é o grão da safra média que tende a ir para ela.
+- **Resposta:**
+  - as empresas por fatia, com o grão, quantas unidades recebem e as principais;
+  - a soma das 3 maiores e a concentração (HHI: abaixo de 1.500 disputado, até 2.500 moderado, acima concentrado);
+  - o líder de cada município;
+  - a posição da empresa citada na frase.
+- **Base real:** em São Luiz Gonzaga o mercado é disputado (HHI 1.349). Coopatrigo tem 25,9%, CESA 17,9% e Camera 13%; C.Vale fica em 7º, com 3,8%.
+- **Arquivos** (`/api/geo/val/arquivo?tipo=mercado&municipio=…&empresa=…`): Excel com as abas Empresas, Municípios e Resumo, e PDF. O mapa marca as unidades das empresas que mais recebem.
+- **Limites:** é estimativa para orientar a estratégia, não dado de entrega, e não conta o armazém do próprio produtor.
+
 ### Pivôs centrais (`GET /api/geo/pivos`, `scripts/geo-pivos.mjs`)
 
 **Fonte e base:**
