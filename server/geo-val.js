@@ -35,6 +35,8 @@ const RE_PIVO = /\b(pivos?|pivot|pivots|irrigacao|irrigad[oa]s?)\b/
 // fatia de mercado de uma região ("quem domina o grão em X", "para onde vai o grão de X", "qual a fatia da C.Vale em X")
 // mercado do RS por município: "onde a C.Vale é forte", "mapa de mercado da Cotrijal", "quem lidera o grão em cada município"
 const RE_FORCA = /\bonde (a |o |as |os )?[a-z0-9 .&-]{2,60}? (e|esta|sao|estao|tem|fica) (mais )?(forte|fortes|fraca|fraco|fracas|fracos|lider|lidera|presente)\b|\b(mapa|forca|presenca|fatia|participacao) (de mercado |no mercado )?d[aoe]s? [a-z0-9 .&-]{2,60}? (no|pelo|em todo o|em todo) (rs|estado|rio grande do sul)\b|\bmapa (do|de) mercado\b|\bmapa (dos|de) lideres\b|\b(quem lidera|lider|lideres|lideranca) .{0,30}\b(em cada|por) municipio\b|\b(quem lidera|lideres|lider) .{0,30}\b(no|do) (rs|estado|rio grande do sul)\b/
+// de quando são os dados: a fonte e a data de cada base
+const RE_DADOS = /\b(de quando (sao|e|vem) (os dados|a base|essas? informacoes|esses dados)|data dos dados|quao atualizad|(estao|sao|e|esta) atualizad[ao]s?|dados (estao )?(atualizados|recentes)|atualizacao (dos dados|da base)|fontes? (dos dados|da base|das informacoes)|de onde (vem|saem) (os dados|as informacoes)|quando (foi|foram) atualizad)\b/
 // radar de oportunidades: quem visitar primeiro numa região (nota com os motivos)
 const RE_RADAR = /\b(radar|oportunidades?|quem (devo |vale |)?(visitar|prospectar|atacar)|onde prospectar|prioridades? (de|para|da) (visita|visitas|prospeccao)|melhores (alvos|leads|oportunidades|prospects?)|lista quente|leads? quentes?)\b/
 const RE_MERCADO = /\b(quem domina|domina o grao|dominam|fatia de mercado|market share|participacao (das empresas|de mercado|no mercado)|para onde vai (o grao|a safra|a producao)|quem (recebe|fica com|compra|leva) o grao|lider(es)? (do|no|de) (grao|mercado)|lideranca|fatia d[aoe]s? (empresas|armazens|cooperativas)|qual (e )?a fatia|fatia d[aoe] .+ (em|no|na)|concentracao do mercado|mercado de graos)\b/
@@ -152,6 +154,7 @@ export function createValLocal({ consultas }) {
     let r
     if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz|como (funciona|usar))\b/.test(t) || t.length < 3) r = ajuda()
     else if (RE_PIVO.test(t) && !RE_FICHA.test(t)) r = await pivos(original, t, passo)
+    else if (RE_DADOS.test(t)) r = dadosDaBase()
     else if (RE_RADAR.test(t) && !RE_FICHA.test(t) && !/\b(roteiro|rota|itinerario|percurso)\b/.test(t)) r = await radar(original, t, passo)
     else if (RE_FORCA.test(t) && !RE_FICHA.test(t) && !RE_ROTEIRO.test(t) && !acharMunicipios(t).length) r = await mercadoRS(original, t, passo)
     else if (RE_MERCADO.test(t) && !RE_FICHA.test(t) && !RE_ROTEIRO.test(t)) r = await mercado(original, t, passo)
@@ -414,6 +417,16 @@ export function createValLocal({ consultas }) {
       arquivos: [{ rotulo: 'Mercado do RS em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${q}`, descricao: f ? 'a fatia dela em cada município' : 'o líder de cada município', legenda: 'Cada município com o líder, o 2º, a concentração' + (f ? ' e a fatia da empresa' : '') },
         { rotulo: 'Mercado do RS em PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&${q}`, descricao: 'relatório para imprimir ou salvar em PDF' }]
     }
+  }
+
+  // de quando são os dados: cada base com a fonte, a data e o período
+  function dadosDaBase() {
+    const itens = consultas.fontes ? consultas.fontes() : []
+    if (!itens.length) return { texto: 'A base ainda está carregando; tente de novo em alguns segundos.' }
+    const dataBr = s => (s ? s.split('-').reverse().join('/') : 'sem data')
+    return { texto: ['**De quando são os dados do Geomap** (cada base com a fonte, a data em que foi baixada e o período):', '',
+      ...itens.map(x => `- **${x.base}**: ${dataBr(x.data)}${x.referencia ? ` · ${x.referencia}` : ''} · ${x.fonte}${x.detalhe ? ` · ${x.detalhe}` : ''}`), '',
+      'Para atualizar, veja "Atualização dos dados" no README; a lista também aparece na ajuda do mapa (tecla ?).'].join('\n') }
   }
 
   // radar de oportunidades: os produtores da região que ainda não são clientes, pela nota (potencial, crédito vencendo,

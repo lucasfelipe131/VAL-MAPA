@@ -43,6 +43,8 @@ Módulo independente (`server/geo-inteligencia.js` + `public/geo-inteligencia.js
 
 ### Atualização dos dados (8 de dezembro de 2026)
 
+`GET /api/geo/fontes` lista cada base com a fonte, a data em que foi baixada (`data`), o período (`referencia`) e o tamanho (`detalhe`). Lê o cabeçalho dos arquivos (dos `.tsv.gz` grandes, só a 1ª linha) e o que já está carregado, como os embargos ao vivo e o crédito. A VAL responde "de quando são os dados?" e "os dados estão atualizados?" com essa lista, que também aparece na ajuda do mapa (tecla **?**).
+
 | Base | Fonte e data dos dados | Como refazer |
 | --- | --- | --- |
 | Imóveis (CAR e SIGEF) | SICAR e INCRA em 08/12/2026: 676.835 CARs e 120.956 parcelas SIGEF (antes 675.797 e 119.698, de 17/11) | ver abaixo |
@@ -75,7 +77,8 @@ Módulo independente (`server/geo-inteligencia.js` + `public/geo-inteligencia.js
 - **Ficha do imóvel** ao clicar num imóvel: área, lavoura, potencial por cultura, matrícula, porte, motivos socioambientais e quem está vinculado, com **Vincular** direto, **Novo produtor**, **Aproximar** e o relatório do município. **Ctrl + clique** seleciona vários de uma vez para o painel.
 - **Camadas** num controle só, com miniaturas de mapa, satélite e híbrido (tecla **S**) e as chaves do panorama (**E**), dos imóveis rurais (**I**), dos produtores e dos limites.
 - **Clique direito** (ou toque longo) em qualquer ponto: o que tem aqui, ficha do município, planejar rota dali, cadastrar produtor com o ponto marcado, copiar coordenadas e abrir no Google Maps.
-- **Tour** de boas-vindas no primeiro acesso e o botão **?** no cabeçalho com os atalhos.
+- **Ficha do município: perguntar à VAL.** Atalhos de um clique fazem a pergunta pronta sobre o município: Radar de oportunidades, Quem compra o grão, Maiores fora da carteira, Crédito vencendo (90 dias) e Pivôs. A ficha fecha e a resposta abre no painel da VAL, com o mapa e os arquivos.
+- **Tour** de boas-vindas no primeiro acesso e o botão **?** no cabeçalho com os atalhos. A ajuda também traz **De quando são os dados**: cada base com a fonte, a data em que foi baixada e o período.
 
 ### Ficha do município (`/api/geo/municipio/:codigo`)
 

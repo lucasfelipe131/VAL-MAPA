@@ -706,6 +706,7 @@ function htmlTopoMun(d) {
       <button type="button" class="btn small" data-m-nomes>Buscar nomes aqui</button>
       <button type="button" class="btn small ghost" data-m-rel>Relatório</button>
     </div>
+    <div class="im-fm-val"><b>Perguntar à VAL sobre ${esc(d.municipio)}</b><div>${ATALHOS_MUN.map(a => `<button type="button" class="im-chip" data-m-val="${a.id}" title="${esc(a.dica)}">${esc(a.rotulo)}</button>`).join('')}</div></div>
     ${SECOES.map(s => `<section class="im-fm-sec" id="fm-${s.id}" aria-busy="true"><h3>${s.titulo}</h3><div class="im-fm-corpo" data-fm-corpo="${s.id}">${esqueleto()}</div></section>`).join('')}`
 }
 async function carregarParteMun(code, parte, seq) {
@@ -721,6 +722,14 @@ async function carregarParteMun(code, parte, seq) {
     alvos.forEach(id => pintar(id, `<div class="im-fm-erro"><span>${esc(e.message || 'Não foi possível carregar agora.')}</span><button type="button" class="btn small" data-fm-repetir="${parte || 'local'}">Tentar de novo</button></div>`))
   }
 }
+// atalhos da ficha do município: a pergunta pronta para a VAL (radar, mercado, pivôs, crédito, maiores)
+const ATALHOS_MUN = [
+  { id: 'radar', rotulo: 'Radar de oportunidades', dica: 'Quem visitar primeiro: nota com potencial, crédito vencendo, pivô e grão disputado', frase: m => `radar de oportunidades em ${m}` },
+  { id: 'mercado', rotulo: 'Quem compra o grão', dica: 'Fatia de cada empresa no grão do município (modelo de gravidade)', frase: m => `quem domina o grão em ${m}` },
+  { id: 'maiores', rotulo: 'Maiores fora da carteira', dica: 'Os produtores da base de maior potencial que não são clientes', frase: m => `maiores produtores de ${m} que não são clientes` },
+  { id: 'credito', rotulo: 'Crédito vencendo', dica: 'Crédito rural vencendo nos próximos 90 dias (Banco Central)', frase: m => `crédito vencendo nos próximos 90 dias em ${m}` },
+  { id: 'pivos', rotulo: 'Pivôs', dica: 'Pivôs centrais com potencial irrigado, dono e outorga', frase: m => `pivôs em ${m}` }
+]
 function cliqueFichaMun(e) {
   const code = I.fmCod, d = code && dadosMunicipio(code), map = V.state.map
   if (e.target.closest('[data-fm-fechar]')) return fecharFichaMun()
@@ -732,6 +741,8 @@ function cliqueFichaMun(e) {
   if (e.target.closest('[data-m-prospectos]')) { window.valPesquisa?.mostrarMunicipio(code); if (innerWidth <= 900) fecharFichaMun(); return }
   const emp = e.target.closest('[data-m-empresa]')
   if (emp) return window.valPesquisa?.abrirEmpresa(emp.dataset.mEmpresa)
+  const at = e.target.closest('[data-m-val]')
+  if (at) { const a = ATALHOS_MUN.find(x => x.id === at.dataset.mVal); if (a && window.valPesquisa?.perguntar) { fecharFichaMun(); window.valPesquisa.perguntar(a.frase(d.municipio)) } return }
   if (e.target.closest('[data-m-rel]')) return window.open(`/relatorio.html?municipio=${encodeURIComponent(d.municipio)}`, '_blank', 'noopener')
   if (e.target.closest('[data-m-imoveis]')) {
     window.valGeo.ligarCamada(true)
@@ -1093,12 +1104,14 @@ function ajuda() {
         ${linha(['R'], 'Liga ou desliga os produtores da base (pins com filtros)')}
         ${linha(['C'], 'Liga ou desliga as glebas do crédito rural (Banco Central)')}
         ${linha(['O'], 'Liga ou desliga as outorgas de água (ANA)')}
+        ${linha(['V'], 'Liga ou desliga os pivôs centrais (ANA e MapBiomas)')}
         ${linha(['Q'], 'VAL: pergunte em português sobre a base')}
         ${linha(['S'], 'Troca mapa e satélite')}
         ${linha(['Esc'], 'Fecha menus e fichas')}
         ${linha(['Clique direito'], 'Menu do ponto (no celular, segure o dedo)')}
         ${linha(['Ctrl', 'clique'], 'Seleciona vários imóveis de uma vez')}
       </ul>
+      <details class="im-ajuda-dados"><summary>De quando são os dados</summary><ul data-fontes><li>Carregando…</li></ul></details>
       <div class="im-ajuda-acoes"><button type="button" class="btn small" data-tour>Rever o tour</button><button type="button" class="btn small primary" data-fechar>Entendi</button></div>
     </div>`
   const fechar = () => { d.remove(); document.removeEventListener('keydown', tecla, true) }
@@ -1110,6 +1123,12 @@ function ajuda() {
   document.addEventListener('keydown', tecla, true)
   document.body.append(d)
   d.querySelector('[data-fechar].primary').focus()
+  // a fonte e a data de cada base (/api/geo/fontes)
+  V.api('/api/geo/fontes').then(r => {
+    const ul = d.querySelector('[data-fontes]'); if (!ul) return
+    const dataBr = s => (s ? s.split('-').reverse().join('/') : '—')
+    ul.innerHTML = (r.itens || []).map(x => `<li><b>${esc(x.base)}</b><span>${esc(dataBr(x.data))}${x.referencia ? ` · ${esc(x.referencia)}` : ''}</span><small>${esc(x.fonte)}${x.detalhe ? ` · ${esc(x.detalhe)}` : ''}</small></li>`).join('') || '<li>Sem informação agora.</li>'
+  }).catch(() => { const ul = d.querySelector('[data-fontes]'); if (ul) ul.innerHTML = '<li>Indisponível agora.</li>' })
 }
 const PASSOS = [
   { alvo: '.im-busca', titulo: 'Busca única', texto: 'Digite o nome de um produtor do VAL, um município, o nome que aparece no registro do imóvel, uma matrícula ou uma coordenada. O mapa voa até o resultado. Atalho: tecla /.' },

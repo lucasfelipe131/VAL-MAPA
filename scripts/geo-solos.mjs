@@ -17,7 +17,8 @@ const dirGeo = path.join(raiz, 'data', 'geo')
 const args = process.argv.slice(2)
 const pasta = args.find(a => !a.startsWith('--') && fs.existsSync(path.join(a, 'pedo_area.shp')))
 if (!pasta) { console.error('Uso: node scripts/geo-solos.mjs <pasta com pedo_area.shp> [--versao 2026]'); process.exit(1) }
-const versao = args[args.indexOf('--versao') + 1] || '2026'
+// sem --versao, indexOf dá -1 e args[0] seria a pasta: só lê o valor quando a opção existe
+const iVersao = args.indexOf('--versao'), versao = (iVersao >= 0 && args[iVersao + 1]) || '2026'
 const t0 = Date.now(), seg = () => `${Math.round((Date.now() - t0) / 1000)} s`
 
 // grade do MapBiomas (mesma do raster de cobertura)

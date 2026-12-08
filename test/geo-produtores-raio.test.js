@@ -501,6 +501,24 @@ test('radar de oportunidades: nota com crédito vencendo, pivô novo e grão dis
   assert.match(pdf, /<h1>Radar de oportunidades: São Luiz Gonzaga<\/h1>/); assert.match(pdf, /Por que visitar/)
 })
 
+test('de quando são os dados: cada base com fonte e data, na rota e pela VAL', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const anel = (x, y) => [x - 0.003, y - 0.003, x + 0.003, y - 0.003, x + 0.003, y + 0.003, x - 0.003, y + 0.003, x - 0.003, y - 0.003]
+  fs.writeFileSync(path.join(dir, 'pivos-rs.json.gz'), zlib.gzipSync(JSON.stringify({ fonte: 'teste', fontes: ['ANA e INPE 2022 (teste)'], geradoEm: '2026-12-08T10:00:00Z', ultimoLevantamento: 2025, ativoDesde: 2022, pivos: [[-54.955, -28.455, 80, SLG, 2025, 2025, anel(-54.955, -28.455), 'mb', '', 1]] })))
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  const d = (await chamar(geo, 'GET', '/api/geo/fontes')).body
+  const imo = d.itens.find(x => x.base === 'Imóveis rurais (CAR e SIGEF)')
+  assert.equal(imo.data, '2026-11-19'); assert.match(imo.detalhe, /2 CARs e 3 parcelas SIGEF/)
+  const pv = d.itens.find(x => x.base === 'Pivôs centrais'); assert.equal(pv.data, '2026-12-08'); assert.equal(pv.referencia, 'até 2025')
+  assert.ok(d.itens.some(x => x.base === 'Armazéns'), 'armazéns da CONAB do teste')
+  const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  for (const q of ['De quando são os dados?', 'os dados estão atualizados?', 'qual a fonte dos dados?']) {
+    const a = await perguntar(q)
+    assert.match(a.resposta, /\*\*De quando são os dados do Geomap\*\*/, q); assert.match(a.resposta, /\*\*Imóveis rurais \(CAR e SIGEF\)\*\*: 19\/11\/2026/)
+  }
+  assert.doesNotMatch((await perguntar('radar de oportunidades em São Luiz Gonzaga')).resposta, /De quando são os dados/)
+})
+
 test('onde ficam as unidades dos concorrentes: pelo nome, sem nome (município ou raio) e o que não é unidade', async () => {
   const { dir, store } = montar(); await store.migrate()
   const geo = createGeoIntel({ dataDir: dir, store, domainError })
