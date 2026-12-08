@@ -2049,6 +2049,139 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       modelo: { alcanceKm: ORIGEM_ALCANCE, distanciaMinimaKm: ORIGEM_DMIN, potencial: 'safra média', fonte: 'armazéns da CONAB (SICARM) e potencial dos imóveis pela lavoura do satélite e o IBGE' } }
   }
 
+  // ---------------------------------------------------------------------------------------------
+  // Radar de oportunidades: os produtores da base de uma região (municípios, ou um raio em volta de uma unidade, de um
+  // armazém ou de todas as unidades de uma empresa), sem os clientes do VAL, com uma nota de 0 a 100 que soma sinais
+  // da base, cada um com o motivo por extenso:
+  //   potencial (safra média) · crédito rural vencendo (vai precisar vender grão) · pivô novo ou irrigação · grão
+  //   disputado (nenhuma empresa domina o imóvel; com empresa, o grão que hoje vai para as outras) · distância
+  // Alerta socioambiental crítico tira pontos (e o motivo avisa). É triagem para a visita, não promessa de compra.
+  // ---------------------------------------------------------------------------------------------
+  const RADAR_DIAS = 120, RADAR_POT_MIN = 200
+  // pivôs por imóvel (o centro do pivô dentro do CAR/parcela): calculado uma vez por base
+  function pivosPorImovel() {
+    const d = pivosBase(); if (!d) return new Map()
+    if (d.porImovel && d.porImovelBase === carregar()) return d.porImovel
+    const m = new Map()
+    d.pivos.forEach((p, i) => { for (const x of buscarPonto(p[0], p[1], 0.05).dentro) { const l = m.get(x.r.id) || []; l.push(i); m.set(x.r.id, l) } })
+    d.porImovel = m; d.porImovelBase = carregar()
+    return m
+  }
+  // chance de cada empresa receber o grão de um ponto (modelo de gravidade), por célula de ~2 km
+  const chancesCache = new Map()
+  function chancesNoPonto(pt) {
+    const A = armazensTodos(), C = armazensComNome(), CEL = 0.02, gx = Math.floor(pt[0] / CEL), gy = Math.floor(pt[1] / CEL), k = `${gx}|${gy}`
+    if (chancesCache.has(k)) return chancesCache.get(k)
+    const pc = [(gx + 0.5) * CEL, (gy + 0.5) * CEL], m = ORIGEM_ALCANCE / 110.57, mx = ORIGEM_ALCANCE / (111.32 * Math.cos(pc[1] * Math.PI / 180))
+    let soma = 0; const por = new Map()
+    for (const j of armazensNaCaixa([pc[0] - mx, pc[1] - m, pc[0] + mx, pc[1] + m])) {
+      const a = A[j], dd = kmReta(pc, [a[1], a[0]]); if (dd > ORIGEM_ALCANCE) continue
+      const w = (a[2] || 0) / Math.max(ORIGEM_DMIN, dd) ** 2; if (!(w > 0)) continue
+      soma += w; por.set(C[j].chave, (por.get(C[j].chave) || 0) + w)
+    }
+    const l = soma ? [...por].map(([ch, w]) => [ch, w / soma]).sort((x, y) => y[1] - x[1]) : []
+    if (chancesCache.size > 200000) chancesCache.clear()
+    chancesCache.set(k, l)
+    return l
+  }
+  async function radarOportunidades(f = {}) {
+    const b = carregar(), ctx = await clientes(), P = prospectos(), C = armazensComNome()
+    const limite = Math.min(300, Math.max(1, Number(f.limite) || 40)), potMin = Math.max(0, Number(f.potMin) || RADAR_POT_MIN)
+    let centros = null, km = 0, cods = null, escopo = '', foco = null
+    if (f.lugar) {
+      km = Math.min(100, Math.max(5, Number(f.km) || 30))
+      const r = await centrosDoPedido({ lugar: f.lugar, municipio: f.municipio || '' })
+      centros = r.centros
+      escopo = centros.length > 1 ? `${km} km das ${centros.length} unidades de ${centros[0].nome}` : `${km} km de ${centros[0].nome}${centros[0].municipio ? ` (${centros[0].municipio})` : ''}`
+      if (centros[0].tipo === 'armazem' && centros[0].empresa) foco = { chave: centros[0].empresa, nome: centros[0].nome }
+    } else {
+      const lista = Array.isArray(f.municipios) ? f.municipios : String(f.municipios || f.municipio || '').split(',').map(s => s.trim()).filter(Boolean)
+      cods = new Set(lista.map(m => codigoDe(b, m)).filter(cd => b.cab.municipios[cd]))
+      if (!cods.size) throw domainError('Diga a região: os municípios ("radar de oportunidades em São Luiz Gonzaga") ou um raio ("oportunidades a 40 km da C.Vale de Júlio de Castilhos").', 422)
+      escopo = [...cods].map(cd => b.cab.municipios[cd]).join(', ')
+    }
+    if (f.empresa && !foco) { const e = await chaveDaEmpresa(String(f.empresa)); if (e) foco = e }
+    const pertoDe = pt => { let d = Infinity, ci = -1; for (let i = 0; i < (centros || []).length; i++) { const x = kmReta(centros[i].ponto, pt); if (x < d) { d = x; ci = i } } return { d, ci } }
+    // candidatos: produtores da base com pino e potencial, na região, que ainda não são clientes
+    const cand = []; let clientesFora = 0
+    for (const p of P.lista) {
+      if (!p.ponto || !((p.potT || 0) >= potMin)) continue
+      let x = null
+      if (centros) { x = pertoDe(p.ponto); if (x.d > km) continue } else if (!cods.has(p.mun)) continue
+      if (ctx.clienteDe(p)) { clientesFora++; continue }
+      cand.push({ p, x })
+    }
+    const pots = cand.map(c => c.p.potT).sort((a, c) => a - c), ref = Math.max(500, pots[Math.floor(pots.length * 0.9)] || 0)
+    const cred = creditoBase(), hoje = hojeIso(), ate = maisDias(hoje, RADAR_DIAS), pivMap = pivosPorImovel(), PV = pivosBase()
+    const nomeEmp = ch => C.find(x => x.chave === ch)?.nome || ch
+    const tC = v => (v >= 1000 ? `${String(Math.round(v / 100) / 10).replace('.', ',')} mil t` : `${Math.round(v)} t`)
+    const rC = v => (v >= 1e6 ? `R$ ${String(Math.round(v / 1e5) / 10).replace('.', ',')} mi` : `R$ ${Math.round(v / 1000)} mil`)
+    const itens = cand.map(({ p, x }) => {
+      const motivos = [], pontos = {}
+      pontos.potencial = 35 * Math.min(1, Math.sqrt(p.potT / ref)); motivos.push(`~${tC(p.potT)} na safra média`)
+      // crédito rural nos CARs dele vencendo nos próximos meses (operação contada uma vez)
+      let credito = null
+      if (cred) {
+        const ops = new Map()
+        for (const id of p.areas) { const r = b.porId.get(id), car = r?.f === 'CAR' ? r.car : r?.lk ? b.porId.get(r.lk)?.car : ''; for (const o of (car && cred.porCar[normCar(car)]) || []) if (o[1] >= hoje && o[1] <= ate) ops.set(o[7], o) }
+        if (ops.size) {
+          const l = [...ops.values()].sort((a, c) => (a[1] < c[1] ? -1 : 1)), valor = l.reduce((s, o) => s + (o[5] || 0), 0), o0 = operacaoObj(l[0], cred)
+          credito = { valor: Math.round(valor), operacoes: l.length, vencimento: l[0][1], produto: o0.produto || o0.finalidade || '' }
+          pontos.credito = valor >= 300000 ? 20 : valor >= 100000 ? 14 : 8
+          motivos.push(`crédito de ${rC(valor)} vence a partir de ${l[0][1].split('-').reverse().join('/')}${credito.produto ? ` (${String(credito.produto).toLowerCase()})` : ''}`)
+        }
+      }
+      // pivôs nas áreas dele: novo desde o levantamento da ANA (MapBiomas) ou irrigado
+      let pivos = null
+      if (PV) {
+        const idx = [...new Set(p.areas.flatMap(id => pivMap.get(id) || []))].map(i => PV.pivos[i]).filter(pv => (pv[5] || 0) >= PV.ativoDesde)
+        if (idx.length) {
+          const novos = idx.filter(pv => pv[7] === 'mb')   // apareceu no MapBiomas depois do levantamento da ANA
+          pivos = { n: idx.length, ha: Math.round(idx.reduce((s, pv) => s + pv[2], 0)), novos: novos.length }
+          pontos.pivo = novos.length ? 15 : 8
+          motivos.push(novos.length ? `${novos.length === 1 ? 'pivô novo' : `${novos.length} pivôs novos`} desde 2022 (investindo em irrigação)` : `irrigado: ${pivos.n === 1 ? '1 pivô' : `${pivos.n} pivôs`}, ${pivos.ha} ha`)
+        }
+      }
+      // grão disputado no ponto dele
+      const ch = chancesNoPonto(p.ponto), lider = ch[0] ? { empresa: ch[0][0], nome: nomeEmp(ch[0][0]), pct: Math.round(ch[0][1] * 1000) / 10 } : null
+      let fatiaFoco = null
+      if (foco) {
+        fatiaFoco = Math.round((ch.find(([k]) => k === foco.chave)?.[1] || 0) * 1000) / 10
+        pontos.disputa = 15 * (1 - fatiaFoco / 100)
+        const outra = ch.find(([k]) => k !== foco.chave)
+        if (fatiaFoco < 50) motivos.push(`~${Math.round(100 - fatiaFoco)}% do grão dele tende a ir para outras empresas${outra ? ` (${nomeEmp(outra[0])} ${Math.round(outra[1] * 100)}%)` : ''}`)
+      } else if (lider) {
+        pontos.disputa = 15 * (1 - lider.pct / 100)
+        if (lider.pct < 35) motivos.push(`grão disputado: a empresa mais forte perto (${lider.nome}) leva só ${String(lider.pct).replace('.', ',')}%`)
+      }
+      // distância até o centro do pedido (raio) ou a unidade da empresa em foco mais perto
+      let distKm = null, distRef = ''
+      if (centros) { distKm = Math.round(x.d * 10) / 10; distRef = centros[x.ci]?.nome || ''; pontos.distancia = 10 * Math.max(0, 1 - x.d / km) }
+      if (distKm != null && distKm <= km / 3) motivos.push(`a ${String(distKm).replace('.', ',')} km de ${distRef}`)
+      if (p.risco === 'critico') { pontos.risco = -25; motivos.push('alerta socioambiental crítico (EUDR): confira antes de comprar') }
+      const max = 35 + (cred ? 20 : 0) + (PV ? 15 : 0) + 15 + (centros ? 10 : 0)
+      const nota = Math.max(0, Math.min(100, Math.round(Object.values(pontos).reduce((s, v) => s + v, 0) / max * 100)))
+      return { ref: 'p', id: p.id, nome: p.nome, tipo: p.tipo, municipio: b.cab.municipios[p.mun] || '', codigoIbge: p.mun, ponto: p.ponto, potencialT: Math.round(p.potT), areaHa: Math.round(p.areaHa || 0), armazemT: p.armazemT || 0,
+        nota, motivos, credito, pivos, lider, fatiaFoco, km: distKm, centro: distRef, risco: p.risco, pontos: Object.fromEntries(Object.entries(pontos).map(([k, v]) => [k, Math.round(v * 10) / 10])) }
+    }).sort((x, y) => y.nota - x.nota || y.potencialT - x.potencialT)
+    const top = itens.slice(0, limite)
+    // roteiro com os 8 primeiros: sai do centro do pedido, da unidade da empresa em foco ou da nossa unidade mais perto
+    const nossas = (await store.all('unidades')).filter(u => u.tipo === 'val' && Number.isFinite(u.lat) && Number.isFinite(u.lng))
+    const semana = top.filter(x => x.ponto && x.risco !== 'critico').slice(0, 8)
+    let saida = centros ? { lat: centros[0].ponto[1], lng: centros[0].ponto[0], nome: centros[0].nome } : null
+    if (!saida && semana[0] && nossas.length) { const u = nossas.map(u => ({ u, d: kmReta(semana[0].ponto, [u.lng, u.lat]) })).sort((a, c) => a.d - c.d)[0]; if (u.d <= 100) saida = { lat: u.u.lat, lng: u.u.lng, nome: u.u.nome } }
+    if (!saida && semana[0]) saida = { lat: semana[0].ponto[1], lng: semana[0].ponto[0], nome: `região de ${semana[0].municipio}` }
+    const qs = saida && semana.length ? new URLSearchParams({ formato: 'pdf', tipo: 'roteiro', lat: String(saida.lat), lng: String(saida.lng), nome: saida.nome, km: '100', ids: semana.map(x => `p:${x.id}`).join(','), criterio: `radar de oportunidades (${escopo})` }) : null
+    const soma = (l, k) => Math.round(l.reduce((s, x) => s + (x[k] || 0), 0))
+    return {
+      escopo, km, centro: centros ? { nome: centros[0].nome, municipio: centros.length === 1 ? centros[0].municipio || '' : '', lat: centros[0].ponto[1], lng: centros[0].ponto[0], unidades: centros.length, ids: centros.map(c => c.id).filter(Boolean) } : null, foco,
+      total: { candidatos: itens.length, clientesFora, potencialT: soma(itens, 'potencialT'), comCredito: itens.filter(x => x.credito).length, creditoValor: Math.round(itens.reduce((s, x) => s + (x.credito?.valor || 0), 0)),
+        comPivo: itens.filter(x => x.pivos).length, comPivoNovo: itens.filter(x => x.pivos?.novos).length, criticos: itens.filter(x => x.risco === 'critico').length, potencialTopT: soma(top, 'potencialT') },
+      itens: top, roteiroUrl: qs ? `/api/geo/val/arquivo?${qs.toString()}` : '',
+      modelo: { potencialMinT: potMin, creditoDias: RADAR_DIAS, pesos: { potencial: 35, credito: 20, pivo: 15, disputa: 15, distancia: centros ? 10 : 0, alertaCritico: -25 } }
+    }
+  }
+
   // Plano de ação para atender os produtores da área de um concorrente: quem defender, quem conquistar, o que fazer,
   // quando (o crédito rural vencendo adianta a visita) e as metas. Prioridade A: nossos clientes na área dele;
   // B: grão dividido (chance do concorrente abaixo de 25%: numa região com muitos armazéns, ninguém passa muito disso)
@@ -2576,10 +2709,41 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     cabecalhoArquivo(response, formato, nomeArq)
     return response.end(corpo)
   }
+  // radar de oportunidades em arquivo: a lista com a nota, os motivos, o crédito, os pivôs e as coordenadas
+  async function enviarRadar(response, pd, formato) {
+    const d = await radarOportunidades({ municipios: pd.lugar ? '' : pd.municipio || '', municipio: pd.lugar ? pd.municipio || '' : '', lugar: pd.lugar || '', km: pd.km, empresa: pd.empresa || '', limite: 300 }), t = d.total
+    const titulo = `Radar de oportunidades: ${d.escopo}`, subtitulo = `Produtores da base que ainda não são clientes do VAL, pela nota de 0 a 100${d.foco ? ` · referência: ${d.foco.nome}` : ''}`
+    const resumo = `${t.candidatos} produtores com pelo menos ${d.modelo.potencialMinT} t na safra média (${t.clientesFora} clientes do VAL ficaram de fora), ${tBr(t.potencialT)} somados. ${t.comCredito} têm crédito rural vencendo nos próximos ${d.modelo.creditoDias} dias (${realBr(t.creditoValor)}), ${t.comPivo} têm pivô (${t.comPivoNovo} com pivô novo desde 2022)${t.criticos ? `, ${t.criticos} têm alerta socioambiental crítico` : ''}.`
+    const notas = ['Nota: potencial da safra média (até 35 pontos), crédito rural vencendo (até 20: vai precisar vender grão), pivô novo ou irrigação (até 15), grão disputado pelo modelo de gravidade (até 15: nenhuma empresa domina o imóvel; com empresa de referência, o grão que hoje tende a ir para as outras) e distância ao centro do pedido (até 10, só no raio). Alerta socioambiental crítico tira 25.',
+      'Nomes são pistas de cadastros públicos (SIGEF, CONAB, CNPJ, outorga): confirme com o produtor. É triagem para a visita, não promessa de compra.']
+    const nomeArq = `val-radar-${slugArq(d.escopo)}-${new Date().toISOString().slice(0, 10)}`
+    const linhas = d.itens.map((x, i) => ({ pos: i + 1, nota: x.nota, nome: x.nome, tipo: x.tipo === 'empresa' ? 'empresa' : 'pessoa', municipio: x.municipio, potencialT: x.potencialT, areaHa: x.areaHa, motivos: x.motivos.join('; '),
+      credTxt: x.credito ? `${realBr(x.credito.valor)} a partir de ${dataBr(x.credito.vencimento)}` : '', pivTxt: x.pivos ? `${x.pivos.n} (${x.pivos.ha} ha)${x.pivos.novos ? `, ${x.pivos.novos} novo${x.pivos.novos > 1 ? 's' : ''}` : ''}` : '',
+      liderTxt: x.lider ? `${x.lider.nome} ${String(x.lider.pct).replace('.', ',')}%` : '', fatiaFoco: x.fatiaFoco, km: x.km, lat: x.ponto ? Math.round(x.ponto[1] * 1e6) / 1e6 : null, lng: x.ponto ? Math.round(x.ponto[0] * 1e6) / 1e6 : null, mapa: x.ponto ? linkMapa(x.ponto[1], x.ponto[0]) : '' }))
+    const cols = [{ titulo: '#', chave: 'pos', tipo: 'numero', largura: 5 }, { titulo: 'Nota', chave: 'nota', tipo: 'numero', largura: 6 }, { titulo: 'Produtor (pista)', chave: 'nome', largura: 34 }, { titulo: 'Tipo', chave: 'tipo', largura: 9 }, { titulo: 'Município', chave: 'municipio', largura: 20 },
+      { titulo: 'Potencial safra média (t)', chave: 'potencialT', tipo: 'numero', largura: 13 }, { titulo: 'Área (ha)', chave: 'areaHa', tipo: 'numero', largura: 10 }, { titulo: 'Por que visitar', chave: 'motivos', largura: 70 }, { titulo: `Crédito vencendo (${d.modelo.creditoDias} dias)`, chave: 'credTxt', largura: 28 },
+      { titulo: 'Pivôs', chave: 'pivTxt', largura: 16 }, { titulo: 'Empresa mais forte perto', chave: 'liderTxt', largura: 34 }, ...(d.foco ? [{ titulo: `Fatia ${d.foco.nome.split(' ')[0]} (%)`, chave: 'fatiaFoco', tipo: 'numero', largura: 10 }] : []),
+      ...(d.centro ? [{ titulo: 'Distância (km)', chave: 'km', tipo: 'numero', largura: 10 }] : []), { titulo: 'Latitude', chave: 'lat', tipo: 'numero', largura: 11 }, { titulo: 'Longitude', chave: 'lng', tipo: 'numero', largura: 11 }, { titulo: 'Google Maps', chave: 'mapa', tipo: 'link', largura: 40 }]
+    if (formato === 'pdf') {
+      cabecalhoArquivo(response, 'pdf')
+      const colsPdf = [{ titulo: 'Nota', chave: 'nota', tipo: 'numero' }, { titulo: 'Produtor', chave: 'nome' }, { titulo: 'Município', chave: 'municipio' }, { titulo: 'Potencial (t)', chave: 'potencialT', tipo: 'numero' }, { titulo: 'Por que visitar', chave: 'motivos' }, { titulo: 'Mapa', chave: 'mapa', tipo: 'link' }]
+      return response.end(paginaPdf({ titulo, subtitulo, resumo,
+        kpis: [['Produtores', t.candidatos], ['Potencial somado', tBr(t.potencialT)], ['Com crédito vencendo', t.comCredito], ['Com pivô', t.comPivo], ['Clientes fora', t.clientesFora]],
+        secoes: d.roteiroUrl ? [{ titulo: 'Roteiro', links: [{ rotulo: 'Roteiro com os 8 primeiros (PDF)', url: d.roteiroUrl }] }] : [],
+        tituloTabela: `Oportunidades (${linhas.length})`, colunas: colsPdf, linhas: linhas.slice(0, 80), notas }))
+    }
+    let corpo
+    if (formato === 'csv') corpo = planilhaCsv({ colunas: cols, linhas })
+    else corpo = planilhaXlsx({ abas: [{ titulo: 'Oportunidades', colunas: cols, linhas },
+      { titulo: 'Resumo', colunas: COLS_PAR, linhas: [{ secao: true, item: titulo, valor: subtitulo }, { item: 'Resumo', valor: resumo }, ...(d.roteiroUrl ? [{ item: 'Roteiro', valor: 'Peça o roteiro com os 8 primeiros na VAL ou no botão da resposta.' }] : []), { secao: true, item: 'Notas', valor: '' }, ...notas.map(n => ({ item: '', valor: n }))] }] })
+    cabecalhoArquivo(response, formato, nomeArq)
+    return response.end(corpo)
+  }
   async function enviarArquivoVal(response, sp) {
     const pd = Object.fromEntries(sp), formato = ['xlsx', 'csv', 'pdf'].includes(pd.formato) ? pd.formato : 'xlsx'
     if (pd.tipo === 'mercado') return enviarMercado(response, pd, formato)
     if (pd.tipo === 'mercado-rs') return enviarMercadoRS(response, pd, formato)
+    if (pd.tipo === 'radar') return enviarRadar(response, pd, formato)
     if (pd.tipo === 'unidades') return enviarUnidades(response, pd, formato)
     if (pd.tipo === 'pivos') return enviarPivos(response, pd, formato)
     if (pd.tipo === 'concorrente') return enviarConcorrente(response, pd, formato)
@@ -2899,7 +3063,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     produtoresRaio: e => produtoresRaioIA(e), raioLugar: e => raioLugarIA(e), produtoresBase: e => produtoresBaseIA(e), produtoresVal: e => produtoresValIA(e),
     lugares: e => lugaresIA(e), matricula: e => matriculaIA(e), buscarNome: e => buscarNomeGeral(e), referencias: e => referencias(e),
     ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e), vencimentos: e => vencimentosCredito(e), pivos: e => pivosNaArea(e), origem: e => origemDoGrao(e), concorrente: e => analiseConcorrente(e), armazensArea: e => armazensDaArea(e),
-    unidadesDasEmpresas: e => unidadesDasEmpresas(e.nomes || [], e.municipio || ''), mercado: e => destinoDoGrao(e), mercadoRS: e => mercadoRS(e)
+    unidadesDasEmpresas: e => unidadesDasEmpresas(e.nomes || [], e.municipio || ''), mercado: e => destinoDoGrao(e), mercadoRS: e => mercadoRS(e), radar: e => radarOportunidades(e)
   } })
   const motorDaVal = () => (motorIA || (clienteIA ? 'claude' : process.env.VAL_IA_MOTOR === 'claude' ? 'claude' : 'local')) === 'claude' && ia.status().disponivel ? 'claude' : 'local'
   // lugares pelos IDs da IA: u:<cadastro>, a:<armazém da CONAB>, m:<município>
@@ -3080,6 +3244,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     if (rota === 'destino-grao' && method === 'GET') return json(response, 200, await destinoDoGrao(Object.fromEntries(url.searchParams)))
     // mercado do RS por município (líder, concentração) e a fatia de uma empresa em cada um: ?empresa=
     if (rota === 'mercado-rs' && method === 'GET') return json(response, 200, await mercadoRS(Object.fromEntries(url.searchParams)))
+    // radar de oportunidades: ?(municipio= | lugar=&km=)&empresa=&potMin=&limite=
+    if (rota === 'radar' && method === 'GET') return json(response, 200, await radarOportunidades(Object.fromEntries(url.searchParams)))
     // análise de concorrente com o plano de ação: ?lugar=&municipio=&km=
     if (rota === 'concorrente' && method === 'GET') { const a = await analiseConcorrente(Object.fromEntries(url.searchParams)); return json(response, 200, { ...a.o, plano: { ...a.plano, itens: a.plano.itens.slice(0, 200) }, roteiroUrl: a.roteiroUrl }) }
     // crédito rural vencendo: ?de=&ate=&(municipio= | lugar=&km= | lat=&lng=&km= | carteira=1)&nc=1&cli=1&finalidade=&produto=&ord=data

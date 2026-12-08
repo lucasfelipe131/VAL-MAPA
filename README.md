@@ -389,6 +389,33 @@ Grava `data/geo/pivos-rs.json.gz`. Cada pivô: centro, hectares, município, pri
 
 **A VAL** diz quantos pivôs são novos desde 2022 e marca cada um ("novo, MapBiomas"); o Excel traz as colunas Ativo, Visto pelo MapBiomas, Fonte do desenho e Safra.
 
+### Radar de oportunidades (`GET /api/geo/radar`)
+
+É a lista de quem visitar primeiro numa região: os produtores da base com pino e pelo menos 200 t na safra média que **ainda não são clientes do VAL** (os clientes saem e são contados à parte). Cada um tem uma **nota de 0 a 100** e o motivo de cada ponto por extenso:
+
+| Sinal | Pontos | De onde vem |
+| --- | --- | --- |
+| Potencial | até 35 | safra média dos imóveis, relativa ao 90º percentil da região |
+| Crédito rural vencendo nos próximos 120 dias | 8, 14 ou 20 (acima de R$ 100 mil e de R$ 300 mil) | SICOR nos CARs dele, operação contada uma vez; vai precisar vender grão |
+| Pivô | 15 se novo desde 2022 (MapBiomas), 8 se só irrigado | pivôs com o centro nas áreas dele |
+| Grão disputado | até 15 | modelo de gravidade no ponto dele: quanto menos a empresa mais forte leva, mais pontos. Com empresa de referência, o quanto do grão dele tende a ir para as outras |
+| Distância | até 10 | só no raio: mais perto do centro, mais pontos |
+| Alerta socioambiental crítico | −25 | o motivo avisa para conferir antes de comprar (EUDR) |
+
+A nota é a soma dividida pelo máximo possível naquele pedido (sem raio, a distância não entra).
+
+- **Pedido:** `municipio=A,B` ou `lugar=&municipio=&km=`. O lugar pode ser uma unidade, um armazém ou uma empresa; empresa sem município pega todas as unidades e vira a referência. Também aceita `empresa=` (referência), `potMin=` e `limite=`.
+- **Resposta:** os totais (candidatos, clientes fora, potencial, quantos têm crédito vencendo, pivô ou pivô novo, quantos têm alerta crítico), os itens com a nota, os motivos e os pontos de cada sinal, e `roteiroUrl`.
+- **Roteiro:** `roteiroUrl` monta o roteiro com os 8 primeiros sem alerta crítico. Sai do centro do pedido ou da nossa unidade mais perto.
+- **VAL:**
+  - "radar de oportunidades em São Luiz Gonzaga";
+  - "quem visitar primeiro em Tupanciretã para a C.Vale" (empresa de referência);
+  - "oportunidades a 40 km da C.Vale de Júlio de Castilhos" (raio de uma unidade).
+
+  A resposta traz os 10 primeiros com os motivos, os pinos de 25 no mapa e os botões Excel, PDF e Roteiro dos 8 primeiros.
+- **Arquivos:** `tipo=radar` gera Excel (abas Oportunidades e Resumo, com coordenadas e link do Google Maps) e PDF.
+- **Base real:** em São Luiz Gonzaga são 48 produtores fora da carteira, com 38 mil t. 13 têm crédito vencendo (R$ 7,6 mi) e 23 têm pivô (8 novos). O primeiro tem R$ 800 mil vencendo em fevereiro e 6 pivôs. Na primeira chamada leva cerca de 15 s, porque liga os pivôs aos imóveis; depois, menos de 0,1 s.
+
 ### Crédito rural vencendo (`GET /api/geo/credito-vencendo`)
 
 Custeio de soja que vence em junho é produtor que vai vender grão ou renegociar: hora de visitar. Pergunte à VAL "quem tem custeio de soja vencendo até junho a 30 km da Cotrijal em Não-Me-Toque", "vencimentos de crédito dos meus clientes nos próximos 6 meses" ou "crédito vencendo em maio em Cruz Alta".
