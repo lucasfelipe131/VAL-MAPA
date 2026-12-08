@@ -444,6 +444,8 @@ const totalNoMapa = it => ['i', 'p', 'v', 'u', 'contornos'].reduce((s, t) => s +
 const COR_LUGAR = { val: ['#0b2b27', '#c8f25e'], concorrente: ['#7a1f1f', '#ff8a7a'], armazem: ['#4f2d94', '#d9c8ff'], municipio: ['#0b2b27', '#ffffff'], ponto: ['#0b2b27', '#ffffff'] }
 function marcarNoMapa(it, { voar = false } = {}) {
   const map = V.state.map
+  // resposta sobre o mercado do RS: abre o panorama no modo pedido (líder ou a fatia da empresa)
+  if (voar && it.mapa?.panorama?.metrica === 'mercado') window.valImersivo?.mercado?.(it.mapa.panorama)
   if (!map.getPane('imIA')) { map.createPane('imIA'); map.getPane('imIA').style.zIndex = 398 }
   P.ia.rend ||= L.svg({ pane: 'imIA', padding: 0.3 })
   P.ia.camada ||= L.layerGroup().addTo(map)

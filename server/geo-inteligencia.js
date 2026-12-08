@@ -1958,6 +1958,97 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       empresas, porMunicipio, destaque, modelo: { alcanceKm: alcance, distanciaMinimaKm: ORIGEM_DMIN, potencial: 'safra média' } }
   }
 
+  // Mercado do RS: o mesmo modelo de gravidade para todos os imóveis do estado, somado por município e por empresa.
+  // Conta uma vez por base carregada (células de ~2 km, ~65 mil com lavoura): quem lidera cada município, a
+  // concentração, e a fatia de qualquer empresa em cada município (o mapa "onde a C.Vale é forte").
+  let mercadoRsCache = null
+  function mercadoRsBase() {
+    const b = carregar(), A = armazensTodos()
+    if (mercadoRsCache?.base === b && mercadoRsCache.armazens === A) return mercadoRsCache
+    const C = armazensComNome(), alcance = ORIGEM_ALCANCE, CEL = 0.02, t0 = Date.now()
+    const celulas = new Map()
+    for (const r of b.imoveis) {
+      if (r.dup || !r.c || !(r.pot?.med > 0)) continue
+      const gx = Math.floor(r.c[0] / CEL), gy = Math.floor(r.c[1] / CEL), k = gx * 100000 + gy
+      let c = celulas.get(k); if (!c) { c = { gx, gy, porMun: new Map() }; celulas.set(k, c) }
+      c.porMun.set(r.mun, (c.porMun.get(r.mun) || 0) + r.pot.med)
+    }
+    const munEmp = new Map(), totMun = new Map(), semArm = new Map(), info = new Map(), empT = new Map()
+    for (const c of celulas.values()) {
+      const pc = [(c.gx + 0.5) * CEL, (c.gy + 0.5) * CEL], m = alcance / 110.57, mx = alcance / (111.32 * Math.cos(pc[1] * Math.PI / 180))
+      let soma = 0; const porChave = new Map()
+      for (const j of armazensNaCaixa([pc[0] - mx, pc[1] - m, pc[0] + mx, pc[1] + m])) {
+        const a = A[j], d = kmReta(pc, [a[1], a[0]]); if (d > alcance) continue
+        const w = (a[2] || 0) / Math.max(ORIGEM_DMIN, d) ** 2; if (!(w > 0)) continue
+        soma += w; const ch = C[j].chave; porChave.set(ch, (porChave.get(ch) || 0) + w)
+        if (!info.has(ch)) info.set(ch, { nome: C[j].nome, dono: ROT_DONO[a[4]] || 'Empresa', unidades: new Set() })
+        info.get(ch).unidades.add(j)
+      }
+      for (const [mun, t] of c.porMun) {
+        totMun.set(mun, (totMun.get(mun) || 0) + t)
+        if (!soma) { semArm.set(mun, (semArm.get(mun) || 0) + t); continue }
+        let me = munEmp.get(mun); if (!me) munEmp.set(mun, me = new Map())
+        for (const [ch, w] of porChave) { const v = w / soma * t; me.set(ch, (me.get(ch) || 0) + v); empT.set(ch, (empT.get(ch) || 0) + v) }
+      }
+    }
+    // cada município: as empresas pela fatia, o líder e o HHI
+    const r1 = v => Math.round(v * 10) / 10
+    const municipios = new Map()
+    for (const [mun, t] of totMun) {
+      const l = [...(munEmp.get(mun) || new Map())].sort((x, y) => y[1] - x[1])
+      const comArm = t - (semArm.get(mun) || 0)
+      municipios.set(mun, { t, semArmazemT: semArm.get(mun) || 0, ranking: l, hhi: comArm > 0 ? Math.round(l.reduce((s, [, v]) => s + (v / comArm * 100) ** 2, 0)) : 0 })
+    }
+    const lidera = new Map(); for (const x of municipios.values()) if (x.ranking[0]) lidera.set(x.ranking[0][0], (lidera.get(x.ranking[0][0]) || 0) + 1)
+    const totalRS = [...totMun.values()].reduce((s, v) => s + v, 0)
+    const empresasRs = [...empT].map(([ch, t]) => ({ empresa: ch, nome: info.get(ch).nome, dono: info.get(ch).dono, t, pct: totalRS ? r1(t / totalRS * 100) : 0, municipiosLider: lidera.get(ch) || 0, unidades: info.get(ch).unidades.size,
+      capacidadeT: Math.round([...info.get(ch).unidades].reduce((s, j) => s + (A[j][2] || 0), 0)) }))
+      .sort((x, y) => y.municipiosLider - x.municipiosLider || y.t - x.t)
+    mercadoRsCache = { base: b, armazens: A, municipios, empresasRs, totalRS, ms: Date.now() - t0, geradoEm: new Date().toISOString() }
+    console.log(`Mercado do RS: ${municipios.size} municípios, ${empresasRs.length} empresas, ${celulas.size} células em ${mercadoRsCache.ms} ms`)
+    return mercadoRsCache
+  }
+  // a empresa pedida pelo nome (sigla, marca ou parte do nome), como nas outras consultas de armazém
+  async function chaveDaEmpresa(nome) {
+    if (!nome) return null
+    const achados = await buscarLugares({ nome }, 50).catch(() => [])
+    const a = achados.find(x => x.empresa)
+    return a ? { chave: a.empresa, nome: a.nome } : null
+  }
+  async function mercadoRS(f = {}) {
+    const b = carregar(), M = mercadoRsBase(), r0 = v => Math.round(v), r1 = v => Math.round(v * 10) / 10
+    const pctDe = (v, t) => (t > 0 ? r1(v / t * 100) : 0)
+    let foco = null
+    if (f.empresa) {
+      const e = await chaveDaEmpresa(String(f.empresa))
+      foco = e ? { busca: String(f.empresa), ...e } : { busca: String(f.empresa), naoAchada: true }
+    }
+    const nomeDe = ch => M.empresasRs.find(e => e.empresa === ch)?.nome || ch
+    const itens = [...M.municipios].map(([cod, x]) => {
+      const com = x.t - x.semArmazemT
+      const top = x.ranking.slice(0, 3).map(([ch, v]) => ({ empresa: ch, nome: nomeDe(ch), pct: pctDe(v, x.t), t: r0(v) }))
+      const it = { codigoIbge: cod, municipio: b.cab.municipios[cod] || cod, t: r0(x.t), semArmazemT: r0(x.semArmazemT), lider: top[0] || null, segundo: top[1] || null, top, hhi: x.hhi,
+        concentracao: x.hhi >= 2500 ? 'alta' : x.hhi >= 1500 ? 'moderada' : 'baixa', comArmazemPct: pctDe(com, x.t) }
+      if (foco?.chave) { const i = x.ranking.findIndex(([ch]) => ch === foco.chave); it.foco = i >= 0 ? { pct: pctDe(x.ranking[i][1], x.t), t: r0(x.ranking[i][1]), posicao: i + 1 } : { pct: 0, t: 0, posicao: null } }
+      return it
+    }).sort((x, y) => y.t - x.t)
+    if (foco?.chave) {
+      const e = M.empresasRs.find(x => x.empresa === foco.chave)
+      const com = itens.filter(x => x.foco?.t > 0)
+      Object.assign(foco, e ? { t: r0(e.t), pct: e.pct, unidades: e.unidades, capacidadeT: e.capacidadeT, municipiosLider: e.municipiosLider, posicaoRS: M.empresasRs.slice().sort((x, y) => y.t - x.t).findIndex(x => x.empresa === foco.chave) + 1 } : { t: 0, pct: 0, unidades: 0, municipiosLider: 0 },
+        { municipios: com.length,
+          fortes: com.filter(x => x.t >= 5000).sort((x, y) => y.foco.pct - x.foco.pct).slice(0, 12).map(x => ({ codigoIbge: x.codigoIbge, municipio: x.municipio, pct: x.foco.pct, t: x.foco.t, posicao: x.foco.posicao, lider: x.lider?.empresa === foco.chave ? null : x.lider })),
+          maiores: com.slice().sort((x, y) => y.foco.t - x.foco.t).slice(0, 12).map(x => ({ codigoIbge: x.codigoIbge, municipio: x.municipio, pct: x.foco.pct, t: x.foco.t, posicao: x.foco.posicao })),
+          // onde ela já recebe algum grão mas outra empresa leva muito mais: a disputa mais perto de casa
+          disputa: com.filter(x => x.foco.posicao > 1 && x.foco.pct >= 3 && x.t >= 20000).sort((x, y) => (y.lider.t - y.foco.t) - (x.lider.t - x.foco.t)).slice(0, 10)
+            .map(x => ({ codigoIbge: x.codigoIbge, municipio: x.municipio, pct: x.foco.pct, posicao: x.foco.posicao, lider: x.lider })) })
+    }
+    const lideres = M.empresasRs.filter(e => e.municipiosLider > 0).map(e => ({ empresa: e.empresa, nome: e.nome, dono: e.dono, municipiosLider: e.municipiosLider, t: r0(e.t), pct: e.pct, unidades: e.unidades, capacidadeT: e.capacidadeT }))
+    const maiores = M.empresasRs.slice().sort((x, y) => y.t - x.t).slice(0, 15).map(e => ({ empresa: e.empresa, nome: e.nome, dono: e.dono, t: r0(e.t), pct: e.pct, municipiosLider: e.municipiosLider, unidades: e.unidades, capacidadeT: e.capacidadeT }))
+    return { totalT: r0(M.totalRS), municipios: itens.length, lideres, maiores, itens, foco, geradoEm: M.geradoEm,
+      modelo: { alcanceKm: ORIGEM_ALCANCE, distanciaMinimaKm: ORIGEM_DMIN, potencial: 'safra média', fonte: 'armazéns da CONAB (SICARM) e potencial dos imóveis pela lavoura do satélite e o IBGE' } }
+  }
+
   // Plano de ação para atender os produtores da área de um concorrente: quem defender, quem conquistar, o que fazer,
   // quando (o crédito rural vencendo adianta a visita) e as metas. Prioridade A: nossos clientes na área dele;
   // B: grão dividido (chance do concorrente abaixo de 25%: numa região com muitos armazéns, ninguém passa muito disso)
@@ -2446,9 +2537,49 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     cabecalhoArquivo(response, formato, nomeArq)
     return response.end(corpo)
   }
+  // mercado do RS em arquivo: os municípios com o líder, o 2º, a concentração e (com empresa) a fatia dela
+  async function enviarMercadoRS(response, pd, formato) {
+    const d = await mercadoRS({ empresa: pd.empresa || '' }), f = d.foco && !d.foco.naoAchada ? d.foco : null
+    const pct = v => `${String(v).replace('.', ',')}%`
+    const titulo = f ? `Mercado de grãos do RS: ${f.nome}` : 'Mercado de grãos do RS: quem lidera cada município'
+    const subtitulo = `Safra média dos imóveis (${tBr(d.totalT)}) dividida entre os armazéns da CONAB a até ${d.modelo.alcanceKm} km pelo modelo de gravidade`
+    const resumo = f ? `${f.nome}: ${f.posicaoRS}ª empresa do RS, ~${tBr(f.t)} da safra média (${pct(f.pct)}), ${f.unidades} unidades, líder em ${f.municipiosLider} municípios e presente em ${f.municipios}.`
+      : `${d.lideres.length} empresas lideram ao menos um município. ${d.lideres.slice(0, 3).map(e => `${e.nome}: ${e.municipiosLider} municípios`).join('; ')}.`
+    const notas = ['Modelo de gravidade (Huff): cada imóvel tende a entregar nos armazéns maiores e mais perto, na proporção capacidade ÷ distância² entre os armazéns da CONAB a até 60 km dele. É estimativa para orientar a estratégia, não dado de entrega; não conta o armazém do próprio produtor.',
+      'Concentração pelo HHI (soma dos quadrados das fatias): abaixo de 1.500 é mercado disputado, de 1.500 a 2.500 moderado, acima de 2.500 concentrado.']
+    const nomeArq = `val-mercado-rs${f ? `-${slugArq(f.nome)}` : ''}-${new Date().toISOString().slice(0, 10)}`
+    const linhas = d.itens.map(x => ({ municipio: x.municipio, t: x.t, lider: x.lider?.nome || '', liderPct: x.lider?.pct ?? null, segundo: x.segundo?.nome || '', segundoPct: x.segundo?.pct ?? null, hhi: x.hhi, concentracao: x.concentracao,
+      ...(f ? { focoPct: x.foco?.pct ?? 0, focoT: x.foco?.t ?? 0, focoPos: x.foco?.posicao ?? null } : {}) }))
+    const cols = [{ titulo: 'Município', chave: 'municipio', largura: 24 }, { titulo: 'Grão da safra média (t)', chave: 't', tipo: 'numero', largura: 14 },
+      ...(f ? [{ titulo: `Fatia ${f.nome.split(' ')[0]} (%)`, chave: 'focoPct', tipo: 'numero', largura: 12 }, { titulo: 'Grão dela (t)', chave: 'focoT', tipo: 'numero', largura: 12 }, { titulo: 'Posição', chave: 'focoPos', tipo: 'numero', largura: 8 }] : []),
+      { titulo: 'Líder', chave: 'lider', largura: 40 }, { titulo: 'Fatia do líder (%)', chave: 'liderPct', tipo: 'numero', largura: 10 }, { titulo: '2º', chave: 'segundo', largura: 40 }, { titulo: 'Fatia do 2º (%)', chave: 'segundoPct', tipo: 'numero', largura: 10 },
+      { titulo: 'HHI', chave: 'hhi', tipo: 'numero', largura: 8 }, { titulo: 'Concentração', chave: 'concentracao', largura: 12 }]
+    if (f) linhas.sort((x, y) => y.focoT - x.focoT)
+    if (formato === 'pdf') {
+      cabecalhoArquivo(response, 'pdf')
+      return response.end(paginaPdf({ titulo, subtitulo, resumo,
+        kpis: f ? [['Posição no RS', `${f.posicaoRS}ª`], ['Grão da safra média', tBr(f.t)], ['Fatia do RS', pct(f.pct)], ['Lidera', `${f.municipiosLider} municípios`]]
+          : [['Grão do RS', tBr(d.totalT)], ['Municípios', d.municipios], ['Empresas líderes', d.lideres.length], ['Maior do RS', d.maiores[0] ? `${d.maiores[0].nome.split(' ').slice(0, 2).join(' ')} · ${pct(d.maiores[0].pct)}` : '—']],
+        secoes: f ? [{ titulo: 'Onde é mais forte (fatia)', pares: f.fortes.map(x => [x.municipio, `${pct(x.pct)} · ${x.posicao}ª${x.lider ? ` (líder: ${x.lider.nome})` : ''}`]) },
+          { titulo: 'Onde disputa: atrás do líder', pares: f.disputa.map(x => [x.municipio, `${pct(x.pct)} · ${x.posicao}ª; líder ${x.lider.nome} ${pct(x.lider.pct)}`]) }]
+          : [{ titulo: 'Quem lidera mais municípios', pares: d.lideres.slice(0, 15).map(e => [e.nome, `${e.municipiosLider} municípios · ${pct(e.pct)} do RS`]) }],
+        tituloTabela: 'Municípios', colunas: cols, linhas: linhas.slice(0, 500), notas }))
+    }
+    let corpo
+    if (formato === 'csv') corpo = planilhaCsv({ colunas: cols, linhas })
+    else {
+      const colEmp = [{ titulo: 'Empresa', chave: 'nome', largura: 44 }, { titulo: 'Tipo', chave: 'dono', largura: 12 }, { titulo: 'Municípios em que lidera', chave: 'municipiosLider', tipo: 'numero', largura: 12 }, { titulo: 'Grão da safra média (t)', chave: 't', tipo: 'numero', largura: 14 },
+        { titulo: 'Fatia do RS (%)', chave: 'pct', tipo: 'numero', largura: 10 }, { titulo: 'Unidades', chave: 'unidades', tipo: 'numero', largura: 9 }, { titulo: 'Capacidade (t)', chave: 'capacidadeT', tipo: 'numero', largura: 13 }]
+      corpo = planilhaXlsx({ abas: [{ titulo: 'Municípios', colunas: cols, linhas }, { titulo: 'Empresas líderes', colunas: colEmp, linhas: d.lideres },
+        { titulo: 'Resumo', colunas: COLS_PAR, linhas: [{ secao: true, item: titulo, valor: subtitulo }, { item: 'Resumo', valor: resumo }, { secao: true, item: 'Notas', valor: '' }, ...notas.map(n => ({ item: '', valor: n }))] }] })
+    }
+    cabecalhoArquivo(response, formato, nomeArq)
+    return response.end(corpo)
+  }
   async function enviarArquivoVal(response, sp) {
     const pd = Object.fromEntries(sp), formato = ['xlsx', 'csv', 'pdf'].includes(pd.formato) ? pd.formato : 'xlsx'
     if (pd.tipo === 'mercado') return enviarMercado(response, pd, formato)
+    if (pd.tipo === 'mercado-rs') return enviarMercadoRS(response, pd, formato)
     if (pd.tipo === 'unidades') return enviarUnidades(response, pd, formato)
     if (pd.tipo === 'pivos') return enviarPivos(response, pd, formato)
     if (pd.tipo === 'concorrente') return enviarConcorrente(response, pd, formato)
@@ -2768,7 +2899,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     produtoresRaio: e => produtoresRaioIA(e), raioLugar: e => raioLugarIA(e), produtoresBase: e => produtoresBaseIA(e), produtoresVal: e => produtoresValIA(e),
     lugares: e => lugaresIA(e), matricula: e => matriculaIA(e), buscarNome: e => buscarNomeGeral(e), referencias: e => referencias(e),
     ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e), vencimentos: e => vencimentosCredito(e), pivos: e => pivosNaArea(e), origem: e => origemDoGrao(e), concorrente: e => analiseConcorrente(e), armazensArea: e => armazensDaArea(e),
-    unidadesDasEmpresas: e => unidadesDasEmpresas(e.nomes || [], e.municipio || ''), mercado: e => destinoDoGrao(e)
+    unidadesDasEmpresas: e => unidadesDasEmpresas(e.nomes || [], e.municipio || ''), mercado: e => destinoDoGrao(e), mercadoRS: e => mercadoRS(e)
   } })
   const motorDaVal = () => (motorIA || (clienteIA ? 'claude' : process.env.VAL_IA_MOTOR === 'claude' ? 'claude' : 'local')) === 'claude' && ia.status().disponivel ? 'claude' : 'local'
   // lugares pelos IDs da IA: u:<cadastro>, a:<armazém da CONAB>, m:<município>
@@ -2947,6 +3078,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     if (rota === 'origem-grao' && method === 'GET') return json(response, 200, await origemDoGrao(Object.fromEntries(url.searchParams)))
     // para onde vai o grão (fatia de mercado das empresas): ?municipio=A,B | lugar=&km=  (&empresa= destaca uma)
     if (rota === 'destino-grao' && method === 'GET') return json(response, 200, await destinoDoGrao(Object.fromEntries(url.searchParams)))
+    // mercado do RS por município (líder, concentração) e a fatia de uma empresa em cada um: ?empresa=
+    if (rota === 'mercado-rs' && method === 'GET') return json(response, 200, await mercadoRS(Object.fromEntries(url.searchParams)))
     // análise de concorrente com o plano de ação: ?lugar=&municipio=&km=
     if (rota === 'concorrente' && method === 'GET') { const a = await analiseConcorrente(Object.fromEntries(url.searchParams)); return json(response, 200, { ...a.o, plano: { ...a.plano, itens: a.plano.itens.slice(0, 200) }, roteiroUrl: a.roteiroUrl }) }
     // crédito rural vencendo: ?de=&ate=&(municipio= | lugar=&km= | lat=&lng=&km= | carteira=1)&nc=1&cli=1&finalidade=&produto=&ord=data

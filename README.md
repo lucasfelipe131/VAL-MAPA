@@ -331,6 +331,28 @@ O inverso da análise de concorrente: em vez de uma empresa, todas as que disput
 - **Arquivos** (`/api/geo/val/arquivo?tipo=mercado&municipio=…&empresa=…`): Excel com as abas Empresas, Municípios e Resumo, e PDF. O mapa marca as unidades das empresas que mais recebem.
 - **Limites:** é estimativa para orientar a estratégia, não dado de entrega, e não conta o armazém do próprio produtor.
 
+### Mercado do RS: quem lidera cada município (`GET /api/geo/mercado-rs?empresa=`)
+
+O mesmo modelo de gravidade para todos os imóveis do RS, somado por município. A conta é feita uma vez por base carregada: 51 mil células de ~2 km, 3,6 s na primeira vez e 20 ms depois.
+- **Cada município:** grão da safra média, o líder e o 2º com a fatia, as 3 maiores e a concentração (HHI).
+- **Estado:** as empresas que lideram mais municípios e as maiores pelo grão. Na base real são 118 empresas líderes, a Cotrisal com 48 municípios.
+- **Com `empresa`:**
+  - a fatia dela em cada município e a posição no RS;
+  - os municípios em que lidera;
+  - onde é mais forte (fatia, em municípios com mais de 5 mil t);
+  - onde recebe mais grão;
+  - onde disputa atrás do líder (municípios com mais de 20 mil t em que ela tem pelo menos 3%).
+
+  Exemplo da base real: a C.Vale é a 9ª do RS, com 1,9%, e lidera Júlio de Castilhos e Dilermando de Aguiar. A Cotrijal é a 2ª, com 4,7%, e lidera 31 municípios.
+- **Panorama do mapa, aba Mercado:**
+  - **Líder:** as 8 empresas que lideram mais municípios têm cor própria, na ordem da paleta categórica validada para daltonismo; as outras ficam em cinza. A legenda traz o nome e quantos municípios cada uma lidera.
+  - **Disputa:** HHI em faixas fixas (1.000 / 1.500 / 2.500 / 4.000).
+  - **Empresa:** a fatia da empresa escrita no campo, em faixas fixas (1, 5, 10, 20%).
+  - A dica de cada município traz o líder, o 2º e a concentração; no modo Empresa, também a fatia e a posição da escolhida.
+  - O modo e a empresa ficam guardados no navegador.
+- **VAL:** entende "quem lidera o grão no RS", "onde a C.Vale é forte", "mapa de mercado da Cotrijal no RS" e "para onde vai o grão no RS". Responde com o resumo e abre o Panorama no modo certo.
+- **Arquivos:** `tipo=mercado-rs&empresa=` gera Excel com as abas Municípios, Empresas líderes e Resumo, e PDF.
+
 ### Pivôs centrais (`GET /api/geo/pivos`, `scripts/geo-pivos.mjs`)
 
 **Fontes (três levantamentos por satélite):**

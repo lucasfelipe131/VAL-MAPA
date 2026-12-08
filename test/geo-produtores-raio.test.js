@@ -534,3 +534,38 @@ test('para onde vai o grão: fatia de cada empresa, líder, concentração e a e
   const pdf = (await chamar(geo, 'GET', `/api/geo/val/arquivo?formato=pdf&tipo=mercado&municipio=${mun}&empresa=cotrijal`)).raw
   assert.match(pdf, /<h1>Para onde vai o grão: São Luiz Gonzaga<\/h1>/); assert.match(pdf, /Concentração/)
 })
+
+test('mercado do RS: líder e concentração de cada município, a fatia de uma empresa, pela VAL (abre o panorama) e em arquivo', async () => {
+  const { dir, store } = montar(); await store.migrate()
+  const geo = createGeoIntel({ dataDir: dir, store, domainError })
+  const d = (await chamar(geo, 'GET', '/api/geo/mercado-rs')).body
+  assert.ok(d.totalT > 0 && d.municipios >= 1); assert.ok(d.lideres.length >= 1 && d.lideres[0].municipiosLider >= 1)
+  const slg = d.itens.find(x => x.municipio === 'São Luiz Gonzaga')
+  assert.ok(slg.lider && slg.lider.pct > 0 && slg.hhi > 0); assert.ok(['baixa', 'moderada', 'alta'].includes(slg.concentracao))
+  // mesmo modelo da consulta por município: o líder e a fatia batem com destino-grao
+  const r = (await chamar(geo, 'GET', `/api/geo/destino-grao?municipio=${encodeURIComponent('São Luiz Gonzaga')}`)).body
+  assert.equal(slg.lider.nome, r.porMunicipio[0].lider.nome); assert.ok(Math.abs(slg.lider.pct - r.porMunicipio[0].lider.pct) < 0.2)
+  // a fatia de uma empresa em cada município
+  const e = (await chamar(geo, 'GET', '/api/geo/mercado-rs?empresa=cotrijal')).body
+  assert.equal(e.foco.nome, 'Cotrijal Cooperativa Agropecuária e Industrial'); assert.ok(e.foco.posicaoRS >= 1 && e.foco.pct > 0)
+  assert.ok(e.itens.find(x => x.municipio === 'São Luiz Gonzaga').foco.pct > 0)
+  assert.equal((await chamar(geo, 'GET', '/api/geo/mercado-rs?empresa=nao%20existe%20xyz')).body.foco.naoAchada, true)
+  // pela VAL: estado e empresa; o panorama abre no modo certo
+  const perguntar = async pergunta => JSON.parse((await chamar(geo, 'POST', '/api/geo/ia', { pergunta })).partes.find(p => p.startsWith('event: fim')).match(/data: (.+)/)[1])
+  const a = await perguntar('quem lidera o grão no RS?')
+  assert.match(a.resposta, /\*\*Quem lidera a compra de grão em cada município do RS\*\*/); assert.deepEqual(a.mapa.panorama, { metrica: 'mercado', modo: 'lider', empresa: '' })
+  const b = await perguntar('onde a Cotrijal é forte?')
+  assert.match(b.resposta, /\*\*Cotrijal Cooperativa Agropecuária e Industrial no mercado de grãos do RS\*\*/); assert.match(b.resposta, /Onde é mais forte/)
+  assert.equal(b.mapa.panorama.modo, 'fatia'); assert.match(b.arquivos[0].url, /tipo=mercado-rs&empresa=/)
+  assert.equal((await perguntar('mapa de mercado da Cotrijal no RS')).mapa.panorama.modo, 'fatia')
+  assert.match((await perguntar('para onde vai o grão no RS?')).resposta, /Quem lidera a compra de grão/, 'sem município, "no RS" vai para o estado')
+  // o que já existia continua: município, onde ficam as unidades
+  assert.match((await perguntar('Quem domina o grão em São Luiz Gonzaga?')).resposta, /\*\*Para onde vai o grão\*\* de \*\*São Luiz Gonzaga\*\*/)
+  assert.doesNotMatch((await perguntar('onde ficam as unidades da Cotrijal?')).resposta, /mercado de grãos do RS/)
+  // arquivos
+  const x = await chamar(geo, 'GET', '/api/geo/val/arquivo?formato=xlsx&tipo=mercado-rs&empresa=cotrijal')
+  assert.match(lerZip(x.raw, 'xl/workbook.xml'), /name="Municípios".*name="Empresas líderes".*name="Resumo"/)
+  assert.match(lerZip(x.raw, 'xl/worksheets/sheet1.xml'), /São Luiz Gonzaga/)
+  const pdf = (await chamar(geo, 'GET', '/api/geo/val/arquivo?formato=pdf&tipo=mercado-rs')).raw
+  assert.match(pdf, /<h1>Mercado de grãos do RS: quem lidera cada município<\/h1>/); assert.match(pdf, /Quem lidera mais municípios/)
+})
