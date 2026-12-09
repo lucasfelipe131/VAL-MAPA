@@ -39,7 +39,7 @@ export const ESQUEMA_MATRICULA = obj({
   legibilidade: txt('boa, parcial ou ruim'),
   observacaoLeitura: S,
   imovel: obj({
-    matricula: S, cartorio: S, cns: S, comarca: S, municipio: S, uf: S, denominacao: S, rural: B, areaHa: { type: 'number', description: 'hectares; 0 se não der para saber' }, areaTexto: S,
+    matricula: S, cartorio: S, cns: S, comarca: S, municipio: S, uf: S, denominacao: S, descricao: txt('como a abertura descreve o imóvel, curto e sem confrontações (ex.: "Uma fração de campo e matos")'), rural: B, areaHa: { type: 'number', description: 'hectares; 0 se não der para saber' }, areaTexto: S,
     codigoIncra: S, nirf: S, car: S, certificacaoIncra: S, georreferenciado: B, matriculaOrigem: S, encerrada: B, motivoEncerramento: S, dataCertidao: S
   }),
   atos: lista(obj({ ato: S, data: S, tipo: txt(`um destes: ${TIPOS_ATO.join(', ')}`), resumo: S, valor: { type: 'number', description: '0 se não houver valor' }, moeda: S, partes: lista(obj({ nome: S, papel: S })), cancelaAtos: lista(S) })),
@@ -49,6 +49,8 @@ export const ESQUEMA_MATRICULA = obj({
   })),
   onus: lista(obj({
     ato: S, tipo: txt(`um destes: ${Object.keys(TIPOS_ONUS).join(', ')}`), descricao: S, credor: S, devedor: S, valor: N, moeda: S, titulo: S, grau: S,
+    documento: txt('o título que deu origem, como escrito: CPR, CPR-F (financeira), cédula rural hipotecária, cédula rural pignoratícia e hipotecária, cédula de crédito bancário, cédula de crédito rural, escritura pública, contrato, mandado judicial…; "" se não disser'),
+    areaHa: { type: 'number', description: 'área gravada em hectares, se o ato disser (fração ou área dada em garantia); 0 se for o imóvel todo ou não disser' },
     dataRegistro: S, vencimento: S, processo: S, cancelado: B, canceladoPor: S
   })),
   alertas: lista(obj({ nivel: txt('critico, atencao ou info'), texto: S, ato: S }))
@@ -64,7 +66,7 @@ export function normalizarLeitura(x = {}) {
   const im = x.imovel || {}
   return {
     ehMatricula: x.ehMatricula !== false, legibilidade: umDe(x.legibilidade, ['boa', 'parcial', 'ruim'], 'boa'), observacaoLeitura: texto(x.observacaoLeitura),
-    imovel: { matricula: texto(im.matricula), cartorio: texto(im.cartorio), cns: texto(im.cns), comarca: texto(im.comarca), municipio: texto(im.municipio), uf: texto(im.uf), denominacao: texto(im.denominacao),
+    imovel: { matricula: texto(im.matricula), cartorio: texto(im.cartorio), cns: texto(im.cns), comarca: texto(im.comarca), municipio: texto(im.municipio), uf: texto(im.uf), denominacao: texto(im.denominacao), descricao: texto(im.descricao),
       rural: im.rural !== false, areaHa: numero(im.areaHa), areaTexto: texto(im.areaTexto), codigoIncra: texto(im.codigoIncra), nirf: texto(im.nirf), car: texto(im.car), certificacaoIncra: texto(im.certificacaoIncra),
       georreferenciado: im.georreferenciado === true, matriculaOrigem: texto(im.matriculaOrigem), encerrada: im.encerrada === true, motivoEncerramento: texto(im.motivoEncerramento), dataCertidao: texto(im.dataCertidao) },
     atos: arr(x.atos).map(a => ({ ato: texto(a?.ato), data: texto(a?.data), tipo: umDe(a?.tipo, TIPOS_ATO, 'outro'), resumo: texto(a?.resumo), valor: numero(a?.valor), moeda: texto(a?.moeda),
@@ -72,7 +74,7 @@ export function normalizarLeitura(x = {}) {
     proprietarios: arr(x.proprietarios).map(p => ({ nome: texto(p?.nome), tipo: umDe(p?.tipo, ['pessoa', 'empresa', 'espolio', 'outro'], 'pessoa'), fracao: texto(p?.fracao), percentual: numero(p?.percentual),
       conjuge: texto(p?.conjuge), regimeBens: texto(p?.regimeBens), atoAquisicao: texto(p?.atoAquisicao), formaAquisicao: texto(p?.formaAquisicao), dataAquisicao: texto(p?.dataAquisicao), valorAquisicao: numero(p?.valorAquisicao) })).filter(p => p.nome),
     onus: arr(x.onus).map(o => ({ ato: texto(o?.ato), tipo: umDe(o?.tipo, Object.keys(TIPOS_ONUS), 'outro'), descricao: texto(o?.descricao), credor: texto(o?.credor), devedor: texto(o?.devedor), valor: numero(o?.valor),
-      moeda: texto(o?.moeda), titulo: texto(o?.titulo), grau: texto(o?.grau), dataRegistro: texto(o?.dataRegistro), vencimento: texto(o?.vencimento), processo: texto(o?.processo), cancelado: o?.cancelado === true, canceladoPor: texto(o?.canceladoPor) })),
+      moeda: texto(o?.moeda), titulo: texto(o?.titulo), grau: texto(o?.grau), documento: texto(o?.documento), areaHa: numero(o?.areaHa), dataRegistro: texto(o?.dataRegistro), vencimento: texto(o?.vencimento), processo: texto(o?.processo), cancelado: o?.cancelado === true, canceladoPor: texto(o?.canceladoPor) })),
     alertas: arr(x.alertas).map(a => ({ nivel: umDe(a?.nivel, ['critico', 'atencao', 'info'], 'info'), texto: texto(a?.texto), ato: texto(a?.ato) })).filter(a => a.texto)
   }
 }
@@ -81,10 +83,10 @@ export const SISTEMA_MATRICULA = `Você lê certidões de matrícula de imóveis
 
 Como preencher:
 1. ehMatricula: false se o arquivo não for certidão de matrícula (ou transcrição) de imóvel. legibilidade: boa, parcial (trechos ilegíveis) ou ruim. observacaoLeitura: o que não deu para ler, páginas faltando, rasuras.
-2. imovel: número da matrícula, cartório, CNS, comarca, município, UF, denominação (nome da fazenda/lote), se é rural, área em hectares (converta alqueires, m² ou braças só se a matrícula der a medida; senão null) e a área como está escrita, código do imóvel no INCRA (CCIR/SNCR), NIRF/CIB da Receita, CAR, certificação do INCRA/SIGEF averbada (código ou ""), se há georreferenciamento averbado, matrícula ou transcrição de origem, se a matrícula foi encerrada e por quê, data de emissão da certidão (AAAA-MM-DD).
+2. imovel: número da matrícula, cartório, CNS, comarca, município, UF, denominação (nome da fazenda/lote), descrição curta do imóvel como a abertura diz ("Uma fração de campo e matos", "Um terreno rural"), se é rural, área em hectares (converta alqueires, m² ou braças só se a matrícula der a medida; senão null) e a área como está escrita, código do imóvel no INCRA (CCIR/SNCR), NIRF/CIB da Receita, CAR, certificação do INCRA/SIGEF averbada (código ou ""), se há georreferenciamento averbado, matrícula ou transcrição de origem, se a matrícula foi encerrada e por quê, data de emissão da certidão (AAAA-MM-DD).
 3. atos: todos, em ordem (abertura, R-1, AV-2…), com o número como aparece, data (AAAA-MM-DD, "" se ilegível), tipo, resumo em uma frase, valor em número (sem R$; null se não houver), moeda como escrita (R$, Cr$, NCz$…), partes (nome e papel: vendedor, comprador, credor, devedor, exequente, executado, usufrutuário…) e os atos que ele cancela ou baixa (cancelaAtos).
 4. proprietarios: quem é dono HOJE, depois de todas as transmissões, partilhas, casamentos, divórcios, óbitos e mudanças de nome. Fração como escrita e percentual (número de 0 a 100, null se não der para saber), cônjuge e regime de bens quando a matrícula diz, ato e forma de aquisição, data e valor. Falecido sem partilha registrada = tipo "espolio".
-5. onus: todo gravame que já foi registrado ou averbado: hipoteca (com grau), cédula de crédito rural, bancária, de produto rural ou imobiliária com garantia no imóvel, alienação fiduciária, penhora, arresto, sequestro, indisponibilidade de bens (CNIB), ação judicial averbada (art. 828 do CPC, art. 54 da Lei 13.097/2015, citação em ação real), usufruto, servidão, arrendamento, parceria ou comodato registrados, cláusulas de inalienabilidade, impenhorabilidade ou incomunicabilidade, promessa de compra e venda. Credor ou beneficiário, devedor, valor da dívida ou da causa (em número, na moeda da época, sem converter), número do título ou do processo, data do registro, vencimento final (AAAA-MM-DD) e se já foi cancelado e por qual ato.
+5. onus: todo gravame que já foi registrado ou averbado: hipoteca (com grau), cédula de crédito rural, bancária, de produto rural ou imobiliária com garantia no imóvel, alienação fiduciária, penhora, arresto, sequestro, indisponibilidade de bens (CNIB), ação judicial averbada (art. 828 do CPC, art. 54 da Lei 13.097/2015, citação em ação real), usufruto, servidão, arrendamento, parceria ou comodato registrados, cláusulas de inalienabilidade, impenhorabilidade ou incomunicabilidade, promessa de compra e venda. Credor ou beneficiário, devedor, valor da dívida ou da causa (em número, na moeda da época, sem converter), número do título ou do processo, o tipo do título que deu origem (documento: CPR, CPR-F, cédula rural hipotecária, cédula de crédito bancário, escritura…), a área gravada em hectares quando o ato disser (fração dada em garantia), o grau da hipoteca, data do registro, vencimento final (AAAA-MM-DD) e se já foi cancelado e por qual ato.
 6. alertas: o que pode atrapalhar uma compra, um arrendamento, uma garantia ou o recebimento de grãos e não cabe nos campos acima: área diferente entre atos, matrícula transportada, nome divergente, ato sem data, ressalvas do oficial, imóvel em condomínio, atos de outra matrícula citados. Nível crítico, atencao ou info.
 
 Privacidade: não escreva CPF, RG, número de documento de pessoa física, endereço de casa, telefone nem e-mail, em nenhum campo nem no resumo. CNPJ de empresa e número de processo podem.
@@ -192,6 +194,114 @@ export function resumoLaudo({ proprietarios, ativos, somaAtivaReais, enroscos, s
   const crit = enroscos.filter(e => e.nivel === 'critico')
   const sit = situacao === 'critico' ? `${crit.length} enrosco${crit.length > 1 ? 's' : ''} crítico${crit.length > 1 ? 's' : ''}: ${crit.slice(0, 2).map(e => e.texto.split(':')[0]).join('; ')}.` : situacao === 'atencao' ? 'Pontos de atenção, sem impedimento grave aparente.' : 'Sem enrosco aparente na leitura.'
   return `${donos} ${on} ${sit}`
+}
+
+// --- ficha pronta para o cadastro (Bem Imóvel e Ônus do Imóvel) ----------------------------------
+// Os campos na ordem e no formato da tela de cadastro do bem imóvel (Parceiro de negócios → Bem Imóvel / Ônus do
+// Imóvel): "R-7-6.919", "R Registro", área "56,44", valor "300.000,00", data "15.01.2023", "P Pendente", "1 HIPOTECA",
+// "2 CPR/CPR-F". Os códigos que a tela mostra só onde se conhecem; os outros saem pelo nome. Vale também para as
+// leituras antigas: sem o campo novo (documento, área gravada, descrição), deduz do texto do ato.
+export const CODIGOS_CADASTRO = {
+  tipo: { R: 'R Registro', AV: 'AV Averbação' },
+  documento: { 'CPR/CPR-F': '2 CPR/CPR-F' },
+  gravame: { HIPOTECA: '1 HIPOTECA' },
+  status: { pendente: 'P Pendente', baixado: 'Baixado' }
+}
+const semAcentoM = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+const num2 = (v, min = 2, max = 2) => Number(v).toLocaleString('pt-BR', { minimumFractionDigits: min, maximumFractionDigits: max })
+const dataPonto = s => (dataValida(s) ? s.split('-').reverse().join('.') : '')
+// "6.919", "6919", "M-6919" → "6.919" (o número com ponto de milhar, como no registro); e só os dígitos ("6919")
+const digitosMat = m => String(m || '').replace(/\D/g, '')
+const matPonto = m => { const d = digitosMat(m); return d ? Number(d).toLocaleString('pt-BR') : '' }
+// R-7 + matrícula 6.919 → "R-7-6.919"; AV.12/6919 → "AV-12-6.919"
+export function numeroRegistro(ato, matricula) {
+  const m = String(ato || '').toUpperCase().replace(/\s+/g, '').match(/^(AV|R)[^0-9]*(\d+)/)
+  if (!m) return String(ato || '').trim()
+  const mp = matPonto(matricula)
+  return `${m[1]}-${Number(m[2])}${mp ? `-${mp}` : ''}`
+}
+// o título que deu origem ao ônus, pelo campo lido ou pelo texto (descrição, título, resumo do ato)
+export function documentoDoOnus(o, resumoAto = '') {
+  const t = semAcentoM(`${o.documento || ''} ${o.titulo || ''} ${o.descricao || ''} ${resumoAto}`)
+  if (/\bcpr\b|cpr-?f\b|cedula de produto rural/.test(t)) return 'CPR/CPR-F'
+  if (/pignorat\w* e hipotec/.test(t)) return 'Cédula Rural Pignoratícia e Hipotecária'
+  if (/cedula rural hipotec|\bcrh\b/.test(t)) return 'Cédula Rural Hipotecária'
+  if (/cedula rural pignorat|\bcrp\b/.test(t)) return 'Cédula Rural Pignoratícia'
+  if (/cedula de credito bancari|\bccb\b/.test(t)) return 'Cédula de Crédito Bancário'
+  if (/cedula de credito rural|\bccr\b/.test(t)) return 'Cédula de Crédito Rural'
+  if (/cedula de credito (comercial|industrial|a exportacao|imobiliari)/.test(t)) return `Cédula de Crédito ${(t.match(/cedula de credito (comercial|industrial|a exportacao|imobiliari\w*)/) || [])[1]?.replace('a exportacao', 'à Exportação').replace(/^\w/, c => c.toUpperCase()) || ''}`.trim()
+  if (/escritura/.test(t)) return 'Escritura Pública'
+  if (/mandado|oficio judicial|termo de penhora|auto de penhora/.test(t)) return 'Mandado Judicial'
+  if (/contrato/.test(t)) return 'Contrato'
+  if (/cedula/.test(t)) return 'Cédula'
+  return o.documento ? String(o.documento).trim() : ''
+}
+// o tipo de gravame da tela (em maiúsculas): a cédula com hipoteca é HIPOTECA, com penhor é PENHOR
+export function gravameDoOnus(o, resumoAto = '') {
+  const t = semAcentoM(`${o.descricao || ''} ${resumoAto}`)
+  const porTipo = { hipoteca: 'HIPOTECA', alienacao_fiduciaria: 'ALIENAÇÃO FIDUCIÁRIA', penhora: 'PENHORA', arresto: 'ARRESTO', sequestro: 'SEQUESTRO', indisponibilidade: 'INDISPONIBILIDADE',
+    acao_judicial: 'AÇÃO JUDICIAL', usufruto: 'USUFRUTO', servidao: 'SERVIDÃO', arrendamento: 'ARRENDAMENTO', comodato: 'COMODATO', clausula_restritiva: 'CLÁUSULA RESTRITIVA', promessa_venda: 'PROMESSA DE COMPRA E VENDA' }
+  if (porTipo[o.tipo]) return porTipo[o.tipo]
+  if (/hipotec/.test(t)) return 'HIPOTECA'
+  if (/alienacao fiduciaria/.test(t)) return 'ALIENAÇÃO FIDUCIÁRIA'
+  if (/penhor\b|pignorat/.test(t)) return 'PENHOR'
+  return o.tipo === 'cedula_credito' ? 'HIPOTECA' : 'OUTRO'
+}
+const GRAU_EXTENSO = { 1: 'PRIMEIRO', 2: 'SEGUNDO', 3: 'TERCEIRO', 4: 'QUARTO', 5: 'QUINTO' }
+const grauExtenso = g => { const s = semAcentoM(g); const n = Number((s.match(/\d+/) || [])[0]) || (/primeir/.test(s) ? 1 : /segund/.test(s) ? 2 : /terceir/.test(s) ? 3 : /quart/.test(s) ? 4 : /quint/.test(s) ? 5 : 0); return GRAU_EXTENSO[n] || '' }
+export function fichaCadastro(laudo, { hoje = new Date().toISOString().slice(0, 10) } = {}) {
+  if (!laudo?.imovel) return null
+  const im = laudo.imovel, mat = im.matricula, atos = new Map((laudo.atos || []).map(a => [normAto(a.ato), a]))
+  const descricao = (im.descricao || im.denominacao || (im.rural === false ? 'Imóvel urbano' : 'Imóvel rural')).toUpperCase()
+  const campo = (rotulo, valor, extra = {}) => ({ campo: rotulo, valor: valor == null ? '' : String(valor), ...extra })
+  const bem = [
+    campo('Bem imóvel', `${digitosMat(mat) || mat || ''} - ${descricao}`),
+    campo('Matrícula', matPonto(mat) || mat),
+    campo('Descrição', descricao),
+    campo('Denominação', (im.denominacao || '').toUpperCase()),
+    campo('Área (ha)', im.areaHa ? num2(im.areaHa, 2, 4) : '', im.areaHa ? {} : { falta: im.areaTexto ? `como escrito: ${im.areaTexto}` : 'não lida' }),
+    campo('Município', im.municipio), campo('UF', im.uf), campo('Comarca', im.comarca), campo('Cartório', im.cartorio), campo('CNS', im.cns),
+    campo('Código INCRA (CCIR)', im.codigoIncra), campo('NIRF / CIB', im.nirf), campo('CAR', im.car), campo('Certificação INCRA (SIGEF)', im.certificacaoIncra || (im.georreferenciado ? 'georreferenciado' : '')),
+    campo('Proprietário(s)', (laudo.proprietarios || []).map(p => `${String(p.nome).toUpperCase()}${p.fracao ? ` (${p.fracao})` : p.percentual && laudo.proprietarios.length > 1 ? ` (${num2(p.percentual, 0, 2)}%)` : ''}`).join('; ')),
+    campo('Certidão emitida em', dataPonto(im.dataCertidao))
+  ].filter(c => c.valor || c.falta)
+  const lista = [...(laudo.onus?.ativos || []).map(o => ({ o, ativo: true })), ...(laudo.onus?.cancelados || []).map(o => ({ o, ativo: false }))]
+  const onus = lista.map(({ o, ativo }) => {
+    const a = atos.get(normAto(o.ato)), resumo = a?.resumo || ''
+    const prefixo = (String(o.ato || '').toUpperCase().match(/^\s*(AV|R)/) || [])[1] || ''
+    const documento = documentoDoOnus(o, resumo), gravame = gravameDoOnus(o, resumo)
+    const areaHa = o.areaHa || im.areaHa || null
+    const emReais = o.emReais !== false && (!o.moeda || /^(r\$|brl|reais?)$/i.test(String(o.moeda).trim()))
+    const vencido = ativo && o.vencimento && o.vencimento < hoje
+    const grau = grauExtenso(o.grau)
+    const obs = [ativo ? 'NÃO FOI DADA BAIXA NA MATRÍCULA' : `BAIXADO NA MATRÍCULA${o.canceladoPor ? ` (${String(o.canceladoPor).toUpperCase()})` : ''}`,
+      grau && gravame === 'HIPOTECA' ? `ESTÁ EM ${grau} GRAU ESTA HIPOTECA` : '',
+      o.devedor ? `DEVEDOR: ${String(o.devedor).toUpperCase()}` : '',
+      vencido ? `VENCIDA EM ${dataBr(o.vencimento)}` : '',
+      o.processo ? `PROCESSO ${o.processo}` : '',
+      !emReais && o.valor ? `VALOR EM ${String(o.moeda).toUpperCase()} (MOEDA DA ÉPOCA)` : ''].filter(Boolean).join('. ') + '.'
+    const debitos = ['hipoteca', 'cedula_credito', 'alienacao_fiduciaria', 'penhora', 'arresto', 'sequestro', 'acao_judicial', 'promessa_venda'].includes(o.tipo) && Boolean(o.credor)
+    return {
+      ato: o.ato, ativo, rotulo: o.rotulo || gravame,
+      campos: [
+        campo('Nr. registro', numeroRegistro(o.ato, mat)),
+        campo('Tipo de documento', CODIGOS_CADASTRO.documento[documento] || documento, documento ? {} : { falta: 'a matrícula não diz o título' }),
+        campo('Tipo', CODIGOS_CADASTRO.tipo[prefixo] || prefixo),
+        campo('Qtde. área', areaHa ? num2(areaHa, 2, 4) : '', areaHa ? (o.areaHa ? {} : { nota: 'área do imóvel (o ato não diz a fração)' }) : { falta: 'área não lida' }),
+        campo('Valor registro', o.valor ? num2(o.valor) : '', o.valor ? (emReais ? {} : { nota: `em ${o.moeda}` }) : { falta: 'sem valor no ato' }),
+        campo('Saldo devedor', '', { falta: 'não consta na matrícula: use o do contrato ou o informado pelo credor' }),
+        campo('Tipo de gravame', CODIGOS_CADASTRO.gravame[gravame] || gravame),
+        campo('Débitos com terceiro', debitos ? 'Sim' : 'Não'),
+        campo('Credor', String(o.credor || '').toUpperCase(), o.credor ? {} : { falta: 'credor não lido' }),
+        campo('Número do título', String(o.titulo || o.processo || '').replace(/^(n[ºo°.]*\s*)/i, ''), o.titulo || o.processo ? {} : { falta: 'sem número no ato' }),
+        campo('Data de vencimento', dataPonto(o.vencimento), o.vencimento ? (vencido ? { nota: 'vencida' } : {}) : { falta: 'sem vencimento no ato' }),
+        campo('Status', ativo ? CODIGOS_CADASTRO.status.pendente : `${CODIGOS_CADASTRO.status.baixado}${o.canceladoPor ? ` (${o.canceladoPor})` : ''}`),
+        campo('Contrato', '', { falta: 'número interno do contrato, se houver' }),
+        campo('Observação', obs)
+      ]
+    }
+  })
+  return { bem, onus, ativos: onus.filter(x => x.ativo).length, cancelados: onus.filter(x => !x.ativo).length }
 }
 
 // --- leitura com o Claude ------------------------------------------------------------------------

@@ -8,7 +8,7 @@ import { Readable } from 'node:stream'
 import { createStore } from '../server/store.js'
 import { createGeoIntel } from '../server/geo-inteligencia.js'
 import { domainError } from '../server/rules.js'
-import { analisarMatricula, juntarEnroscos, limparDocumentos, normAto, createLeitorMatricula, ESQUEMA_MATRICULA } from '../server/geo-matricula.js'
+import { analisarMatricula, juntarEnroscos, limparDocumentos, normAto, createLeitorMatricula, ESQUEMA_MATRICULA, fichaCadastro, numeroRegistro, documentoDoOnus, gravameDoOnus } from '../server/geo-matricula.js'
 
 // leitura fictícia de uma matrícula (nomes inventados)
 const ato = (ato, data, tipo, resumo, valor = null, cancelaAtos = []) => ({ ato, data, tipo, resumo, valor, moeda: valor ? 'R$' : '', partes: [], cancelaAtos })
@@ -68,6 +68,36 @@ test('matrícula: CPF e RG saem; CNPJ e processo ficam', () => {
   const x = limparDocumentos({ a: 'Fulano, CPF 123.456.789-09, RG nº 1234567890 SSP/RS', b: ['cpf 12345678909'], c: 'Empresa CNPJ 12.345.678/0001-90, processo 5001234-56.2026.8.21.0029', n: 5 })
   assert.equal(x.a, 'Fulano, CPF [CPF omitido], [documento omitido]'); assert.equal(x.b[0], 'cpf [CPF omitido]')
   assert.equal(x.c, 'Empresa CNPJ 12.345.678/0001-90, processo 5001234-56.2026.8.21.0029'); assert.equal(x.n, 5)
+})
+
+test('matrícula: ficha pronta para o cadastro do bem imóvel e do ônus', () => {
+  assert.equal(numeroRegistro('R-7', '6.919'), 'R-7-6.919'); assert.equal(numeroRegistro('AV.12/6919', '6919'), 'AV-12-6.919'); assert.equal(numeroRegistro('r 4', 'M-16213'), 'R-4-16.213')
+  assert.equal(documentoDoOnus({ titulo: 'CPR-F nº 12' }), 'CPR/CPR-F'); assert.equal(documentoDoOnus({}, 'Cédula rural pignoratícia e hipotecária'), 'Cédula Rural Pignoratícia e Hipotecária')
+  assert.equal(gravameDoOnus({ tipo: 'cedula_credito' }, 'Cédula rural pignoratícia'), 'PENHOR'); assert.equal(gravameDoOnus({ tipo: 'hipoteca' }), 'HIPOTECA')
+  // o exemplo da tela: R-7 da matrícula 6.919, CPR com hipoteca de 1º grau ao Banco do Brasil, vencida e sem baixa
+  const tela = analisarMatricula({ ...EXTRAIDO, alertas: [],
+    imovel: { ...EXTRAIDO.imovel, matricula: '6.919', denominacao: '', descricao: 'Uma fração de campo e matos', areaHa: 56.44, areaTexto: '56,44 ha' },
+    atos: [ato('R-7', '2022-01-20', 'hipoteca', 'Hipoteca cedular de primeiro grau em garantia da CPR nº 22/00001-1 ao Banco do Brasil S.A', 300000)],
+    onus: [onus({ ato: 'R-7', tipo: 'hipoteca', documento: 'CPR', credor: 'Banco do Brasil S.A', devedor: 'Fulano de Tal', valor: 300000, titulo: '22/00001-1', grau: '1º', dataRegistro: '2022-01-20', vencimento: '2023-01-15' })] }, { hoje: '2026-12-09' })
+  const f = fichaCadastro(tela, { hoje: '2026-12-09' })
+  assert.equal(f.bem[0].valor, '6919 - UMA FRAÇÃO DE CAMPO E MATOS'); assert.equal(f.bem.find(c => c.campo === 'Matrícula').valor, '6.919')
+  assert.equal(f.ativos, 1); assert.equal(f.cancelados, 0)
+  assert.deepEqual(f.onus[0].campos.map(c => [c.campo, c.valor]), [
+    ['Nr. registro', 'R-7-6.919'], ['Tipo de documento', '2 CPR/CPR-F'], ['Tipo', 'R Registro'], ['Qtde. área', '56,44'], ['Valor registro', '300.000,00'],
+    ['Saldo devedor', ''], ['Tipo de gravame', '1 HIPOTECA'], ['Débitos com terceiro', 'Sim'], ['Credor', 'BANCO DO BRASIL S.A'], ['Número do título', '22/00001-1'],
+    ['Data de vencimento', '15.01.2023'], ['Status', 'P Pendente'], ['Contrato', ''],
+    ['Observação', 'NÃO FOI DADA BAIXA NA MATRÍCULA. ESTÁ EM PRIMEIRO GRAU ESTA HIPOTECA. DEVEDOR: FULANO DE TAL. VENCIDA EM 15/01/2023.']])
+  const porCampo = Object.fromEntries(f.onus[0].campos.map(c => [c.campo, c]))
+  assert.match(porCampo['Saldo devedor'].falta, /não consta na matrícula/); assert.match(porCampo['Qtde. área'].nota, /área do imóvel/); assert.equal(porCampo['Data de vencimento'].nota, 'vencida')
+  // leitura antiga (sem documento nem descrição): deduz do ato; o cancelado sai como baixado; moeda antiga avisa
+  const velha = fichaCadastro(analisarMatricula(EXTRAIDO, { hoje: '2026-12-03' }), { hoje: '2026-12-03' })
+  assert.equal(velha.bem[0].valor, '16213 - FAZENDA TESTE'); assert.equal(velha.ativos, 3); assert.equal(velha.cancelados, 1)
+  const v = Object.fromEntries(velha.onus.map(x => [x.ato, Object.fromEntries(x.campos.map(c => [c.campo, c]))]))
+  assert.equal(v['R-4/16.213']['Nr. registro'].valor, 'R-4-16.213'); assert.equal(v['R-4/16.213']['Tipo de documento'].valor, 'Cédula Rural Hipotecária'); assert.equal(v['R-4/16.213']['Tipo de gravame'].valor, '1 HIPOTECA')
+  assert.equal(v['R.5']['Tipo de gravame'].valor, 'PENHORA'); assert.equal(v['R.5']['Número do título'].valor, '5001234-56.2026.8.21.0029'); assert.equal(v['R.5']['Data de vencimento'].falta, 'sem vencimento no ato')
+  assert.equal(v['R-6']['Valor registro'].nota, 'em Cr$'); assert.match(v['R-6']['Observação'].valor, /VALOR EM CR\$ \(MOEDA DA ÉPOCA\)/)
+  assert.equal(v['R-2']['Status'].valor, 'Baixado (AV-3)'); assert.equal(v['R-2']['Observação'].valor, 'BAIXADO NA MATRÍCULA (AV-3). ESTÁ EM PRIMEIRO GRAU ESTA HIPOTECA.')
+  assert.equal(fichaCadastro(null), null)
 })
 
 // cliente falso da API: guarda o pedido e devolve a leitura
@@ -145,6 +175,10 @@ test('matrícula: rota envia, lê em segundo plano, cruza com a base e guarda o 
   await geo.aguardarMatricula(env.body.id)
   const m = (await chamar('GET', `/api/geo/matriculas/${env.body.id}`)).body
   assert.equal(m.status, 'pronto', m.erro); assert.equal(m.laudo.situacao, 'critico'); assert.equal(m.modelo, 'claude-opus-5-5')
+  // a ficha pronta para o cadastro vem junto (montada da leitura guardada)
+  assert.equal(m.cadastro.bem[0].valor, '16213 - FAZENDA TESTE'); assert.equal(m.cadastro.ativos, 3); assert.equal(m.cadastro.cancelados, 1)
+  const r4 = Object.fromEntries(m.cadastro.onus[0].campos.map(c => [c.campo, c.valor]))
+  assert.deepEqual([r4['Nr. registro'], r4['Tipo de documento'], r4['Tipo'], r4['Valor registro'], r4['Tipo de gravame'], r4['Data de vencimento'], r4['Status']], ['R-4-16.213', 'Cédula Rural Hipotecária', 'R Registro', '1.500.000,00', '1 HIPOTECA', '30.06.2025', 'P Pendente'])
   assert.deepEqual(m.imoveis.map(x => [x.id, x.por]), [['SIGEF:1', 'escolhido']], 'a parcela de outro cartório (CNS diferente) não entra')
   const base = m.laudo.enroscos.filter(e => e.origem === 'base').map(e => e.texto).join('\n')
   assert.match(base, /Área da matrícula \(120 ha\) diferente da parcela SIGEF p1 \(110 ha\), 8% de diferença/)

@@ -606,6 +606,28 @@ Envie a certidão da matrícula (PDF ou fotos das páginas, até 20 MB somados) 
   - compara a área (diferença acima de 5% vira alerta);
   - mostra o alerta socioambiental, o uso do solo do MapBiomas e o crédito rural em aberto no CAR;
   - verifica o nome dos donos contra os responsáveis por embargos do IBAMA (avisa possível homônimo) e contra o produtor do VAL.
+- **Pronto para o cadastro** (`fichaCadastro`): os campos na ordem e no formato da tela do parceiro de negócios (Bem Imóvel e Ônus do Imóvel).
+  - **Bem Imóvel:** "6919 - UMA FRAÇÃO DE CAMPO E MATOS", matrícula, descrição, área, município, cartório, CNS, CCIR, NIRF, CAR, donos e data da certidão.
+  - **Um bloco por ônus**, com os campos da tela:
+
+    | Campo | Exemplo |
+    |---|---|
+    | Nr. registro | `R-7-6.919` |
+    | Tipo de documento | `2 CPR/CPR-F` |
+    | Tipo | `R Registro` |
+    | Qtde. área | `56,44` |
+    | Valor registro | `300.000,00` |
+    | Tipo de gravame | `1 HIPOTECA` |
+    | Débitos com terceiro | sim/não |
+    | Credor | em maiúsculas |
+    | Número do título | `22/00001-1` |
+    | Data de vencimento | `15.01.2023` |
+    | Status | `P Pendente`, ou baixado com o ato que cancelou |
+    | Observação | pronta, por exemplo "NÃO FOI DADA BAIXA NA MATRÍCULA. ESTÁ EM PRIMEIRO GRAU ESTA HIPOTECA. …" |
+
+  - **Campos que a matrícula não traz** (saldo devedor, número interno do contrato) ficam em branco, com o aviso em cinza.
+  - **Para levar ao cadastro:** cada valor tem um botão de copiar, cada bloco tem **Copiar tudo**, e **Planilha do cadastro (Excel)** baixa um CSV com uma linha por ônus.
+  - **Leituras antigas** também ganham a ficha: o tipo de documento, o gravame e a descrição saem do texto do ato.
 
 Como funciona:
 

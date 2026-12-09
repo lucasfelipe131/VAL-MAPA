@@ -214,6 +214,7 @@ export function htmlLaudo(m) {
     </div>
     <h4>Dono da área</h4>${donos}
     <h4>Ônus ativos</h4>${onusAtivos}
+    ${htmlCadastro(m.cadastro)}
     <h4>Enroscos</h4>${enroscos}
     <h4>Na base do Geomap</h4>${base}
     ${canc.length ? `<details class="mt-mais"><summary>Ônus cancelados (${canc.length})</summary><div class="mt-rolar"><table class="mt-tab">${cabOnus}<tbody>${canc.map(linhaOnus).join('')}</tbody></table></div></details>` : ''}
@@ -222,9 +223,55 @@ export function htmlLaudo(m) {
     <p class="mt-nota">Leitura automática da certidão por IA (${esc(m.modelo || 'Claude')}), com regras fixas e o cruzamento com a base pública. Confira na certidão de inteiro teor atualizada e com o jurídico antes de fechar negócio.</p>
     <div class="mt-acoes"><button type="button" class="btn" data-mt-imprimir>Imprimir / PDF</button><button type="button" class="btn ghost" data-mt-nova>Nova leitura</button><button type="button" class="btn ghost danger" data-mt-apagar>Apagar leitura</button></div>`
 }
+// --- pronto para o cadastro ----------------------------------------------------------------------
+// os campos na ordem da tela do bem imóvel (abas Bem Imóvel e Ônus do Imóvel), cada um com botão de copiar; em cinza,
+// o que a matrícula não diz (saldo devedor, contrato…)
+const ICO_COPIAR = '<svg class="geo-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>'
+function htmlCadastro(c) {
+  if (!c) return ''
+  const linha = x => `<div class="mt-cad-l${x.valor ? '' : ' falta'}"><span>${esc(x.campo)}</span><div><b>${x.valor ? esc(x.valor) : '—'}</b>${x.falta && !x.valor ? `<small>${esc(x.falta)}</small>` : x.nota ? `<small>${esc(x.nota)}</small>` : ''}</div>${x.valor ? `<button type="button" class="mt-copiar" data-mt-copiar="${esc(x.valor)}" title="Copiar ${esc(x.campo)}" aria-label="Copiar ${esc(x.campo)}">${ICO_COPIAR}</button>` : '<i></i>'}</div>`
+  const bloco = (titulo, campos, chave, tag = '') => `<div class="mt-cad-bloco"><div class="mt-cad-cab"><b>${titulo}</b>${tag}<button type="button" class="btn small ghost" data-mt-copiar-bloco="${chave}">Copiar tudo</button></div>${campos.map(linha).join('')}</div>`
+  const ativos = c.onus.map((o, i) => ({ o, i })).filter(x => x.o.ativo), baixados = c.onus.map((o, i) => ({ o, i })).filter(x => !x.o.ativo)
+  const onusHtml = ({ o, i }) => bloco(`Ônus do Imóvel · ${esc(o.campos[0].valor || o.ato)}`, o.campos, `onus:${i}`, `<span class="mt-tag ${o.ativo ? 'atencao' : ''}">${o.ativo ? 'pendente' : 'baixado'}</span>`)
+  return `<h4>Pronto para o cadastro</h4>
+    <p class="mt-cad-ajuda">Os campos na ordem da tela do bem imóvel. Clique no ícone para copiar um valor ou em "Copiar tudo" para o bloco inteiro; em cinza, o que a matrícula não diz.</p>
+    ${bloco('Bem Imóvel', c.bem, 'bem')}
+    ${ativos.length ? ativos.map(onusHtml).join('') : '<p class="mt-vazio">Nenhum ônus pendente para cadastrar.</p>'}
+    ${baixados.length ? `<details class="mt-mais"><summary>Ônus baixados (${baixados.length})</summary>${baixados.map(onusHtml).join('')}</details>` : ''}
+    <div class="mt-acoes"><button type="button" class="btn small" data-mt-planilha>Planilha do cadastro (Excel)</button></div>`
+}
+async function copiar(txt, botao) {
+  try { await navigator.clipboard.writeText(txt) } catch {
+    const t = document.createElement('textarea'); t.value = txt; t.style.position = 'fixed'; t.style.opacity = '0'; document.body.append(t); t.select()
+    try { document.execCommand('copy') } catch { /* sem área de transferência */ } t.remove()
+  }
+  if (botao) { botao.classList.add('ok'); setTimeout(() => botao.classList.remove('ok'), 1200) }
+  V.toast('Copiado.')
+}
+// planilha do cadastro: uma linha por ônus com as colunas da tela, e os dados do bem imóvel no começo de cada linha
+// (CSV com ponto e vírgula e BOM, abre direto no Excel)
+function baixarPlanilha(m) {
+  const c = m.cadastro; if (!c) return
+  const cel = v => { const s = String(v ?? ''); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s }
+  const bemCols = c.bem.filter(x => ['Bem imóvel', 'Matrícula', 'Área (ha)', 'Município', 'Cartório'].includes(x.campo))
+  const onusCols = c.onus[0]?.campos.map(x => x.campo) || ['Nr. registro', 'Tipo de documento', 'Tipo', 'Qtde. área', 'Valor registro', 'Saldo devedor', 'Tipo de gravame', 'Débitos com terceiro', 'Credor', 'Número do título', 'Data de vencimento', 'Status', 'Contrato', 'Observação']
+  const linhas = [[...bemCols.map(x => x.campo), ...onusCols].map(cel).join(';')]
+  for (const o of c.onus.length ? c.onus : [{ campos: [] }]) linhas.push([...bemCols.map(x => x.valor), ...onusCols.map(k => o.campos.find(x => x.campo === k)?.valor || '')].map(cel).join(';'))
+  const blob = new Blob(['﻿' + linhas.join('\r\n')], { type: 'text/csv;charset=utf-8' })
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `cadastro-matricula-${String(m.laudo.imovel.matricula || '').replace(/\D/g, '') || 'sem-numero'}.csv`
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+}
 function ligarAcoes(m, ctx) {
   const el = corpo(); if (!el) return
   el.onclick = async e => {
+    const cp = e.target.closest('[data-mt-copiar]')
+    if (cp) return copiar(cp.dataset.mtCopiar, cp)
+    const cb = e.target.closest('[data-mt-copiar-bloco]')
+    if (cb && m?.cadastro) {
+      const k = cb.dataset.mtCopiarBloco, campos = k === 'bem' ? m.cadastro.bem : m.cadastro.onus[Number(k.split(':')[1])]?.campos || []
+      return copiar(campos.filter(x => x.valor).map(x => `${x.campo}: ${x.valor}`).join('\n'), cb)
+    }
+    if (m && e.target.closest('[data-mt-planilha]')) return baixarPlanilha(m)
     if (e.target.closest('[data-mt-nova]')) return abrir({ imovel: ctx.imovel, producerId: ctx.producerId || m?.producerId || '' })
     if (m && e.target.closest('[data-mt-imprimir]')) return imprimir(m)
     if (m && e.target.closest('[data-mt-apagar]')) {
@@ -250,7 +297,7 @@ function imprimir(m) {
     .mt-eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#6c7f78}.mt-sit,.mt-tag,.mt-nivel{font-size:11px;font-weight:700;text-transform:uppercase}.critico{color:#b42318}.atencao{color:#9a6a08}
     .mt-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.mt-kpis div{border:1px solid #dce8e4;border-radius:8px;padding:6px 8px}.mt-kpis span{display:block;font-size:10px;text-transform:uppercase;color:#6c7f78}
     ul{padding-left:18px}.mt-enroscos{list-style:none;padding:0}.mt-enroscos li{display:flex;gap:8px;padding:4px 0;border-bottom:1px solid #edf2f0}.mt-enroscos p{margin:0}details{margin-top:10px}details>summary{font-weight:700}
-    .mt-acoes,button{display:none}.mt-imovel{border:1px solid #dce8e4;border-radius:8px;padding:8px;margin-bottom:6px}dl{display:grid;grid-template-columns:180px 1fr;gap:4px 10px}dd{margin:0}.mt-atos li{margin-bottom:4px}.mt-atos span{color:#6c7f78;margin:0 6px}.mt-atos p{display:inline}`
+    .mt-acoes,button{display:none}.mt-cad-bloco{border:1px solid #dce8e4;border-radius:8px;padding:6px 8px;margin-bottom:8px;page-break-inside:avoid}.mt-cad-cab{display:flex;gap:8px;font-weight:700;border-bottom:1px solid #edf2f0;padding-bottom:4px}.mt-cad-l{display:grid;grid-template-columns:150px 1fr;gap:8px;padding:2px 0}.mt-cad-l>span{color:#6c7f78}.mt-cad-l i{display:none}.mt-cad-ajuda{color:#6c7f78;font-size:11px}.mt-imovel{border:1px solid #dce8e4;border-radius:8px;padding:8px;margin-bottom:6px}dl{display:grid;grid-template-columns:180px 1fr;gap:4px 10px}dd{margin:0}.mt-atos li{margin-bottom:4px}.mt-atos span{color:#6c7f78;margin:0 6px}.mt-atos p{display:inline}`
   w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Matrícula ${esc(m.laudo.imovel.matricula || '')} · VAL Geomap</title><style>${css}</style></head><body>${htmlLaudo(m)}</body></html>`)
   w.document.close(); w.document.querySelectorAll('details').forEach(d => { d.open = true })
   setTimeout(() => w.print(), 300)
