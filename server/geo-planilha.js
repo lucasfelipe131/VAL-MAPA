@@ -80,3 +80,38 @@ ${colunas.length ? `${tituloTabela ? `<h2 class="tab">${xml(tituloTabela)}</h2>`
 <tbody>${linhas.map(l => `<tr${l.novo ? ' class="novo"' : ''}>${colunas.map(c => { const v = l[c.chave]; return c.tipo === 'link' && v ? `<td><a href="${xml(v)}">mapa</a></td>` : `<td${c.tipo === 'numero' ? ' class="n"' : c.classe ? ` class="${c.classe}"` : ''}>${num(v)}</td>` }).join('')}</tr>`).join('')}</tbody></table>` : ''}
 <div class="notas">${notas.map(n => `<p>${xml(n)}</p>`).join('')}</div></body></html>`
 }
+
+// A resposta da VAL (um agente ou qualquer pergunta) numa página A4 retrato para imprimir ou salvar em PDF: o mesmo
+// Markdown simples da tela (#### título, listas, **negrito**), sem as marcações de mapa, com os arquivos e os links
+// de navegação no fim. Tudo escapado; só links do próprio Geomap ou do Google Maps.
+export function paginaBriefing({ titulo = 'Resposta da VAL', pergunta = '', texto = '', arquivos = [], navegacao = [], emitido = new Date() }) {
+  const inline = s => xml(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+  const linhas = String(texto).replace(/\s*\[\[[imepvu]:[^\]\s|]{1,80}\]\]/g, '').split('\n'), out = []
+  let lista = null
+  const fecha = () => { if (lista) { out.push(`<${lista.t}>${lista.itens.map(x => `<li>${inline(x)}</li>`).join('')}</${lista.t}>`); lista = null } }
+  for (const l of linhas) {
+    const t = l.trim(), ul = t.match(/^[-*•]\s+(.*)$/), ol = t.match(/^\d+[.)]\s+(.*)$/)
+    if (ul || ol) { const tp = ul ? 'ul' : 'ol'; if (lista && lista.t !== tp) fecha(); (lista ||= { t: tp, itens: [] }).itens.push((ul || ol)[1]); continue }
+    fecha()
+    if (!t) continue
+    const h = t.match(/^#{1,4}\s+(.*)$/)
+    out.push(h ? `<h2>${inline(h[1])}</h2>` : `<p>${inline(t)}</p>`)
+  }
+  fecha()
+  const seguro = u => /^(\/api\/geo\/|\/relatorio\.html|https:\/\/www\.google\.com\/maps\/)/.test(String(u || ''))
+  const links = [...arquivos, ...navegacao].filter(a => seguro(a.url))
+  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${xml(titulo)} · VAL Geomap</title>
+<style>@page{size:A4;margin:12mm}body{font:12.5px/1.5 Arial,Helvetica,sans-serif;color:#1c2421;margin:18px auto;max-width:820px;padding:0 16px}
+header{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;border-bottom:2px solid #0b6247;padding-bottom:8px;margin-bottom:12px}h1{font-size:19px;margin:0;color:#0b2b27}
+.pergunta{color:#5b6b66;font-size:12.5px;margin-top:3px}.marca{font-weight:800;color:#0b6247;white-space:nowrap;font-size:12px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#0b6247;margin:14px 0 4px;border-bottom:1px solid #dce8e4;padding-bottom:2px}
+p{margin:4px 0}ul,ol{margin:4px 0;padding-left:20px}li{margin:2px 0}b{color:#0b2b27}
+.links{margin-top:14px;border-top:1px solid #dce8e4;padding-top:8px;display:flex;flex-wrap:wrap;gap:6px}.links a{border:1px solid #bcd3ca;border-radius:6px;padding:3px 8px;text-decoration:none;font-weight:700;color:#0b6247;font-size:11.5px}
+.acoes{text-align:center;margin:0 0 12px}.acoes button{font:700 13px Arial;padding:8px 16px;border:0;border-radius:8px;background:#0b6247;color:#fff;cursor:pointer}
+.notas{color:#5b6b66;font-size:10.5px;margin-top:12px}@media print{.acoes{display:none}body{margin:0;max-width:none;padding:0}h2{break-after:avoid}li{break-inside:avoid}a{text-decoration:none}}</style></head><body>
+<div class="acoes"><button onclick="print()">Imprimir ou salvar em PDF</button></div>
+<header><div><h1>${xml(titulo)}</h1>${pergunta ? `<div class="pergunta">Pedido: “${xml(pergunta)}”</div>` : ''}</div><div class="marca">VAL Geomap · ${xml(emitido.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' }))}</div></header>
+${out.join('\n')}
+${links.length ? `<div class="links">${links.map(a => `<a href="${xml(a.url)}" target="_blank" rel="noopener">${xml(a.rotulo)}</a>`).join('')}</div>` : ''}
+<div class="notas"><p>Gerado pela VAL com a base do Geomap (cadastros públicos, Banco Central, IBGE, CONAB, MapBiomas, IBAMA). Nomes de donos são pistas; mercado e potencial são estimativas. Confirme com o produtor antes de decidir.</p></div></body></html>`
+}

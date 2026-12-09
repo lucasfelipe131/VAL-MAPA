@@ -287,13 +287,39 @@ function fecharDialogo() { document.querySelector('.im-dialogo')?.remove(); if (
 // ---------------------------------------------------------------------------------------------
 const EXEMPLOS = [
   'Mapeie os produtores num raio de 30 km da Cotrijal em Não-Me-Toque',
-  'Quais são os 10 maiores produtores da base em Santo Ângelo que ainda não são clientes?',
-  'Compare Ijuí, Cruz Alta e Tupanciretã em potencial, armazenagem e valor da terra',
-  'Quais municípios têm mais safra do que armazém?',
-  'Empresas de grãos com capital acima de R$ 1 milhão em Palmeira das Missões',
-  'Imóveis com mais de 500 ha e embargo ativo no RS',
-  'Quem pode ser o dono das maiores áreas sem vínculo em Cruz Alta?'
+  'Os 10 maiores produtores de Santo Ângelo que ainda não são clientes',
+  'Radar de oportunidades em São Luiz Gonzaga',
+  'Quem tem custeio de soja vencendo até junho em Ijuí?',
+  'Carteira em risco',
+  'Imóveis com mais de 500 ha e embargo ativo no RS'
 ]
+// agentes (a lista vem do servidor em /api/geo/ia; esta é a reserva enquanto carrega)
+const AGENTES_PADRAO = [
+  { id: 'visita', nome: 'Agente de Visita', papel: 'Prepara a visita a um produtor', icone: 'pessoa', modelo: 'Prepare a visita ao produtor ', exemplo: 'Prepare a visita ao Costa Beber em Santo Ângelo' },
+  { id: 'semana', nome: 'Agente Comercial', papel: 'Monta a semana de campo', icone: 'rota', modelo: 'Monte minha semana de visitas em ', exemplo: 'Monte minha semana de visitas em São Luiz Gonzaga' },
+  { id: 'credito', nome: 'Agente de Crédito', papel: 'Parecer para prazo ou barter', icone: 'moeda', modelo: 'Posso vender a prazo para o ', exemplo: 'Posso fazer barter com o Costa Beber?' },
+  { id: 'socioambiental', nome: 'Agente Socioambiental', papel: 'EUDR, embargos e pendências', icone: 'folha', modelo: 'Pendências socioambientais da carteira', exemplo: 'Checagem EUDR da carteira' },
+  { id: 'mercado', nome: 'Agente de Mercado', papel: 'Diagnóstico e estratégia de uma região', icone: 'grafico', modelo: 'Estratégia para ganhar mercado em ', exemplo: 'Estratégia para ganhar mercado em Ijuí' },
+  { id: 'consultor', nome: 'Agente Consultor', papel: 'Explica conceitos e o Geomap', icone: 'livro', modelo: 'O que é ', exemplo: 'Qual a diferença entre CPR física e financeira?' }
+]
+// ícones de traço simples dos agentes (currentColor; o resto do Geomap usa o mesmo estilo)
+const ICO_AGENTE = {
+  pessoa: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/>',
+  rota: '<circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h6a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h6"/>',
+  moeda: '<circle cx="12" cy="12" r="8"/><path d="M14.5 9.2c-.6-.8-1.5-1.2-2.5-1.2-1.5 0-2.6.8-2.6 2s1.1 1.7 2.6 2 2.6.8 2.6 2-1.1 2-2.6 2c-1 0-1.9-.4-2.5-1.2M12 6.5v11"/>',
+  folha: '<path d="M5 19c0-8 5-13 14-14-1 9-6 14-14 14z"/><path d="M5 19l7-7"/>',
+  grafico: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  livro: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5V5.5M8 7h8"/>'
+}
+const icoAgente = n => `<svg class="ia-ag-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICO_AGENTE[n] || ICO_AGENTE.livro}</svg>`
+const agentesDaVal = () => (P.ia.status?.agentes?.length ? P.ia.status.agentes : AGENTES_PADRAO)
+function htmlAgentes() {
+  return `<div class="ia-agentes"><span>Agentes da VAL</span><div class="ia-ag-grade">${agentesDaVal().map(a => `
+    <div class="ia-ag">
+      <button type="button" class="ia-ag-abrir" data-ia-agente="${esc(a.id)}" title="${esc(a.descricao || a.papel)}">${icoAgente(a.icone)}<b>${esc(a.nome)}</b><small>${esc(a.papel)}</small></button>
+      <button type="button" class="ia-ag-ex" data-ia-ex="${esc(a.exemplo)}" data-ia-ex-agente="${esc(a.id)}">“${esc(a.exemplo)}”</button>
+    </div>`).join('')}</div></div>`
+}
 // O botão da leitura de matrícula usa o mesmo visual (.im-ia-btn): procura só o da VAL (.ia-val-btn), senão, quando
 // o da matrícula carregava antes, a VAL não aparecia. Fica sempre antes do da matrícula.
 function montarBotaoIA() {
@@ -312,7 +338,7 @@ function gavetaIA() {
   el = document.createElement('aside')
   el.id = 'im-ia'; el.className = 'im-fm im-ia'; el.hidden = true; el.setAttribute('aria-label', 'VAL')
   el.innerHTML = `
-    <header class="im-fm-topo"><div><span>VAL</span><h2>Pergunte à base</h2></div><button type="button" class="im-fm-x" data-ia-fechar title="Fechar (Esc)" aria-label="Fechar a VAL">${ico('fechar')}</button></header>
+    <header class="im-fm-topo"><div><span>VAL</span><h2>Pergunte à base</h2></div><button type="button" class="btn small ia-ag-btn" data-ia-agentes aria-expanded="false" title="Mostrar os agentes da VAL">Agentes</button><button type="button" class="im-fm-x" data-ia-fechar title="Fechar (Esc)" aria-label="Fechar a VAL">${ico('fechar')}</button></header>
     <div class="ia-aviso" id="ia-aviso" hidden></div>
     <div class="ia-conversa" id="ia-conversa" aria-live="polite"></div>
     <form class="ia-form" id="ia-form">
@@ -343,6 +369,7 @@ async function abrirIA() {
     try { P.ia.status = await V.api('/api/geo/ia') } catch (e) { P.ia.status = { disponivel: false, motivo: e.message } }
     const aviso = document.getElementById('ia-aviso')
     if (aviso && !P.ia.status.disponivel) { aviso.hidden = false; aviso.innerHTML = `<b>VAL desligada neste servidor</b><span>${esc(P.ia.status.motivo || '')} Quem administra o servidor cria a chave no console da Anthropic e põe na variável ANTHROPIC_API_KEY do Railway.</span>` }
+    desenharConversa()
   }
 }
 function fecharIA() {
@@ -353,8 +380,15 @@ function fecharIA() {
 }
 function cliqueIA(e) {
   if (e.target.closest('[data-ia-fechar]')) return fecharIA()
-  if (e.target.closest('[data-ia-limpar]')) { P.ia.conversa = []; P.ia.camada?.clearLayers(); return desenharConversa() }
-  const ex = e.target.closest('[data-ia-ex]'); if (ex) return perguntar(ex.dataset.iaEx)
+  if (e.target.closest('[data-ia-limpar]')) { P.ia.conversa = []; P.ia.galeria = false; P.ia.camada?.clearLayers(); return desenharConversa() }
+  if (e.target.closest('[data-ia-agentes]')) { P.ia.galeria = !P.ia.galeria; desenharConversa(); if (P.ia.galeria) document.getElementById('ia-conversa')?.scrollTo({ top: 0 }); return }
+  const ag = e.target.closest('[data-ia-agente]')
+  if (ag) {
+    const a = agentesDaVal().find(x => x.id === ag.dataset.iaAgente); const q = document.getElementById('ia-q'); if (!a || !q) return
+    q.value = a.modelo; P.ia.agenteSugerido = { id: a.id, modelo: a.modelo }; P.ia.galeria = false; desenharConversa()
+    q.focus(); q.setSelectionRange(q.value.length, q.value.length); return
+  }
+  const ex = e.target.closest('[data-ia-ex]'); if (ex) { P.ia.galeria = false; return perguntar(ex.dataset.iaEx, { agente: ex.dataset.iaExAgente || '' }) }
   const mapa = e.target.closest('[data-ia-mapa]'); if (mapa) { const it = P.ia.conversa[Number(mapa.dataset.iaMapa)]; if (it) marcarNoMapa(it, { voar: true }); return }
   const ref = e.target.closest('[data-ref]'); if (!ref) return
   e.preventDefault()
@@ -367,16 +401,18 @@ function cliqueIA(e) {
   if (t === 'v') { if (r?.ponto) V.state.map.flyTo([r.ponto[1], r.ponto[0]], Math.max(V.state.map.getZoom(), 13), { duration: 0.8 }); return V.showDetail(id) }
   if (t === 'u' && r?.ponto) { if (innerWidth <= 900) fecharIA(); return window.valRaio?.abrir({ lat: r.ponto[1], lng: r.ponto[0], nome: r.nome }) }
 }
-async function perguntar(texto) {
+async function perguntar(texto, { agente = '' } = {}) {
   const q = String(texto || '').trim()
   await abrirIA()
   if (!q || P.ia.ocupado) return
-  P.ia.ocupado = true
+  const sug = P.ia.agenteSugerido; P.ia.agenteSugerido = null
+  if (!agente && sug && q.toLowerCase().startsWith(sug.modelo.trim().toLowerCase().slice(0, 12))) agente = sug.id
+  P.ia.ocupado = true; P.ia.galeria = false
   const item = { pergunta: q, resposta: '', passos: [], estado: 'pensando', t0: Date.now() }
   const historico = P.ia.conversa.filter(x => x.estado === 'ok').slice(-6).map(x => ({ pergunta: x.pergunta, resposta: x.resposta }))
   P.ia.conversa.push(item); desenharConversa()
   try {
-    const resp = await fetch('/api/geo/ia', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ pergunta: q, historico, unidade: window.valUnidade?.get() || 't' }) })
+    const resp = await fetch('/api/geo/ia', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ pergunta: q, historico, unidade: window.valUnidade?.get() || 't', ...(agente ? { agente } : {}) }) })
     if (!resp.ok || !resp.body) { const j = await resp.json().catch(() => ({})); throw new Error(j.error || j.message || `Erro ${resp.status}`) }
     const leitor = resp.body.getReader(), dec = new TextDecoder()
     let buf = '', fim = false
@@ -391,7 +427,7 @@ async function perguntar(texto) {
         const d = JSON.parse(dado)
         if (tipo === 'passo') { item.passos.push(d.texto); desenharConversa() }
         if (tipo === 'erro') { item.estado = 'erro'; item.erro = d.mensagem; fim = true }
-        if (tipo === 'fim') { Object.assign(item, { resposta: d.resposta, refs: d.referencias, mapa: d.mapa, uso: d.uso, ms: d.ms, cortada: d.cortada, arquivos: d.arquivos || [], navegacao: (d.navegacao || []).filter(x => /^https:\/\/www\.google\.com\/maps\//.test(x.url || '')), motor: d.motor || '', estado: 'ok' }); fim = true; marcarNoMapa(item, { voar: true }) }
+        if (tipo === 'fim') { Object.assign(item, { resposta: d.resposta, refs: d.referencias, mapa: d.mapa, uso: d.uso, ms: d.ms, cortada: d.cortada, arquivos: d.arquivos || [], navegacao: (d.navegacao || []).filter(x => /^https:\/\/www\.google\.com\/maps\//.test(x.url || '')), motor: d.motor || '', agente: d.agente || null, estado: 'ok' }); fim = true; marcarNoMapa(item, { voar: true }) }
       }
     }
     if (item.estado === 'pensando') { item.estado = 'erro'; item.erro = 'A conexão caiu antes da resposta. Tente de novo.' }
@@ -401,22 +437,24 @@ async function perguntar(texto) {
 function desenharConversa() {
   const box = document.getElementById('ia-conversa'); if (!box) return
   const btn = document.getElementById('ia-enviar'); if (btn) { btn.disabled = P.ia.ocupado; btn.textContent = P.ia.ocupado ? 'Pesquisando…' : 'Perguntar' }
+  const btnAg = document.querySelector('[data-ia-agentes]'); if (btnAg) { btnAg.setAttribute('aria-expanded', String(Boolean(P.ia.galeria))); btnAg.classList.toggle('ativo', Boolean(P.ia.galeria)) }
   if (!P.ia.conversa.length) {
-    box.innerHTML = `<div class="ia-vazio"><p>Pergunte em português. A VAL cruza imóveis do CAR e do SIGEF, produtores da base, empresas do agro, dados dos municípios e a carteira do VAL, e marca no mapa o que citar.</p>
-      <span>Experimente</span><div class="ia-exemplos">${EXEMPLOS.map(x => `<button type="button" data-ia-ex="${esc(x)}">${esc(x)}</button>`).join('')}</div></div>`
+    box.innerHTML = `<div class="ia-vazio"><p>Pergunte em português. A VAL cruza imóveis do CAR e do SIGEF, produtores da base, empresas do agro, dados dos municípios e a carteira do VAL, e marca no mapa o que citar. Os agentes juntam várias consultas numa resposta pronta para o campo.</p>
+      ${htmlAgentes()}
+      <span>Consultas diretas</span><div class="ia-exemplos">${EXEMPLOS.map(x => `<button type="button" data-ia-ex="${esc(x)}">${esc(x)}</button>`).join('')}</div></div>`
     return
   }
-  box.innerHTML = P.ia.conversa.map((it, n) => `
+  box.innerHTML = (P.ia.galeria ? `<div class="ia-vazio ia-galeria">${htmlAgentes()}</div>` : '') + P.ia.conversa.map((it, n) => `
     <div class="ia-q">${esc(it.pergunta)}</div>
     <div class="ia-r ${it.estado}">
       ${it.estado === 'pensando' ? `<div class="ia-passos"><span class="ia-girando" aria-hidden="true"></span><b>Pesquisando na base…</b>${it.passos.map(p => `<small>✓ ${esc(p)}</small>`).join('')}</div>` : ''}
       ${it.estado === 'erro' ? `<p class="ia-erro">${esc(it.erro)}</p>` : ''}
-      ${it.estado === 'ok' ? `<div class="ia-texto">${md(it.resposta, it.refs, n)}</div>
+      ${it.estado === 'ok' ? `${it.agente ? `<div class="ia-selo">${icoAgente((agentesDaVal().find(a => a.id === it.agente.id) || {}).icone)}<span>${esc(it.agente.nome)}</span></div>` : ''}<div class="ia-texto">${md(it.resposta, it.refs, n)}</div>
         ${it.arquivos?.length ? `<div class="ia-arquivos">${it.arquivos.map(a => `<a class="btn small ${a.formato === 'xlsx' ? 'primary' : ''}" href="${esc(a.url)}" ${a.formato === 'pdf' ? 'target="_blank" rel="noopener"' : 'download'} title="${esc(a.descricao || '')}">${ico('doc')}<span>${esc(a.rotulo)}</span></a>`).join('')}<small>${esc(it.arquivos[0].legenda || 'Produtores, áreas, matrículas, CAR, SIGEF e coordenadas')}</small></div>` : ''}
         ${it.navegacao?.length ? `<div class="ia-arquivos ia-nav"><small>Navegar no Google Maps (abre no celular; em trechos de até 3 paradas)</small>${it.navegacao.map(a => `<a class="btn small" href="${esc(a.url)}" target="_blank" rel="noopener">${ico('alvo')}<span>${esc(a.rotulo)}</span></a>`).join('')}</div>` : ''}
         <div class="ia-meta">${totalNoMapa(it) ? `<button type="button" class="btn small" data-ia-mapa="${n}">${ico('alvo')}Mostrar ${fmt(totalNoMapa(it))} no mapa</button>` : ''}<small>${it.passos.length} consulta${it.passos.length === 1 ? '' : 's'} à base · ${it.ms < 1000 ? `${fmt(it.ms || 0)} ms` : `${fmt((it.ms || 0) / 1000, 0)} s`}${it.motor === 'local' ? ' · VAL local, sem custo' : ''}${it.cortada ? ' · resposta cortada' : ''}</small></div>` : ''}
     </div>`).join('')
-  box.scrollTop = box.scrollHeight
+  if (!P.ia.galeria) box.scrollTop = box.scrollHeight
 }
 // Markdown simples e seguro: escapa tudo antes; marcações [[t:id]] viram chips
 const ROT_REF = { i: 'imóvel', p: 'produtor', e: 'CNPJ', m: 'município', v: 'cliente', u: 'unidade' }
@@ -441,6 +479,8 @@ function md(texto, refs = {}, n = 0) {
   return out.join('')
 }
 const totalNoMapa = it => ['i', 'p', 'v', 'u', 'contornos'].reduce((s, t) => s + (it.mapa?.[t]?.length || 0), 0)
+// cores dos dias da semana do Agente Comercial (validadas para daltonismo; o rótulo "dia.parada" também diz o dia)
+const COR_DIA = ['#1d4ed8', '#c2410c', '#7e22ce', '#0d9488', '#be123c']
 const COR_LUGAR = { val: ['#0b2b27', '#c8f25e'], concorrente: ['#7a1f1f', '#ff8a7a'], armazem: ['#4f2d94', '#d9c8ff'], municipio: ['#0b2b27', '#ffffff'], ponto: ['#0b2b27', '#ffffff'] }
 function marcarNoMapa(it, { voar = false } = {}) {
   const map = V.state.map
@@ -470,13 +510,16 @@ function marcarNoMapa(it, { voar = false } = {}) {
       .bindTooltip(`<b>${esc(c.rot || '')}</b><span>${esc(c.sub || '')}</span>`, { className: 'im-tip', sticky: true }).addTo(P.ia.camada)
     pts.push(pg.getBounds().getCenter())
   }
-  // roteiro de visitas: a linha na ordem das paradas e o número de cada parada (a saída é o 0)
-  const rota = (it.mapa?.rota?.pontos || []).filter(p => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]))
-  if (rota.length > 1) {
-    L.polyline(rota, { pane: 'imIA', renderer: P.ia.rend, color: '#0b2b27', weight: 3, opacity: 0.85, dashArray: '2 7', lineCap: 'round', interactive: false }).addTo(P.ia.camada)
-    const rot = it.mapa.rota.rotulos || []
-    rota.forEach((p, i) => { if (rot[i] == null || rot[i] === '') return; pts.push(p); L.marker(p, { pane: 'imIA', interactive: false, keyboard: false, icon: L.divIcon({ className: 'ia-parada', html: `<span>${esc(String(rot[i]))}</span>`, iconSize: [20, 20], iconAnchor: [-4, 22] }) }).addTo(P.ia.camada) })
-  }
+  // roteiro de visitas: a linha na ordem das paradas e o número de cada parada (a saída é o 0); a semana do Agente
+  // Comercial traz uma rota por dia, cada uma com a sua cor (o rótulo "2.3" = dia 2, 3ª parada)
+  const rotas = it.mapa?.rotas?.length ? it.mapa.rotas : it.mapa?.rota ? [it.mapa.rota] : []
+  rotas.forEach((rt, k) => {
+    const rota = (rt?.pontos || []).filter(p => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1])); if (rota.length < 2) return
+    const cor = rotas.length > 1 ? COR_DIA[k % COR_DIA.length] : '#0b2b27'
+    L.polyline(rota, { pane: 'imIA', renderer: P.ia.rend, color: cor, weight: 3, opacity: 0.85, dashArray: '2 7', lineCap: 'round', interactive: false }).addTo(P.ia.camada)
+    const rot = rt.rotulos || []
+    rota.forEach((p, i) => { if (rot[i] == null || rot[i] === '' || (k > 0 && rot[i] === 'S')) return; pts.push(p); L.marker(p, { pane: 'imIA', interactive: false, keyboard: false, icon: L.divIcon({ className: `ia-parada${String(rot[i]).length > 2 ? ' largo' : ''}`, html: `<span style="${rotas.length > 1 && rot[i] !== 'S' ? `background:${cor};color:#fff` : ''}">${esc(String(rot[i]))}</span>`, iconSize: [20, 20], iconAnchor: [-4, 22] }) }).addTo(P.ia.camada) })
+  })
   for (const id of it.mapa?.i || []) { const r = it.refs.i[id]; if (r?.ponto) marca([r.ponto[1], r.ponto[0]], window.valGeo.rotulo(r), `${r.fonte} · ${r.municipio} · ${fmt(r.areaHa)} ha`, () => window.valGeo.mostrarImovel(r)) }
   for (const id of it.mapa?.p || []) { const r = it.refs.p[id]; if (r?.ponto) marca([r.ponto[1], r.ponto[0]], r.nome, `Produtor da base · ${r.municipio}${r.potencialT ? ` · ~${potC(r.potencialT)}` : ''}${r.cliente ? ' · cliente VAL' : ''}`, () => abrirProspecto(id, r)) }
   // clientes do VAL (azul) e unidades/armazéns (quadrado)

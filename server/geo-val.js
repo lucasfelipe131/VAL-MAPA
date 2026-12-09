@@ -13,7 +13,12 @@
 //   roteiro de visitas com os 8 maiores que não são clientes a 30 km da Cotrijal em Não-Me-Toque · roteiro para visitar
 //   meus clientes a 20 km de Ijuí · ... sem volta · 30 min por visita → ordem, km, tempo, rota no mapa e Google Maps
 //   ... e gere Excel / planilha / PDF
+// Agentes (server/geo-agentes.js) juntam várias consultas numa resposta: visita a um produtor, semana de campo,
+// parecer de crédito, socioambiental/EUDR, mercado de uma região; o Agente Consultor responde "o que é …" pela base
+// de conhecimento (server/geo-conhecimento.js).
 import { horasTxt } from './geo-roteiro.js'
+import { createAgentes, RE_CONCEITO, AGENTES, NOME_AGENTE } from './geo-agentes.js'
+import { respostaConhecimento, glossario } from './geo-conhecimento.js'
 
 const semAcento = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
 const limpo = s => semAcento(s).replace(/[^a-z0-9.,/ -]+/g, ' ').replace(/\s+/g, ' ').trim()
@@ -109,15 +114,15 @@ export function linhaDeCredito(t) {
 }
 
 export function createValLocal({ consultas }) {
-  const status = () => ({ disponivel: true, motor: 'local', modelo: 'VAL (Geomap, sem custo por pergunta)', limiteDia: null })
+  const status = () => ({ disponivel: true, motor: 'local', modelo: 'VAL (Geomap, sem custo por pergunta)', limiteDia: null, agentes: AGENTES })
 
   // município citado na frase: o nome mais comprido que aparece inteiro
   let muns = null
   const municipios = () => (muns ||= consultas.municipios().map(m => ({ ...m, chave: ` ${limpo(m.nome).replace(/-/g, ' ')} ` })).sort((a, b) => b.chave.length - a.chave.length))
-  const acharMunicipio = t => { const s = ` ${t.replace(/-/g, ' ')} `; return municipios().find(m => s.includes(m.chave)) || null }
+  const acharMunicipio = t => { const s = ` ${t.replace(/[-,;:!?.]/g, ' ')} `; return municipios().find(m => s.includes(m.chave)) || null }
   // todos os municípios citados ("entre São Luiz Gonzaga e São Miguel das Missões"), na ordem da frase
   const acharMunicipios = t => {
-    let s = ` ${t.replace(/-/g, ' ')} `; const achados = []
+    let s = ` ${t.replace(/[-,;:!?.]/g, ' ')} `; const achados = []
     for (const m of municipios()) { const i = s.indexOf(m.chave); if (i >= 0) { achados.push({ m, i }); s = s.slice(0, i + 1) + '#'.repeat(m.chave.length - 2) + s.slice(i + m.chave.length - 1) } }
     return achados.sort((a, b) => a.i - b.i).map(x => x.m)
   }
@@ -148,14 +153,20 @@ export function createValLocal({ consultas }) {
     return { lugar: resto.trim(), municipio }
   }
 
-  async function perguntar({ pergunta }, { aoPasso = () => {} } = {}) {
+  async function perguntar({ pergunta, agente: agentePedido = '' }, { aoPasso = () => {} } = {}) {
     const t0 = Date.now(), original = String(pergunta || '').trim().slice(0, 600)
     if (!original) throw new Error('Escreva a pergunta.')
     const t = limpo(original), passos = []
     const passo = texto => { passos.push(texto); aoPasso({ texto, n: passos.length }) }
     const querArquivo = RE_ARQUIVO.test(t)
-    let r
-    if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz|como (funciona|usar))\b/.test(t) || t.length < 3) r = ajuda()
+    let r = null
+    if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz)\b/.test(t) || /^como (funciona|usar)( a val| o geomap| voce| isso)?$/.test(t) || t.length < 3) r = ajuda()
+    else if (/\b(glossario|o que (voce|vc|a val) (sabe|explica)|lista de conceitos|quais conceitos)\b/.test(t)) r = { texto: glossario(), agente: 'consultor' }
+    // agente pedido pela tela (ou pela IA): roda direto; senão, conceito ("o que é CPR") e depois os agentes pela frase
+    if (!r && agentes.ids.has(agentePedido)) r = await agentes.rodar(agentePedido, original, t, passo)
+    if (!r && RE_CONCEITO.test(t)) { const kb = respostaConhecimento(original); if (kb) r = { texto: kb.texto, agente: 'consultor' } }
+    if (!r) { const id = agentes.detectar(t); if (id) r = await agentes.rodar(id, original, t, passo) }
+    if (r) { /* respondido por um agente */ }
     else if (RE_PIVO.test(t) && !RE_FICHA.test(t)) r = await pivos(original, t, passo)
     else if (RE_DADOS.test(t)) r = dadosDaBase()
     else if (RE_GARANTIA.test(t) && !RE_KM.test(t)) r = await garantias(original, t, passo)
@@ -175,10 +186,11 @@ export function createValLocal({ consultas }) {
     else if (/\b(produtor|produtores|prospect|maiores|quem planta|potencial)\b/.test(t) && acharMunicipio(t)) r = await produtoresMunicipio(t, passo)
     else r = await porNome(original, t, passo)
     const refs = await consultas.referencias({ i: r.marcas?.i || [], p: r.marcas?.p || [], v: r.marcas?.v || [], u: r.marcas?.u || [], m: r.marcas?.m || [] })
-    const mapa = { i: Object.keys(refs.i), p: Object.keys(refs.p), v: Object.keys(refs.v || {}), u: Object.keys(refs.u || {}), circulos: r.circulos || [], ...(r.rota ? { rota: r.rota } : {}), ...(r.contornos ? { contornos: r.contornos } : {}), ...(r.panorama ? { panorama: r.panorama } : {}) }
+    const mapa = { i: Object.keys(refs.i), p: Object.keys(refs.p), v: Object.keys(refs.v || {}), u: Object.keys(refs.u || {}), circulos: r.circulos || [], ...(r.rota ? { rota: r.rota } : {}), ...(r.rotas?.length > 1 ? { rotas: r.rotas } : {}), ...(r.contornos ? { contornos: r.contornos } : {}), ...(r.panorama ? { panorama: r.panorama } : {}) }
     let texto = r.texto.replace(/\[\[([imepvu]):([^\]\s|]{1,80})\]\]/g, (tudo, tp, id) => (refs[tp]?.[id] ? tudo : ''))
     if (r.arquivos?.length && querArquivo) texto += '\n\nOs arquivos estão prontos nos botões abaixo.'
-    return { resposta: texto, referencias: refs, mapa, arquivos: r.arquivos || [], navegacao: r.navegacao || [], passos, motor: 'local', ms: Date.now() - t0, cortada: false, recusou: false, uso: null, modelo: 'VAL' }
+    const agente = r.agente && NOME_AGENTE[r.agente] ? { id: r.agente, nome: NOME_AGENTE[r.agente] } : null
+    return { resposta: texto, referencias: refs, mapa, arquivos: r.arquivos || [], navegacao: r.navegacao || [], passos, agente, motor: 'local', ms: Date.now() - t0, cortada: false, recusou: false, uso: null, modelo: 'VAL' }
   }
 
   const arquivos = (params, rotulo = 'a lista') => {
@@ -232,6 +244,9 @@ export function createValLocal({ consultas }) {
       ...d.itens.map((x, i) => `${i + 1}. ${linhaProd(x)}`), '', 'Os nomes são pistas de cadastros públicos: confirme com o produtor.']
     return { texto: L.join('\n'), marcas: { p: d.itens.map(x => x.id), m: [m.cod] }, arquivos: arquivos({ tipo: 'municipio', municipio: m.nome, nc: f.so_nao_clientes, tp: f.tipo, potMin: f.potencial_min_t, areaMin: f.area_min_ha }, `Produtores de ${m.nome}`) }
   }
+  // os agentes usam as mesmas consultas e os ajudantes de frase desta VAL
+  const agentes = createAgentes({ consultas, h: { acharMunicipio, acharMunicipios, acharProdutor, lugarDoRaio } })
+  agentes.ids = new Set(AGENTES.map(a => a.id))
 
   async function carteira(t, passo) {
     const m = acharMunicipio(t)
@@ -304,7 +319,12 @@ export function createValLocal({ consultas }) {
     if (!d || !(d.imoveisComPistaDoNome?.length || d.produtoresDaBase?.length || d.produtoresVal?.length)) d = await consultas.buscarNome({ nome, municipio: m?.nome || '' })
     const doMun = x => (m && x.municipio === m.nome ? 0 : 1)   // com município na frase, as áreas dele vêm primeiro
     const im = [...(d.imoveisComPistaDoNome || [])].sort((a, b) => doMun(a) - doMun(b)), pros = d.produtoresDaBase || [], val = d.produtoresVal || []
-    if (!im.length && !pros.length && !val.length) return { texto: `Não achei “${nome}”${m ? ` em ${m.nome}` : ''} nas áreas do SIGEF, no Censo, nos produtores da base nem na carteira. Tente outro pedaço do nome ou o sobrenome.\n\n${ajuda().texto}` }
+    if (!im.length && !pros.length && !val.length) {
+      // não é nome de ninguém: pode ser um conceito ("CPR", "LTV", "reserva legal")
+      const kb = respostaConhecimento(original)
+      if (kb) return { texto: kb.texto, agente: 'consultor' }
+      return { texto: `Não achei “${nome}”${m ? ` em ${m.nome}` : ''} nas áreas do SIGEF, no Censo, nos produtores da base nem na carteira. Tente outro pedaço do nome ou o sobrenome.\n\n${ajuda().texto}` }
+    }
     const L = [`Para “${nome}”${m ? ` em ${m.nome}` : ''}:`]
     if (val.length) L.push('', 'Na carteira do VAL:', ...val.slice(0, 5).map(x => `- ${x.nome} [[v:${x.id}]] — ${x.municipio}`))
     if (pros.length) L.push('', 'Produtores da base:', ...pros.slice(0, 8).map(x => `- ${linhaProd(x)}`))
@@ -792,7 +812,10 @@ export function createValLocal({ consultas }) {
   }
 
   function ajuda() {
-    return { texto: ['Sou a **VAL**, a assistente do Geomap. Respondo direto da base, sem custo por pergunta. Peça, por exemplo:', '',
+    return { texto: ['Sou a **VAL**, a assistente do Geomap. Respondo direto da base, sem custo por pergunta.', '',
+      '**Agentes** (juntam várias consultas numa resposta pronta para o campo):',
+      ...AGENTES.map(a => `- **${a.nome}** — ${a.papel.toLowerCase()}: "${a.exemplo}"`), '',
+      '**Consultas diretas**, por exemplo:', '',
       '- "Produtores num raio de 30 km da Cotrijal em Não-Me-Toque" (ou da sua unidade, de um município; com "que não são clientes", "só empresas", "acima de 100 ha", "mais perto primeiro")',
       '- "Quanto grão há a 20 km de Santo Ângelo?"',
       '- "Maiores produtores de Cruz Alta que não são clientes"',
@@ -817,5 +840,5 @@ export function createValLocal({ consultas }) {
     catch (e) { enviar('erro', { mensagem: e.message || 'A VAL não conseguiu responder.' }) }
     finally { response.end() }
   }
-  return { status, perguntar, responder, filtros, lugarDoRaio }
+  return { status, perguntar, responder, filtros, lugarDoRaio, agentes: AGENTES }
 }
