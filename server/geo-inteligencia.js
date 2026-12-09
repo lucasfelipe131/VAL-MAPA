@@ -17,8 +17,9 @@ import { createGeoIA } from './geo-ia.js'
 import { perimetro, memorial, memorialSimples, memorialTecnico, usoDoSolo, kml, geojson, gpx, csvVertices, memorialHtml, zip, shapefileZip, direcao } from './geo-exportar.js'
 import { nomeHumano, marcarRepetidos, repararPoligono, consertarMojibake } from './geo-qualidade.js'
 import { baixarEmbargos, cruzarEmbargos, juntarEmbargos, chaveTad } from './geo-embargos.js'
-import { planilhaXlsx, planilhaCsv, paginaPdf } from './geo-planilha.js'
+import { planilhaXlsx, planilhaCsv, paginaPdf, paginaBriefing } from './geo-planilha.js'
 import { createValLocal } from './geo-val.js'
+import { buscarConhecimento } from './geo-conhecimento.js'
 import { createRasterMB, usoMapBiomas, resumoCobertura, CLASSES_MB, GRUPOS_MB } from './geo-mapbiomas.js'
 import { createLeitorMatricula, analisarMatricula, juntarEnroscos, TIPOS_ARQ_MATRICULA, MAX_MATRICULA, MAX_ARQUIVOS, fichaCadastro } from './geo-matricula.js'
 import { createRastros } from './geo-rastros.js'
@@ -1480,7 +1481,15 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     if (!unicas.size) return null
     const lista = [...unicas.values()].map(o => operacaoObj(o, c)), ativas = lista.filter(x => x.ativa), somar = l => l.reduce((s, x) => s + (x.valor || 0), 0)
     return { operacoes: lista.length, ativas: ativas.length, valorAtivo: somar(ativas), valorTotal: somar(lista), desde: lista.map(x => x.emissao).sort()[0] || '',
-      bancos: [...new Set(lista.map(x => x.banco))].slice(0, 6), produtos: [...new Set(lista.map(x => x.produto).filter(Boolean))].slice(0, 8), vencimentoFinal: ativas.map(x => x.vencimento).sort().pop() || '', fonte: c.fonte || '' }
+      bancos: [...new Set(lista.map(x => x.banco))].slice(0, 6), produtos: [...new Set(lista.map(x => x.produto).filter(Boolean))].slice(0, 8), vencimentoFinal: ativas.map(x => x.vencimento).sort().pop() || '', fonte: c.fonte || '',
+      bancosAtivos: [...new Set(ativas.map(x => x.banco))].slice(0, 8),
+      proximas: [...ativas].sort((x, y) => String(x.vencimento).localeCompare(String(y.vencimento))).slice(0, 8).map(x => ({ vencimento: x.vencimento, finalidade: x.finalidade, produto: x.produto, programa: x.programa, valor: x.valor, banco: x.banco })) }
+  }
+  // pivôs ativos dentro das áreas (centro do pivô no imóvel): quantos, hectares e os novos (MapBiomas, depois da ANA)
+  function pivosDasAreas(ids) {
+    const PV = pivosBase(); if (!PV) return null
+    const m = pivosPorImovel(), idx = [...new Set(ids.flatMap(id => m.get(id) || []))].map(i => PV.pivos[i]).filter(pv => (pv[5] || 0) >= PV.ativoDesde)
+    return idx.length ? { n: idx.length, ha: Math.round(idx.reduce((s, pv) => s + pv[2], 0)), novos: idx.filter(pv => pv[7] === 'mb').length } : null
   }
   // distância e rumo de um ponto [lng, lat] até outro ("a unidade fica a 12 km a nordeste do produtor")
   const rumoKm = (de, para) => { const dx = (para[0] - de[0]) * 111.32 * Math.cos(de[1] * Math.PI / 180), dy = (para[1] - de[1]) * 110.57; return { km: Math.round(Math.hypot(dx, dy) * 10) / 10, rumo: direcao((Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360) } }
@@ -1534,6 +1543,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       socioambiental: { nivel: piorNivel(rs.map(r => r.risco?.nivel || 'ok')), motivos: motivos.slice(0, 8) },
       eudr: { areas: areas.length, ok: contaEu('ok'), conferir: contaEu('conferir'), bloqueio: contaEu('bloqueio'), areaLivreHa: Math.round(areas.filter(a => a.eudr !== 'bloqueio').reduce((s, a) => s + (a.areaHa || 0), 0) * 100) / 100 },
       credito: creditoDasAreas(rs.map(r => r.id)),
+      pivos: pivosDasAreas(rs.map(r => r.id)),
       armazensProprios: (pros?.armazens || []).map(([la, ln, t]) => ({ lat: la, lng: ln, capacidadeT: Math.round(t || 0) })),
       // outorgas: pontos de captação vizinhos (até ~100 m) com a mesma finalidade e situação viram uma linha com a contagem
       outorgas: (pros?.outorgas || []).reduce((lista, [la, ln, finalidade, vazao, valida]) => {
@@ -2398,7 +2408,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const { centros, alternativas } = await centrosDoPedido({ lugar: pd.lugar || '', municipio: pd.municipio || '', lat: Number(pd.lat), lng: Number(pd.lng), todas_as_unidades: false })
     // ponto vindo do raio de captação: o nome do lugar que o usuário abriu vai para o título
     const c = { ...centros[0], ...(pd.nome && centros[0].tipo === 'ponto' ? { nome: String(pd.nome).slice(0, 80) } : {}) }
-    const r = await produtoresNoRaio({ centros: [c], km, tipo: pd.tp || '', soNaoClientes: nc, potMin: Number(pd.potMin) || 0, areaMin: Number(pd.areaMin) || 0, ordenar: 'potencial', limite: soClientes ? 0 : n })
+    const r = pd.ids ? { itens: [], clientesVal: [], total: 0 } : await produtoresNoRaio({ centros: [c], km, tipo: pd.tp || '', soNaoClientes: nc, potMin: Number(pd.potMin) || 0, areaMin: Number(pd.areaMin) || 0, ordenar: 'potencial', limite: soClientes ? 0 : n })
     // com credito=1: as paradas são quem tem mais crédito rural vencendo na janela (de/ate, finalidade, produto)
     const porCredito = pd.credito === '1' || pd.credito === true
     const cred = porCredito ? await vencimentosCredito({ lat: c.ponto[1], lng: c.ponto[0], nome: c.nome, km, de: pd.de, ate: pd.ate, finalidade: pd.finalidade || '', produto: pd.produto || '', nc, soClientes }) : null
@@ -2990,8 +3000,18 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     cabecalhoArquivo(response, formato, nomeArq)
     return response.end(corpo)
   }
+  // a resposta da VAL (de um agente ou de qualquer pergunta) numa página para imprimir: roda a pergunta de novo, sem a IA
+  async function enviarBriefing(response, pd) {
+    const q = String(pd.q || '').slice(0, 600).trim()
+    if (!q) throw domainError('Falta a pergunta (q).', 422)
+    const r = await valLocal.perguntar({ pergunta: q, agente: pd.agente || '' })
+    const html = paginaBriefing({ titulo: r.agente ? r.agente.nome : 'Resposta da VAL', pergunta: q, texto: r.resposta, arquivos: r.arquivos.filter(a => a.formato !== 'pdf' || !/tipo=briefing/.test(a.url)), navegacao: r.navegacao })
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+    response.end(html)
+  }
   async function enviarArquivoVal(response, sp) {
     const pd = Object.fromEntries(sp), formato = ['xlsx', 'csv', 'pdf'].includes(pd.formato) ? pd.formato : 'xlsx'
+    if (pd.tipo === 'briefing') return enviarBriefing(response, pd)
     if (pd.tipo === 'garantias') return enviarGarantias(response, pd, formato)
     if (pd.tipo === 'mercado') return enviarMercado(response, pd, formato)
     if (pd.tipo === 'mercado-rs') return enviarMercadoRS(response, pd, formato)
@@ -3317,8 +3337,16 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     lugares: e => lugaresIA(e), matricula: e => matriculaIA(e), buscarNome: e => buscarNomeGeral(e), referencias: e => referencias(e),
     ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e), vencimentos: e => vencimentosCredito(e), pivos: e => pivosNaArea(e), origem: e => origemDoGrao(e), concorrente: e => analiseConcorrente(e), armazensArea: e => armazensDaArea(e),
     unidadesDasEmpresas: e => unidadesDasEmpresas(e.nomes || [], e.municipio || ''), mercado: e => destinoDoGrao(e), mercadoRS: e => mercadoRS(e), radar: e => radarOportunidades(e), fontes: () => fontesDosDados(), carteiraRisco: e => carteiraEmRisco(e),
+    imoveis: e => filtrarImoveis(e), painelCarteira: () => painelCarteira(), mercadoNoPonto: e => mercadoNoPonto(e),
     garantias: e => (e.matricula ? garantiasPorMatricula({ numero: e.matricula, municipio: e.municipio || '', ltv: e.ltv }) : e.v || e.p ? garantiasDoProdutor(e) : garantiasDaCarteira(e))
   } })
+  // quem tende a receber o grão de um ponto (modelo de gravidade na célula de ~2 km): as 5 maiores empresas
+  function mercadoNoPonto({ lat, lng }) {
+    if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) return []
+    const C = armazensComNome(), nomes = new Map()
+    for (const x of C) if (!nomes.has(x.chave)) nomes.set(x.chave, x.nome)
+    return chancesNoPonto([Number(lng), Number(lat)]).slice(0, 5).map(([ch, p]) => ({ chave: ch, nome: nomes.get(ch) || ch, pct: Math.round(p * 1000) / 10 }))
+  }
   const motorDaVal = () => (motorIA || (clienteIA ? 'claude' : process.env.VAL_IA_MOTOR === 'claude' ? 'claude' : 'local')) === 'claude' && ia.status().disponivel ? 'claude' : 'local'
   // lugares pelos IDs da IA: u:<cadastro>, a:<armazém da CONAB>, m:<município>
   async function lugaresPorId(ids) {
@@ -3382,7 +3410,10 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   function matriculaIA({ numero = '', municipio = '' }) {
     return { itens: buscarMatricula(numero, municipio).itens.slice(0, 50).map(r => ({ id: r.id, nome: r.nome || '', fonte: r.f, municipio: r.municipio, areaHa: r.a, cns: r.cns || '', matricula: r.mat || '' })) }
   }
-  const ia = createGeoIA({ cliente: clienteIA, consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, raio: raioIA, produtoresRaio: produtoresRaioIA, lugares: lugaresIA, referencias, metricas: Object.keys(METRICAS_MUN), grupos: GRUPOS } })
+  const ia = createGeoIA({ cliente: clienteIA, consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, raio: raioIA, produtoresRaio: produtoresRaioIA, lugares: lugaresIA, referencias, metricas: Object.keys(METRICAS_MUN), grupos: GRUPOS,
+    // os agentes da VAL local e a base de conhecimento também servem à IA do Claude (quando ligada)
+    agente: async e => { const r = await valLocal.perguntar({ pergunta: e.pedido, agente: e.agente }); return { agente: r.agente?.nome || '', texto: r.resposta, arquivos: r.arquivos.map(a => ({ rotulo: a.rotulo, url: a.url })) } },
+    conhecimento: e => ({ itens: buscarConhecimento(e.pergunta || '', { limite: 3 }).map(x => ({ titulo: x.e.titulo, texto: x.e.texto, fonte: x.e.fonte })) }) } })
 
   // ---------------------------------------------------------------------------------------------
   // Leitura de matrícula (server/geo-matricula.js) e cruzamento com a base
@@ -3750,7 +3781,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       return json(response, 200, { ...r, fonte: empresas.info()?.fonte })
     }
     // pesquisa com IA: GET diz se está ligada; POST responde em eventos (passos e resposta final)
-    if (rota === 'ia' && method === 'GET') return json(response, 200, motorDaVal() === 'claude' ? { ...ia.status(), motor: 'claude' } : valLocal.status())
+    if (rota === 'ia' && method === 'GET') return json(response, 200, motorDaVal() === 'claude' ? { ...ia.status(), motor: 'claude', agentes: valLocal.agentes } : valLocal.status())
     if (rota === 'ia' && method === 'POST') {
       const body = await readBody(request)
       if (motorDaVal() === 'claude') return ia.responder(request, response, body)
