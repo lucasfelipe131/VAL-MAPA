@@ -646,8 +646,24 @@ async function carregarLeiturasMatricula(producerId) {
     document.getElementById('geo-mat').innerHTML = `<div class="geo-mat-cab"><b>Leituras de matrícula</b><button class="btn small" type="button" data-geo-mat-nova>Ler matrícula</button></div>
       ${r.itens.length ? `<ul class="geo-lista compacta">${r.itens.slice(0, 6).map(m => `<li><div class="geo-item"><b><a href="#" data-geo-mat-abrir="${esc(m.id)}">${m.matricula ? `Matrícula ${esc(m.matricula)}` : esc(m.arquivos?.[0]?.nome || 'Leitura')}</a></b>
           <span>${m.status === 'pronto' ? `<span class="badge ${SIT_MAT[m.situacao]?.[1] || ''}">${SIT_MAT[m.situacao]?.[0] || ''}</span> ` : m.status === 'erro' ? 'erro na leitura · ' : 'lendo… · '}${esc(m.cartorio || m.municipio || '')} · ${new Date(m.createdAt).toLocaleDateString('pt-BR')}</span></div></li>`).join('')}</ul>`
-        : `<p class="meta">${r.status?.disponivel ? 'Envie a certidão da matrícula: a IA mostra o dono, os ônus com valores e os enroscos.' : esc(r.status?.motivo || 'Leitura indisponível.')}</p>`}`
+        : `<p class="meta">${r.status?.disponivel ? 'Envie a certidão da matrícula: a IA mostra o dono, os ônus com valores e os enroscos.' : esc(r.status?.motivo || 'Leitura indisponível.')}</p>`}<div data-geo-garantias></div>`
+    if (r.itens.some(m => m.status === 'pronto')) carregarGarantias(producerId)
   } catch { /* sem leituras */ }
+}
+// garantia somada das matrículas lidas: terra nua, ônus que pesam e margem livre (o detalhe fica em cada laudo)
+const reaisCurto = v => (v >= 1e6 ? `R$ ${(v / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 2 })} mi` : `R$ ${Math.round(v || 0).toLocaleString('pt-BR')}`)
+async function carregarGarantias(producerId) {
+  try {
+    const g = await V.api(`/api/geo/garantias?v=${encodeURIComponent(producerId)}`), t = g.totais
+    const box = document.querySelector('[data-geo-garantias]')
+    if (V.state.selected !== producerId || !box || !t.matriculas) return
+    const q = `tipo=garantias&v=${encodeURIComponent(producerId)}`
+    box.innerHTML = `<div class="geo-garantias">
+      <b>Garantia pelas matrículas lidas</b>
+      <p>${t.matriculas} ${t.matriculas === 1 ? 'matrícula' : 'matrículas'}: terra nua ~${reaisCurto(t.valor)}, ônus que pesam ${reaisCurto(t.comprometido)}${t.comprometidoPct != null ? ` (${String(t.comprometidoPct).replace('.', ',')}%)` : ''}.
+        <strong>Margem livre até ${g.ltv}%: ${reaisCurto(t.margem)}</strong>${t.margemSeBaixar > t.margem ? ` (${reaisCurto(t.margemSeBaixar)} com as baixas dos vencidos)` : ''}.${t.inapta ? ` ${t.inapta} ${t.inapta === 1 ? 'matrícula fica' : 'matrículas ficam'} de fora por impedimento.` : ''}</p>
+      <span><a href="/api/geo/val/arquivo?formato=xlsx&${q}" download>Excel</a> · <a href="/api/geo/val/arquivo?formato=pdf&${q}" target="_blank" rel="noopener">PDF</a> · o detalhe e o que impede estão em cada laudo</span></div>`
+  } catch { /* sem garantia */ }
 }
 async function enviarDocumento(producerId) {
   const arq = document.getElementById('geo-doc-arquivo')?.files?.[0]

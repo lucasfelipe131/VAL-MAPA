@@ -8,6 +8,7 @@ import { Readable } from 'node:stream'
 import { createStore } from '../server/store.js'
 import { createGeoIntel } from '../server/geo-inteligencia.js'
 import { domainError } from '../server/rules.js'
+import { CLASSES_MB } from '../server/geo-mapbiomas.js'
 import { analisarMatricula, juntarEnroscos, limparDocumentos, normAto, createLeitorMatricula, ESQUEMA_MATRICULA, fichaCadastro, numeroRegistro, documentoDoOnus, gravameDoOnus } from '../server/geo-matricula.js'
 
 // leitura fictícia de uma matrícula (nomes inventados)
@@ -158,6 +159,10 @@ test('matrícula: rota envia, lê em segundo plano, cruza com a base e guarda o 
   ].join('\n')))
   // histórico do MapBiomas: a parcela teve mata e campo abertos depois de 2008, e parte deles depois de 2020
   fs.writeFileSync(path.join(dir, 'mapbiomas-historico.tsv.gz'), zlib.gzipSync([JSON.stringify({ fonte: 'MapBiomas teste', anos: { base: 2008, corte: 2020, atual: 2025 }, municipios: {} }), 'SIGEF:1\t20,10,90,30,60,4,7,0,110'].join('\n')))
+  // uso do solo da parcela (MapBiomas) e VTN do município (Receita), para a garantia
+  const vMb = o => CLASSES_MB.map(c => o[c.id] || 0).join(',')
+  fs.writeFileSync(path.join(dir, 'mapbiomas-imoveis.tsv.gz'), zlib.gzipSync([JSON.stringify({ fonte: 'MapBiomas teste', ano: 2025, colecao: '11', municipios: { 4317509: CLASSES_MB.map(c => ({ soja: 600, campo: 300, mata: 100 })[c.id] || 0) } }), `SIGEF:1\t${vMb({ soja: 80, campo: 20, mata: 10 })}`].join('\n')))
+  fs.writeFileSync(path.join(dir, 'municipios-estrutura.json'), JSON.stringify({ geradoEm: '2026-12-08', fontes: { vtn: 'Receita Federal, VTN 2026' }, itens: { 4317509: { vtn: { ano: 2026, lavouraBoa: 15000, lavouraRegular: 12000, lavouraRestrita: 10000, pastagemPlantada: 9000, silviculturaOuPastagemNatural: 8000, preservacao: 5000, informadoPor: 'município' } } } }))
   const store = createStore({ dataDir: path.join(dir, 'dados') }); await store.migrate()
   const prod = await store.insert('producers', { name: 'Pedro Outro Nome', municipality: 'Santo Ângelo' })
   const geo = createGeoIntel({ dataDir: dir, store, domainError, clienteIA: clienteFalso(ok(EXTRAIDO)) })
@@ -198,6 +203,41 @@ test('matrícula: rota envia, lê em segundo plano, cruza com a base e guarda o 
   assert.equal(m2.producerId, prod.id); assert.deepEqual(m2.imoveis.map(x => x.id), ['SIGEF:1'], 'acha a parcela pelo número da matrícula e o cartório')
   assert.equal((await store.files.list(prod.id)).length, 1, 'não duplica o documento')
   assert.equal((await chamar('DELETE', `/api/geo/matriculas/${de.body.id}`)).body.removed, true)
+  // garantia: terra nua pelo VTN × uso do solo da parcela ligada, ônus que pesam e o que impede (penhora, espólio)
+  const g = m.garantia
+  assert.equal(g.valor.base, 'imovel'); assert.equal(g.valor.ano, 2026); assert.equal(g.valor.areaHa, 120); assert.equal(g.valor.relevo, false)
+  assert.equal(g.valor.reais, Math.round(80 * 120 / 110 * 12000) + Math.round(20 * 120 / 110 * 8000) + Math.round(10 * 120 / 110 * 5000), 'sem relevo, a lavoura conta como aptidão regular')
+  assert.equal(g.veredito, 'inapta'); assert.equal(g.comprometido, 1750000, 'cédula vencida + penhora; a hipoteca em cruzeiros fica fora')
+  assert.match(g.pontos.filter(x => x.nivel === 'bloqueio').map(x => x.texto).join('\n'), /Penhora ativa \(R\.5, Cooperativa Gama\)[\s\S]*Espólio de Rosa Teste Ferraz faleceu/)
+  assert.equal((await chamar('GET', `/api/geo/matriculas/${env.body.id}?ltv=80`)).body.garantia.ltv, 80)
+  // por produtor, da carteira e pelo número da matrícula
+  const gp = (await chamar('GET', `/api/geo/garantias?v=${prod.id}`)).body
+  assert.equal(gp.nome, 'Pedro Outro Nome'); assert.deepEqual([gp.totais.matriculas, gp.totais.inapta, gp.totais.margem], [1, 1, 0]); assert.equal(gp.itens[0].matricula, '16.213')
+  assert.deepEqual((await chamar('GET', '/api/geo/garantias')).body.clientes.map(c => [c.nome, c.totais.matriculas]), [['Pedro Outro Nome', 1]])
+  assert.equal((await chamar('GET', '/api/geo/garantias?matricula=16.213&municipio=Santo%20%C3%82ngelo')).body.itens.length, 1)
+  assert.equal((await chamar('GET', '/api/geo/garantias?matricula=999')).body.itens.length, 0)
+  await assert.rejects(chamar('GET', '/api/geo/garantias?v=nao-existe'), /não encontrado/)
+  const csv = String((await chamar('GET', `/api/geo/val/arquivo?formato=csv&tipo=garantias&v=${prod.id}`)).raw)
+  assert.match(csv, /Terra nua estimada \(R\$\)/); assert.match(csv, /16\.213/); assert.match(csv, /Não aceitar agora/); assert.match(csv, /IMPEDE: Penhora ativa/)
+  // a VAL local responde pelas matrículas lidas
+  const geoVal = createGeoIntel({ dataDir: dir, store, domainError })
+  const perguntarVal = async pergunta => {
+    const url = new URL('http://localhost/api/geo/ia'), request = Readable.from([]); request.method = 'POST'
+    const partes = [], res = { writeHead() {}, write(x) { partes.push(String(x)) }, end(x) { if (x) partes.push(String(x)); this.writableEnded = true } }
+    await geoVal.handle({ request, response: res, url, segments: url.pathname.split('/').filter(Boolean), json: (r, s, b) => { r.body = b }, readBody: async () => ({ pergunta }) })
+    const fim = partes.find(p => p.startsWith('event: fim')); return fim ? JSON.parse(fim.match(/data: (.+)/)[1]) : { erro: partes.join('') }
+  }
+  const rv = await perguntarVal('Quais as garantias do Pedro Outro Nome?')
+  assert.equal(rv.motor, 'local', JSON.stringify(rv).slice(0, 300)); assert.match(rv.resposta, /\*\*Garantias de Pedro Outro Nome\*\* .*— 1 matrícula lida/); assert.match(rv.resposta, /\*\*Matrícula 16\.213\*\* \(Santo Ângelo\) — \*\*Não aceitar agora\*\*/)
+  assert.match(rv.resposta, /\*\*Impede:\*\* Penhora ativa/); assert.deepEqual(rv.arquivos.map(a => a.formato), ['xlsx', 'pdf']); assert.match(rv.arquivos[0].url, new RegExp(`tipo=garantias&v=${prod.id}`))
+  const rm = await perguntarVal('quanto sobra livre para hipoteca na matrícula 16.213?')
+  assert.match(rm.resposta, /^\*\*Garantia da matrícula 16\.213\*\*:/); assert.match(rm.arquivos[0].url, /tipo=garantias&matricula=16213/)
+  const rc = await perguntarVal('garantias da carteira com 70%')
+  assert.match(rc.resposta, /^\*\*Garantias da carteira\*\*: 1 cliente do VAL com matrícula lida/); assert.match(rc.resposta, /margem livre até 70%/); assert.match(rc.arquivos[0].url, /ltv=70/)
+  assert.match((await perguntarVal('garantia da matrícula 4444')).resposta, /Não há leitura da matrícula 4444 no Geomap/)
+  const r70 = await perguntarVal('quanto o Pedro Outro Nome tem livre para garantia com 70%?')
+  assert.match(r70.resposta, /^\*\*Garantias de Pedro Outro Nome\*\*/); assert.match(r70.resposta, /Margem livre até 70%/); assert.match(r70.arquivos[0].url, /&ltv=70$/)
+  assert.match((await perguntarVal('margem de garantia do Ninguém Desconhecido')).resposta, /Não achei um produtor chamado “Ninguém Desconhecido”/)
   // falha da API vira erro na leitura, sem derrubar nada
   const geo2 = createGeoIntel({ dataDir: dir, store, domainError, clienteIA: clienteFalso(() => { throw new Error('caiu') }) })
   const url = new URL('http://localhost/api/geo/matriculas'), request = Readable.from([Buffer.from(JSON.stringify({ arquivos: [{ nome: 'a.png', dados: 'eA==' }] }))]); request.method = 'POST'
