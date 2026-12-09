@@ -14,7 +14,12 @@
 //
 // As regras que decidem (pontos de conversa, parecer de crédito, recomendações de mercado, divisão em dias) são
 // funções puras exportadas, testadas à parte.
+//
+// Os agentes aprendem com a equipe (server/geo-aprendizado.js): o de Visita lembra das visitas anteriores ao produtor e
+// reordena os pontos de conversa pelo que costuma funcionar; o Comercial dá bônus na nota ao perfil de produtor que
+// costuma dar resultado; os dois devolvem o que a tela precisa para registrar como foi a visita.
 import { respostaConhecimento } from './geo-conhecimento.js'
+import { aplicarPesosPontos, bonusAprendido, ROTULO_TEMA, MIN_CASOS } from './geo-aprendizado.js'
 
 export const AGENTES = [
   { id: 'visita', nome: 'Agente de Visita', papel: 'Prepara a visita a um produtor', icone: 'pessoa',
@@ -69,7 +74,7 @@ const briefing = (pergunta, rotulo = 'Resposta em PDF') => ({ rotulo, formato: '
 
 // ---------------------------------------------------------------------------------------------- regras puras
 // O que conversar na visita, em ordem de importância (até 5)
-export function pontosDeConversa({ ficha: f, mercado = [], garantias: g = null, hoje = new Date() }) {
+export function pontosDeConversa({ ficha: f, mercado = [], garantias: g = null, hoje = new Date(), pesos = null, ultimaVisita = null }) {
   const out = []
   const add = (prioridade, tema, texto) => out.push({ prioridade, tema, texto })
   const n = f.numeros || {}, pot = n.potencialT || {}
@@ -91,7 +96,8 @@ export function pontosDeConversa({ ficha: f, mercado = [], garantias: g = null, 
   if (!f.cliente && f.perto?.clientesVal?.length) { const v = f.perto.clientesVal[0]; add(6, 'referencia', `Há cliente do VAL a ${fmt(v.km, 1)} km (${v.nome}): cite o atendimento na região como referência, sem expor dados de ninguém.`) }
   if (f.areasPelaBase) add(6, 'cadastro', 'As áreas vieram pelo nome na base: confirme com ele quais são dele e vincule no cadastro.')
   if (pot.media) add(8, 'volume', `Potencial de ~${tCurto(pot.media)} na safra média${pot.soja || pot.milho || pot.trigo ? ` (soja ${fmt(pot.soja)} t, milho ${fmt(pot.milho)} t, trigo ${fmt(pot.trigo)} t)` : ''}: pergunte quanto já está comprometido e quanto falta vender.`)
-  return out.sort((a, b) => a.prioridade - b.prioridade).slice(0, 5)
+  // o que a equipe aprendeu (e o que funcionou na última visita a ele) reordena antes de cortar nos 5
+  return aplicarPesosPontos(out.sort((a, b) => a.prioridade - b.prioridade), pesos, { ultimaVisita }).slice(0, 5)
 }
 
 // Parecer de crédito (triagem): o que impede, o que pede cautela, a modalidade e o limite pela garantia
@@ -192,7 +198,9 @@ const PONTAS = new Set(('a o os as ao aos à um uma de do da dos das em no na co
   'senhor senhora sr sra seu dona prepare prepara preparar prepara faca faz monte monta gere gera quero preciso visita visitar reuniao conversa encontro proxima ' +
   'amanha hoje depois semana que vem logo cedo tarde manha segunda terca quarta quinta sexta sabado domingo dia analise analisar parecer credito ' +
   'posso vender prazo fazer barter cpr limite risco bom pagador consegue pagar aprovar liberar cadastro eudr situacao socioambiental checagem pendencias ' +
-  'ambiental ambientais embargos embargo desmatamento compliance agente sobre como esta tem ele ela isso ficha ver').split(' '))
+  'ambiental ambientais embargos embargo desmatamento compliance agente sobre como esta tem ele ela isso ficha ver ' +
+  // verbos que chegam por pergunta ensinada à VAL ("o Fulano paga em dia?", "dá pra confiar no Fulano?")
+  'paga pagar pagou pagando confiar confiavel confianca deve devendo dividas divida honesto serio vale pena atender da').split(' '))
 export function nomeDoAlvo(t, municipio, re) {
   let s = ` ${t} `
   if (re) s = s.replace(new RegExp(re.source, 'g'), ' ')
@@ -208,7 +216,7 @@ export function nomeDoAlvo(t, municipio, re) {
 
 // ---------------------------------------------------------------------------------------------- os agentes
 // consultas: as mesmas da VAL local; h: ajudantes da VAL (acharMunicipio, acharMunicipios, acharProdutor, lugarDoRaio)
-export function createAgentes({ consultas, h, hoje = () => new Date() }) {
+export function createAgentes({ consultas, h, hoje = () => new Date(), aprendizado = null }) {
   const RE_KM = /(\d+(?:[.,]\d+)?)\s*(?:km|kms|quilometros?)\b/
 
   // qual agente a frase chama (ou null). A ordem importa: a visita e o crédito precisam de um nome; a semana e o
@@ -248,6 +256,8 @@ export function createAgentes({ consultas, h, hoje = () => new Date() }) {
     return mm[1].replace(/\b(em|no|na|que|com|sem|visitar|prospectar|semana|mes|safra)\b.*$/, '').trim()
   }
   const seguro = p => Promise.resolve(p).catch(e => ({ erro: e.message || 'falhou' }))
+  const semPesos = { pontos: {}, motivos: {}, basePontos: 0, baseMotivos: 0, visitas: 0 }
+  const pesosDaEquipe = async () => (aprendizado ? aprendizado.pesos().catch(() => semPesos) : semPesos)
 
   async function rodar(id, original, t, passo) {
     const r = await ({ visita, semana, credito, socioambiental, mercado, consultor }[id] || (() => null))(original, t, passo)
@@ -261,11 +271,14 @@ export function createAgentes({ consultas, h, hoje = () => new Date() }) {
     const achado = await h.acharProdutor(original, nome, m, passo, { pergunta: 'Qual deles você vai visitar?', exemplo: 'prepare a visita ao <nome> em <município>', botao: 'peça a visita com o nome completo' })
     if (!achado.alvo) return achado
     const alvo = achado.alvo
-    passo('Juntando a ficha, o crédito rural, as garantias e quem compra o grão perto dele')
+    passo('Juntando a ficha, o crédito rural, as garantias, quem compra o grão perto dele e o que a equipe já registrou')
     const f = await consultas.ficha(alvo)
-    const [g, merc] = await Promise.all([
+    const clienteId = alvo.v ? '' : f.cliente?.id || ''
+    const [g, merc, pesos, mem] = await Promise.all([
       seguro(consultas.garantias({ ...alvo })),
-      f.ponto && consultas.mercadoNoPonto ? seguro(consultas.mercadoNoPonto({ lat: f.ponto.lat, lng: f.ponto.lng })) : []
+      f.ponto && consultas.mercadoNoPonto ? seguro(consultas.mercadoNoPonto({ lat: f.ponto.lat, lng: f.ponto.lng })) : [],
+      pesosDaEquipe(),
+      aprendizado ? aprendizado.memoriaDe({ ...alvo, clienteId }).catch(() => null) : null
     ])
     const gar = g && !g.erro ? g : null, mercado = Array.isArray(merc) ? merc : []
     const quem = alvo.v ? `[[v:${f.id}]]` : `[[p:${f.id}]]`, n = f.numeros, pot = n.potencialT || {}
@@ -303,11 +316,17 @@ export function createAgentes({ consultas, h, hoje = () => new Date() }) {
     const carProb = (f.areas || []).filter(a => /cancel|suspens|pendent/i.test(a.situacaoCar || ''))
     if (carProb.length) cuidados.push(`- CAR ${[...new Set(carProb.map(a => a.situacaoCar.toLowerCase()))].join('/')} em ${plural(carProb.length, 'área', 'áreas')}.`)
     L.push('', '#### Cuidados', ...(cuidados.length ? cuidados : ['- Nenhum alerta socioambiental nas áreas dele.']))
-    const pontos = pontosDeConversa({ ficha: f, mercado, garantias: gar, hoje: hoje() })
-    if (pontos.length) L.push('', '#### Pontos de conversa', ...pontos.map((p, i) => `${i + 1}. ${p.texto}`))
-    L.push('', '#### Depois da visita', '- Registre a interação no cadastro do VAL (a carteira em risco usa o último contato) e, se acertar volume, abra a intenção de venda.', '', 'Os nomes vêm de cadastros públicos e o mercado é estimativa: confirme com o produtor.')
+    // o que a equipe já registrou dele (visitas pela VAL e interações do cadastro)
+    if (mem?.itens?.length) L.push('', '#### Da última vez', ...mem.itens.slice(0, 3).map(x => `- ${dataBr(x.data)} · ${x.tipo}${x.resultado ? ` · **${x.resultado}**` : ''}${x.funcionaram?.length ? ` · funcionou: ${x.funcionaram.map(t => ROTULO_TEMA[t] || t).join(', ')}` : ''}${x.nota ? ` · “${x.nota.slice(0, 160)}${x.nota.length > 160 ? '…' : ''}”` : ''}`))
+    const pontos = pontosDeConversa({ ficha: f, mercado, garantias: gar, hoje: hoje(), pesos, ultimaVisita: mem?.ultimaVisita || null })
+    const notaPonto = p => (p.funcionouAntes ? ' (funcionou na última visita a ele)' : p.aprendido?.ajuste > 0 ? ` (a equipe marcou que funcionou em ${fmt(p.aprendido.ok)} de ${fmt(p.aprendido.n)} visitas)` : '')
+    if (pontos.length) L.push('', '#### Pontos de conversa', ...pontos.map((p, i) => `${i + 1}. ${p.texto}${notaPonto(p)}`))
+    if (pesos.visitas && Object.values(pesos.pontos).some(w => w.n >= MIN_CASOS && w.ajuste)) L.push('A ordem já considera o que a equipe registrou nas visitas anteriores.')
+    L.push('', '#### Depois da visita', `- Toque em **Registrar a visita** logo abaixo: diga como foi e quais pontos funcionaram. A VAL aprende com isso${alvo.v || clienteId ? ', e a visita entra no cadastro do cliente (a carteira em risco usa o último contato)' : ''}.`, '- Se acertar volume, abra a intenção de venda.', '', 'Os nomes vêm de cadastros públicos e o mercado é estimativa: confirme com o produtor.')
     const idQ = alvo.v ? 'v' : 'p'
     return {
+      registro: { alvo: `${idQ}:${f.id}`, nome: f.nome, municipio: f.municipio || '', origem: 'visita', tipoAlvo: f.cliente ? 'cliente' : 'prospect', producerId: alvo.v ? f.id : clienteId,
+        pontos: pontos.map(p => ({ tema: p.tema, rotulo: ROTULO_TEMA[p.tema] || p.tema })) },
       texto: L.join('\n'),
       marcas: { [idQ]: [f.id], i: (f.areas || []).slice(0, 10).map(a => a.id), u: nossa ? [nossa.id] : [] },
       arquivos: [briefing(original, 'Visita em PDF'),
@@ -329,11 +348,16 @@ export function createAgentes({ consultas, h, hoje = () => new Date() }) {
     const [risco, radar, cred] = await Promise.all([seguro(consultas.carteiraRisco(pd)), seguro(consultas.radar(pd)),
       seguro(consultas.vencimentos({ ...pd, de: isoDe(h0), ate: maisDias(h0, 60), nc: true, ordenar: 'valor' }))])
     if (risco.erro && radar.erro) return { texto: radar.erro }
+    const pesos = await pesosDaEquipe()
+    const chavesDe = (x, pre) => Object.entries(x.pontos || {}).filter(([, v]) => v > 0).map(([k]) => `${pre}:${k}`)
     const defesa = (risco.itens || []).filter(x => x.ponto && x.risco >= 40)
-    const ataque = (radar.itens || []).filter(x => x.ponto && x.risco !== 'critico')
+    // oportunidades pela nota do radar + o bônus do que a equipe aprendeu (perfil que costuma dar resultado)
+    const ataque = (radar.itens || []).filter(x => x.ponto && x.risco !== 'critico').map(x => ({ ...x, aprendido: bonusAprendido(chavesDe(x, 'r'), pesos) }))
+      .sort((a, b) => (b.nota + b.aprendido.bonus) - (a.nota + a.aprendido.bonus) || b.potencialT - a.potencialT)
     const nDef = Math.min(defesa.length, Math.max(ataque.length ? Math.ceil(vagas * 0.4) : vagas, vagas - ataque.length))
-    const escolhidos = [...defesa.slice(0, nDef).map(x => ({ ref: 'v', id: x.id, nome: x.nome, municipio: x.municipio, ponto: x.ponto, tipo: 'defender', linha: `defender · risco ${x.risco}${x.emJogoT ? ` · ~${tCurto(x.emJogoT)} em jogo` : ''} · ${x.motivos.slice(0, 2).join(' · ')}${x.acao && !x.motivos.slice(0, 2).some(mt => x.acao.includes(mt)) ? ` → ${x.acao}` : ''}`, t: x.emJogoT })),
-      ...ataque.slice(0, vagas - Math.min(nDef, defesa.length)).map(x => ({ ref: 'p', id: x.id, nome: x.nome, municipio: x.municipio, ponto: x.ponto, tipo: 'conquistar', linha: `conquistar · nota ${x.nota} · ${x.motivos.slice(0, 2).join(' · ')}`, t: x.potencialT, credito: x.credito }))]
+    const bonusTxt = a => (a.bonus ? ` (${a.bonus > 0 ? '+' : ''}${a.bonus} pelo que a equipe aprendeu)` : '')
+    const escolhidos = [...defesa.slice(0, nDef).map(x => ({ ref: 'v', id: x.id, nome: x.nome, municipio: x.municipio, ponto: x.ponto, tipo: 'defender', chaves: chavesDe(x, 'c'), linha: `defender · risco ${x.risco}${x.emJogoT ? ` · ~${tCurto(x.emJogoT)} em jogo` : ''} · ${x.motivos.slice(0, 2).join(' · ')}${x.acao && !x.motivos.slice(0, 2).some(mt => x.acao.includes(mt)) ? ` → ${x.acao}` : ''}`, t: x.emJogoT })),
+      ...ataque.slice(0, vagas - Math.min(nDef, defesa.length)).map(x => ({ ref: 'p', id: x.id, nome: x.nome, municipio: x.municipio, ponto: x.ponto, tipo: 'conquistar', chaves: chavesDe(x, 'r'), linha: `conquistar · nota ${x.nota}${bonusTxt(x.aprendido)} · ${x.motivos.slice(0, 2).join(' · ')}`, t: x.potencialT, credito: x.credito }))]
     if (!escolhidos.length) return { texto: `Não achei clientes em risco nem oportunidades com pino em ${esc}. ${risco.total?.semLocal ? 'Marque o pino ou vincule as áreas dos clientes para eles entrarem na conta. ' : ''}Tente uma região maior ("a 50 km de …").` }
     const centro = radar.centro ? [radar.centro.lng, radar.centro.lat] : risco.centro ? [risco.centro.lng, risco.centro.lat]
       : [escolhidos.reduce((s, x) => s + x.ponto[0], 0) / escolhidos.length, escolhidos.reduce((s, x) => s + x.ponto[1], 0) / escolhidos.length]
@@ -347,9 +371,12 @@ export function createAgentes({ consultas, h, hoje = () => new Date() }) {
     const comCred = tAtq.filter(x => x.credito).length
     const L = [`**Agente Comercial · semana em ${esc}**: ${plural(grupos.length, 'dia', 'dias')} de campo com ${plural(escolhidos.length, 'visita', 'visitas')} — **${plural(tDef.length, 'cliente a defender', 'clientes a defender')}**${tDef.reduce((s, x) => s + x.t, 0) ? ` (~${tCurto(tDef.reduce((s, x) => s + x.t, 0))} em jogo)` : ''} e **${plural(tAtq.length, 'oportunidade', 'oportunidades')}** (~${tCurto(tAtq.reduce((s, x) => s + x.t, 0))} na safra média)${comCred ? `, ${plural(comCred, 'delas com', 'delas com')} crédito vencendo` : ''}.`]
     if (!risco.erro && !risco.nossasUnidades) L.push('Sem unidade do VAL cadastrada no mapa, cada dia sai do centro do pedido (clique direito → Marcar unidade aqui para sair da sua unidade).')
-    const arquivos = [briefing(original, 'Semana em PDF')], navegacao = [], desenho = []
+    const aprendidos = Object.entries(pesos.motivos).filter(([, w]) => w.n >= MIN_CASOS && Math.abs(w.ajuste) >= 0.03).sort((a, b) => b[1].ajuste - a[1].ajuste)
+    if (aprendidos.length) L.push(`A nota das oportunidades já considera o que a equipe registrou: ${aprendidos.slice(0, 3).map(([k, w]) => `${bonusAprendido([k], pesos).motivo?.rotulo || k} deu resultado em ${fmt(w.ok, 1)} de ${fmt(w.n)} visitas (${w.ajuste > 0 ? 'sobe' : 'desce'})`).join('; ')}.`)
+    const arquivos = [briefing(original, 'Semana em PDF')], navegacao = [], desenho = [], paradas = []
     rotas.forEach((r, i) => {
       if (r.erro || !r.paradas?.length) { L.push('', `#### Dia ${i + 1}`, `- Não deu para montar a rota: ${r.erro || 'sem paradas com ponto'}.`); return }
+      for (const x of r.paradas) { const e = porId.get(`${x.ref}:${x.id}`); paradas.push({ alvo: `${x.ref}:${x.id}`, nome: x.nome, municipio: x.municipio || '', dia: i + 1, ordem: x.ordem, tipoAlvo: e?.tipo === 'defender' ? 'defender' : 'conquistar', chaves: e?.chaves || [], producerId: x.ref === 'v' ? x.id : '' }) }
       const muns = [...new Set(r.paradas.map(x => x.municipio).filter(Boolean))].slice(0, 3)
       L.push('', `#### Dia ${i + 1} · ${muns.join(', ')} · ${plural(r.paradas.length, 'visita', 'visitas')} · ~${fmt(r.totalKm)} km · ${horas(r.minutosTotal)}`,
         ...r.paradas.map(x => { const e = porId.get(`${x.ref}:${x.id}`); return `${x.ordem}. **${x.nome}** [[${x.ref}:${x.id}]] — ${x.municipio} · chega ~${x.chegada} · ${e ? e.linha : ''}` }))
@@ -361,14 +388,14 @@ export function createAgentes({ consultas, h, hoje = () => new Date() }) {
     if (credFora.length) L.push('', '#### Crédito vencendo em 60 dias (fora da carteira e fora da semana)', ...credFora.map(x => `- ${x.nome} [[${x.ref}:${x.id}]] — ${x.municipio} · ${real(x.valor)} vence ${dataBr(x.primeiroVencimento)} · ${x.produtos.slice(0, 2).join(', ')}`), '- Para trocar alguém da semana por eles, peça "roteiro com quem tem custeio vencendo …".')
     L.push('', '#### Como usar', '- Cada dia tem o roteiro em PDF (ordem mais curta, horários e espaço para anotar) e a navegação no Google Maps no celular.',
       `- Critério: clientes do VAL com risco 40+ (carteira em risco) e produtores fora da carteira pela nota do radar (potencial, crédito vencendo, pivô, grão disputado); até ${porDia} visitas por dia.`,
-      '- Registre cada visita no VAL: o risco de contato da carteira baixa e a próxima semana sai melhor.')
+      '- Depois de cada dia, marque como foi cada visita em **Como foi a semana?** logo abaixo: a visita a cliente entra no cadastro (o risco de contato baixa) e a VAL aprende que perfil de produtor dá resultado para montar a próxima semana.')
     const radarQ = qs({ tipo: 'radar', municipio: reg.municipios ? reg.municipios.join(',') : reg.municipio, lugar: reg.lugar, km: reg.lugar ? reg.km : '' })
     if (!radar.erro) arquivos.push({ rotulo: 'Radar em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${radarQ}`, descricao: 'todas as oportunidades com a nota e os motivos' })
     if (!risco.erro) arquivos.push({ rotulo: 'Carteira em risco (Excel)', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${radarQ.replace('tipo=radar', 'tipo=carteira-risco')}`, descricao: 'todos os clientes com o risco e a ação' })
     return {
       texto: L.join('\n'),
       marcas: { v: tDef.map(x => x.id), p: tAtq.map(x => x.id), u: radar.centro?.ids?.slice(0, 5) || [] },
-      rotas: desenho, rota: desenho[0] || null, navegacao, arquivos
+      rotas: desenho, rota: desenho[0] || null, navegacao, arquivos, paradas
     }
   }
 

@@ -230,3 +230,49 @@
 .ia-selo .ia-ag-ico{width:20px;height:20px;padding:3px;border-radius:50%;background:#c8f25e;color:#0b2b27}
 .ia-parada.largo span{width:auto;min-width:26px;padding:0 5px;border-radius:10px}
 @media (max-width:520px){.ia-ag-grade{grid-template-columns:1fr}}
+
+/* ---------- aprendizado da VAL: ajudou?, ensinar o agente, registrar a visita, conceitos da equipe ---------- */
+.ia-ag-aprende{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin-top:10px;padding:9px 11px;border:1px dashed #cfe0d8;border-radius:12px;background:#f7fbf9}
+.ia-ag-aprende span{flex:1 1 220px;font-size:12px;line-height:1.4;color:#2f4f46}
+.ia-ap-ret{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:var(--val-muted)}
+.ia-ap-ret > span{font-weight:700}
+.ia-ap-ret button{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border:1px solid var(--val-line);border-radius:999px;background:#fff;font:inherit;font-size:12px;font-weight:700;color:var(--val-forest);cursor:pointer}
+.ia-ap-ret button:hover{background:#f3f9f5;border-color:#bfd8ce}
+.ia-ap-ret.ok{color:#1f6b4f}
+.ia-ap-ico{width:15px;height:15px}
+.ia-ap-ico.baixo{transform:rotate(180deg)}
+.ia-ap{display:flex;flex-direction:column;gap:7px;margin-top:10px;padding:10px 11px;border:1px solid #e1ebe6;border-radius:12px;background:#fbfdfc;font-size:12.5px;color:var(--val-text)}
+.ia-ap > b{font-size:13px;color:var(--val-forest)}
+.ia-ap > span{color:var(--val-muted);line-height:1.4}
+.ia-ap.ok{background:#f0f9f3;border-color:#bfe0cc;color:#1f5a43}
+.ia-ap-linha{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:10px}
+.ia-ap-linha small{flex:1 1 200px;font-size:11.5px;color:var(--val-muted);line-height:1.35}
+.ia-ap-chips{display:flex;flex-wrap:wrap;gap:6px}
+.ia-ap-chips button{display:inline-flex;align-items:center;gap:6px;padding:4px 10px 4px 4px;border:1px solid var(--val-line);border-radius:999px;background:#fff;font:inherit;font-size:12px;font-weight:700;color:var(--val-forest);cursor:pointer}
+.ia-ap-chips button:hover{background:#f3f9f5}
+.ia-ap-chips .ia-ag-ico{width:22px;height:22px;padding:4px;border-radius:50%}
+.ia-ap-form textarea,.ia-ap-form input[type=text],.ia-ap-form select{width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid var(--val-line);border-radius:9px;font:inherit;font-size:12.5px;color:var(--val-text);background:#fff;resize:vertical}
+.ia-ap-form textarea:focus,.ia-ap-form input:focus,.ia-ap-form select:focus{outline:2px solid #00a37a;outline-offset:0;border-color:transparent}
+.ia-ap-sel{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--val-muted)}
+.ia-ap-acoes{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.ia-ap-acoes small{font-size:11.5px;color:#1f6b4f}
+.ia-ap-erro{display:block;font-size:11.5px;color:#b42318}
+.ia-ap-res{display:flex;flex-wrap:wrap;gap:6px}
+.ia-ap-res button{padding:5px 12px;border:1px solid var(--val-line);border-radius:999px;background:#fff;font:inherit;font-size:12px;font-weight:700;color:var(--val-forest);cursor:pointer}
+.ia-ap-res button:hover{background:#f3f9f5}
+.ia-ap-res button.ativo{background:#0b2b27;border-color:#0b2b27;color:#c8f25e}
+.ia-ap-res.mini{gap:4px}
+.ia-ap-res.mini button{padding:3px 8px;font-size:11px}
+.ia-ap-res button:disabled{opacity:.55;cursor:wait}
+.ia-ap-checks{display:flex;flex-wrap:wrap;gap:6px}
+.ia-ap-checks label{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border:1px solid var(--val-line);border-radius:9px;background:#fff;font-size:12px;cursor:pointer}
+.ia-ap-checks input{accent-color:#0b2b27;margin:0}
+.ia-ap-paradas,.ia-ap-verbetes{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}
+.ia-ap-paradas li,.ia-ap-verbetes li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;padding:6px 0;border-bottom:1px solid #edf3f0}
+.ia-ap-paradas li:last-child,.ia-ap-verbetes li:last-child{border-bottom:0}
+.ia-ap-quem{display:flex;flex-direction:column;min-width:0;flex:1 1 160px;font-size:12.5px}
+.ia-ap-quem b{color:#1d4ed8;font-size:11px}
+.ia-ap-quem small{font-size:11px;color:var(--val-muted)}
+.ia-ap-paradas em{font-style:normal;font-size:11.5px;font-weight:800;padding:2px 9px;border-radius:999px;background:#eef3f1;color:#2f4f46}
+.ia-ap-paradas em.r-positivo{background:#e6f4ea;color:#1e6b3a}
+.ia-ap-paradas em.r-negativo{background:#fdeceb;color:#9b2c22}

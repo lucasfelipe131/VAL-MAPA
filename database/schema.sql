@@ -59,3 +59,11 @@ CREATE TABLE IF NOT EXISTS mapa_unidades (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+-- Aprendizado da VAL: avaliações das respostas, perguntas ensinadas, conceitos da equipe e resultado das visitas. Tabela nova.
+CREATE TABLE IF NOT EXISTS mapa_aprendizado (
+  id UUID PRIMARY KEY,
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_mapa_aprendizado_tipo ON mapa_aprendizado ((data->>'tipo'));

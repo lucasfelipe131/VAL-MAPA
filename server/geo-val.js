@@ -16,9 +16,12 @@
 // Agentes (server/geo-agentes.js) juntam várias consultas numa resposta: visita a um produtor, semana de campo,
 // parecer de crédito, socioambiental/EUDR, mercado de uma região; o Agente Consultor responde "o que é …" pela base
 // de conhecimento (server/geo-conhecimento.js).
+// A VAL aprende com a equipe (server/geo-aprendizado.js): pergunta ensinada vai direto para o agente certo, pergunta
+// não entendida fica anotada, "aprenda: FOB é …" vira conceito da base e "o que você aprendeu?" mostra o painel.
 import { horasTxt } from './geo-roteiro.js'
-import { createAgentes, RE_CONCEITO, AGENTES, NOME_AGENTE } from './geo-agentes.js'
+import { createAgentes, RE_CONCEITO, AGENTES, NOME_AGENTE, RE_AGENTE, nomeDoAlvo } from './geo-agentes.js'
 import { respostaConhecimento, glossario } from './geo-conhecimento.js'
+import { palavrasDoMolde, textoDoPainel } from './geo-aprendizado.js'
 
 const semAcento = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
 const limpo = s => semAcento(s).replace(/[^a-z0-9.,/ -]+/g, ' ').replace(/\s+/g, ' ').trim()
@@ -113,7 +116,12 @@ export function linhaDeCredito(t) {
   return { finalidade, produto: p ? p[1] : '' }
 }
 
-export function createValLocal({ consultas }) {
+// "o que você aprendeu", "aprendizado da VAL"
+const RE_APRENDEU = /\b(o que (voce|vc|a val|os agentes) (ja )?(aprendeu|aprenderam)|aprendizado (da val|dos agentes)|painel (de|do) aprendizado|como (a val|voce|vc|os agentes) (esta|estao|vem|vao) (aprendendo|melhorando)|o que a equipe (ja )?ensinou)\b/
+// "aprenda: FOB é …", "anote que FOB significa …"
+const RE_ENSINE = /^\s*(?:val[,:]?\s+)?(?:aprenda|aprende|anote|anota|memorize|grave|guarde)(?:\s+que)?\s*[:,-]?\s*(.{2,60}?)\s+(?:é|e|eh|significa|quer dizer|=)\s+(.{10,})$/is
+
+export function createValLocal({ consultas, aprendizado = null }) {
   const status = () => ({ disponivel: true, motor: 'local', modelo: 'VAL (Geomap, sem custo por pergunta)', limiteDia: null, agentes: AGENTES })
 
   // município citado na frase: o nome mais comprido que aparece inteiro
@@ -159,11 +167,20 @@ export function createValLocal({ consultas }) {
     const t = limpo(original), passos = []
     const passo = texto => { passos.push(texto); aoPasso({ texto, n: passos.length }) }
     const querArquivo = RE_ARQUIVO.test(t)
-    let r = null
+    if (aprendizado) await aprendizado.preparar().catch(() => null)
+    const palavras = aprendizado ? moldeDe(original) : []
+    let r = null, aprendida = null, me
     if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz)\b/.test(t) || /^como (funciona|usar)( a val| o geomap| voce| isso)?$/.test(t) || t.length < 3) r = ajuda()
+    else if (RE_APRENDEU.test(t)) r = await painelAprendizado()
+    else if ((me = original.match(RE_ENSINE))) r = await ensinarConceito(me)
     else if (/\b(glossario|o que (voce|vc|a val) (sabe|explica)|lista de conceitos|quais conceitos)\b/.test(t)) r = { texto: glossario(), agente: 'consultor' }
-    // agente pedido pela tela (ou pela IA): roda direto; senão, conceito ("o que é CPR") e depois os agentes pela frase
+    // agente pedido pela tela (ou pela IA): roda direto; depois, o que a equipe ensinou ("perguntas assim são do
+    // Agente X"); senão, conceito ("o que é CPR") e os agentes pela frase
     if (!r && agentes.ids.has(agentePedido)) r = await agentes.rodar(agentePedido, original, t, passo)
+    if (!r && aprendizado && palavras.length) {
+      const rota = await aprendizado.rotaAprendida(palavras).catch(() => null)
+      if (rota && agentes.ids.has(rota.agente)) { r = await agentes.rodar(rota.agente, original, t, passo); if (r) aprendida = rota }
+    }
     if (!r && RE_CONCEITO.test(t)) { const kb = respostaConhecimento(original); if (kb) r = { texto: kb.texto, agente: 'consultor' } }
     if (!r) { const id = agentes.detectar(t); if (id) r = await agentes.rodar(id, original, t, passo) }
     if (r) { /* respondido por um agente */ }
@@ -184,13 +201,25 @@ export function createValLocal({ consultas }) {
     else if (/\b(onde (fica|ficam|sao|estao|esta|tem)|unidades|filiais|armazens|silos)\b/.test(t) && !/\bprodutor/.test(t)) r = await lugares(original, t, passo)
     else if (/\b(meus clientes|nossos clientes|clientes do val|carteira)\b/.test(t)) r = await carteira(t, passo)
     else if (/\b(produtor|produtores|prospect|maiores|quem planta|potencial)\b/.test(t) && acharMunicipio(t)) r = await produtoresMunicipio(t, passo)
-    else r = await porNome(original, t, passo)
+    else {
+      // antes da busca por nome: um pedido que a equipe ensinou com outro nome ("o Fulano paga em dia?")
+      if (aprendizado && palavras.length) {
+        const rota = await aprendizado.rotaAprendida(palavras, { fraca: true }).catch(() => null)
+        if (rota && agentes.ids.has(rota.agente)) { r = await agentes.rodar(rota.agente, original, t, passo); if (r) aprendida = rota }
+      }
+      if (!r) r = await porNome(original, t, passo)
+    }
+    // pergunta que a VAL não entendeu: fica anotada para a equipe ensinar (e para quem cuida do Geomap)
+    if (r.naoEntendeu && aprendizado && palavras.length) await aprendizado.registrarLacuna(original, palavras).catch(() => null)
+    if (aprendida) r.texto += `\n\nA VAL chamou o ${NOME_AGENTE[aprendida.agente]} porque a equipe ensinou que perguntas assim são dele.`
     const refs = await consultas.referencias({ i: r.marcas?.i || [], p: r.marcas?.p || [], v: r.marcas?.v || [], u: r.marcas?.u || [], m: r.marcas?.m || [] })
     const mapa = { i: Object.keys(refs.i), p: Object.keys(refs.p), v: Object.keys(refs.v || {}), u: Object.keys(refs.u || {}), circulos: r.circulos || [], ...(r.rota ? { rota: r.rota } : {}), ...(r.rotas?.length > 1 ? { rotas: r.rotas } : {}), ...(r.contornos ? { contornos: r.contornos } : {}), ...(r.panorama ? { panorama: r.panorama } : {}) }
     let texto = r.texto.replace(/\[\[([imepvu]):([^\]\s|]{1,80})\]\]/g, (tudo, tp, id) => (refs[tp]?.[id] ? tudo : ''))
     if (r.arquivos?.length && querArquivo) texto += '\n\nOs arquivos estão prontos nos botões abaixo.'
     const agente = r.agente && NOME_AGENTE[r.agente] ? { id: r.agente, nome: NOME_AGENTE[r.agente] } : null
-    return { resposta: texto, referencias: refs, mapa, arquivos: r.arquivos || [], navegacao: r.navegacao || [], passos, agente, motor: 'local', ms: Date.now() - t0, cortada: false, recusou: false, uso: null, modelo: 'VAL' }
+    return { resposta: texto, referencias: refs, mapa, arquivos: r.arquivos || [], navegacao: r.navegacao || [], passos, agente, motor: 'local', ms: Date.now() - t0, cortada: false, recusou: false, uso: null, modelo: 'VAL',
+      aprender: aprendizado ? { naoEntendeu: Boolean(r.naoEntendeu), aprendida: aprendida ? { agente: aprendida.agente } : null } : null,
+      registro: r.registro || null, paradas: r.paradas?.length ? r.paradas : null, painel: r.painel || null }
   }
 
   const arquivos = (params, rotulo = 'a lista') => {
@@ -245,8 +274,31 @@ export function createValLocal({ consultas }) {
     return { texto: L.join('\n'), marcas: { p: d.itens.map(x => x.id), m: [m.cod] }, arquivos: arquivos({ tipo: 'municipio', municipio: m.nome, nc: f.so_nao_clientes, tp: f.tipo, potMin: f.potencial_min_t, areaMin: f.area_min_ha }, `Produtores de ${m.nome}`) }
   }
   // os agentes usam as mesmas consultas e os ajudantes de frase desta VAL
-  const agentes = createAgentes({ consultas, h: { acharMunicipio, acharMunicipios, acharProdutor, lugarDoRaio } })
+  const agentes = createAgentes({ consultas, h: { acharMunicipio, acharMunicipios, acharProdutor, lugarDoRaio }, aprendizado })
   agentes.ids = new Set(AGENTES.map(a => a.id))
+  // o molde da pergunta para o aprendizado: as palavras que contam, sem os municípios citados
+  const moldeDe = pergunta => palavrasDoMolde(pergunta, { municipios: acharMunicipios(limpo(pergunta)).map(m => m.nome) })
+  // o pedido sem o nome do produtor, para os agentes que pedem um nome (visita, crédito, socioambiental de um produtor)
+  const pedidoDe = (pergunta, agente) => {
+    if (!['visita', 'credito', 'socioambiental'].includes(agente)) return []
+    const t = limpo(pergunta), nome = nomeDoAlvo(t, acharMunicipio(t), RE_AGENTE[agente])
+    if (nome.length < 3) return []
+    const doNome = new Set(palavrasDoMolde(nome)), p = moldeDe(pergunta)
+    return p.filter(w => !doNome.has(w))
+  }
+
+  async function painelAprendizado() {
+    if (!aprendizado) return { texto: 'O aprendizado da VAL precisa do banco do Geomap, que não está ligado neste servidor.' }
+    const d = await aprendizado.painel({ nomeAgente: NOME_AGENTE })
+    return { texto: textoDoPainel(d, { nomeAgente: NOME_AGENTE }), painel: { verbetes: d.verbetes.map(v => ({ id: v.id, titulo: v.titulo })) },
+      arquivos: [{ rotulo: 'Aprendizado em Excel', formato: 'xlsx', url: '/api/geo/val/arquivo?formato=xlsx&tipo=aprendizado', descricao: 'avaliações, perguntas não entendidas, ensinadas, conceitos, visitas e pesos', legenda: 'Tudo o que a equipe registrou, para quem cuida do Geomap' }] }
+  }
+  async function ensinarConceito(m) {
+    if (!aprendizado) return { texto: 'Para a VAL aprender conceitos, o servidor precisa do banco do Geomap.' }
+    const termo = m[1].replace(/^(?:o|a|os|as|um|uma)\s+/i, '').replace(/["“”]/g, '').trim(), texto = m[2].trim().replace(/^./, c => c.toUpperCase())
+    try { await aprendizado.adicionarVerbete({ titulo: termo, termos: [termo], texto }) } catch (e) { return { texto: e.message } }
+    return { texto: `Anotado. Quando alguém perguntar “o que é ${termo}”, o Agente Consultor responde:\n\n**${termo.replace(/^./, c => c.toUpperCase())}** — ${texto}\n\nPara corrigir, ensine de novo com o mesmo termo; para apagar, peça “o que você aprendeu?”.`, agente: 'consultor' }
+  }
 
   async function carteira(t, passo) {
     const m = acharMunicipio(t)
@@ -312,7 +364,7 @@ export function createValLocal({ consultas }) {
     const m = acharMunicipio(t)
     let nome = t.replace(/\b(onde fica|onde esta|onde ficam|ache|achar|procure|procurar|busque|buscar|encontre|mostre|areas? d[aoe]s?|terras? d[aoe]s?|imoveis d[aoe]s?|fazendas? d[aoe]s?|produtor|quem e|o|a|os|as|e gere.*|gere.*|em pdf.*|em excel.*)\b/g, ' ').replace(/\s+/g, ' ').trim()
     if (m) nome = (' ' + nome + ' ').replace(m.chave.trim(), ' ').replace(/\s(em|no|na|de)\s*$/, '').trim()
-    if (nome.length < 3) return ajuda()
+    if (nome.length < 3) return { ...ajuda(), naoEntendeu: true }
     passo(`Procurando “${nome}” nos cadastros`)
     // com município na frase: primeiro só nele; sem nada lá, no estado todo
     let d = m ? await consultas.buscarNome({ nome, municipio: m.nome, estrito: true }) : null
@@ -323,14 +375,19 @@ export function createValLocal({ consultas }) {
       // não é nome de ninguém: pode ser um conceito ("CPR", "LTV", "reserva legal")
       const kb = respostaConhecimento(original)
       if (kb) return { texto: kb.texto, agente: 'consultor' }
-      return { texto: `Não achei “${nome}”${m ? ` em ${m.nome}` : ''} nas áreas do SIGEF, no Censo, nos produtores da base nem na carteira. Tente outro pedaço do nome ou o sobrenome.\n\n${ajuda().texto}` }
+      return { texto: `Não achei “${nome}”${m ? ` em ${m.nome}` : ''} nas áreas do SIGEF, no Censo, nos produtores da base nem na carteira. Tente outro pedaço do nome ou o sobrenome.${aprendizado ? ' Se era um pedido para um dos agentes, toque nele em **Ensinar a VAL** logo abaixo: da próxima vez ela acerta.' : ''}\n\n${ajuda().texto}`, naoEntendeu: true }
     }
-    const L = [`Para “${nome}”${m ? ` em ${m.nome}` : ''}:`]
+    // achou algo, mas o pedido tem cara de pergunta (ou só achou imóvel sem nome): mostra o que achou e conta como
+    // "não entendi", para a equipe ensinar e quem cuida do Geomap ver
+    const pareceFrase = /\b(qual|quais|quanto|quantos|quantas|como|quando|porque|por que|preco|precos|cotacao|hoje|amanha|ontem|devo|posso|pode|consigo|existe|vale a pena)\b/.test(nome) || nome.split(' ').length > 6
+    const naoEntendeu = pareceFrase || (!val.length && !pros.length && im.every(x => !x.nome))
+    const L = [naoEntendeu ? `Não entendi o pedido. Procurei “${nome}” como nome${m ? ` em ${m.nome}` : ''} e achei só isto:` : `Para “${nome}”${m ? ` em ${m.nome}` : ''}:`]
     if (val.length) L.push('', 'Na carteira do VAL:', ...val.slice(0, 5).map(x => `- ${x.nome} [[v:${x.id}]] — ${x.municipio}`))
     if (pros.length) L.push('', 'Produtores da base:', ...pros.slice(0, 8).map(x => `- ${linhaProd(x)}`))
     if (im.length) L.push('', 'Áreas com o nome:', ...im.slice(0, 10).map(x => `- ${x.nome || 'Sem nome'} [[i:${x.id}]] — ${x.fonte} · ${x.municipio} · ${fmt(x.areaHa, 1)} ha${x.matricula ? ` · mat. ${x.matricula}` : ''}`))
     if (val.length || pros.length) { const um = val[0] || pros[0]; L.push('', `Para a ficha completa (áreas, matrículas, crédito, EUDR e o que fica perto), peça "ficha de ${um.nome}${um.municipio ? ` em ${um.municipio}` : ''}".`) }
-    return { texto: L.join('\n'), marcas: { i: im.map(x => x.id), p: pros.map(x => x.id), v: val.map(x => x.id) }, arquivos: arquivos({ tipo: 'nome', nome, municipio: m?.nome || '' }, `Áreas de ${nome}`) }
+    if (naoEntendeu && aprendizado) L.push('', 'Se era um pedido para um dos agentes, toque nele em **Ensinar a VAL** logo abaixo. Se nenhum serve, a pergunta já ficou anotada para quem cuida do Geomap.')
+    return { texto: L.join('\n'), marcas: { i: im.map(x => x.id), p: pros.map(x => x.id), v: val.map(x => x.id) }, arquivos: naoEntendeu ? [] : arquivos({ tipo: 'nome', nome, municipio: m?.nome || '' }, `Áreas de ${nome}`), ...(naoEntendeu ? { naoEntendeu: true } : {}) }
   }
 
   // crédito rural vencendo: janela, finalidade/produto e escopo (meus clientes, raio de um lugar ou município)
@@ -828,6 +885,7 @@ export function createValLocal({ consultas }) {
       '- "Meus clientes em Ijuí"',
       '- "Onde ficam as unidades da Cotrisal?" · "Onde a C.Vale é forte?" (mapa de mercado do RS) · "Pivôs entre São Luiz Gonzaga e São Miguel das Missões"',
       '- "Matrícula 17622 em São Luiz Gonzaga" · "Onde fica a Fazenda Boa Vista?" · "Costa Beber"',
+      '', '**A VAL aprende com a equipe:** marque **Ajudou?** nas respostas, ensine o agente certo quando ela errar, registre como foi cada visita e ensine conceitos ("aprenda: FOB é …"). Peça "o que você aprendeu?" para ver o painel.',
       '', 'Em qualquer lista, peça "e gere Excel" ou "em PDF": a planilha sai com as áreas, os números de matrícula, o CAR, a parcela SIGEF e as coordenadas de cada produtor.',
       'Para que a VAL ache a sua unidade pelo nome, cadastre no mapa: clique direito → Marcar unidade aqui.'].join('\n') }
   }
@@ -840,5 +898,5 @@ export function createValLocal({ consultas }) {
     catch (e) { enviar('erro', { mensagem: e.message || 'A VAL não conseguiu responder.' }) }
     finally { response.end() }
   }
-  return { status, perguntar, responder, filtros, lugarDoRaio, agentes: AGENTES }
+  return { status, perguntar, responder, filtros, lugarDoRaio, moldeDe, pedidoDe, agentes: AGENTES }
 }
