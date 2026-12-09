@@ -178,8 +178,23 @@ const VAZIAS = new Set(('o a os as um uma de do da dos das e em no na nos nas qu
 const palavras = s => normal(s).trim().split(' ').filter(w => w.length > 1 && !VAZIAS.has(w))
 
 // índice: os termos normalizados de cada verbete e as palavras do título
-const INDICE = CONHECIMENTO.map(e => ({ e, termos: e.termos.map(normal), titulo: new Set(palavras(e.titulo)) }))
+const indexar = e => ({ e, termos: e.termos.map(normal), titulo: new Set(palavras(e.titulo)) })
+const INDICE = CONHECIMENTO.map(indexar)
 export const porId = new Map(CONHECIMENTO.map(e => [e.id, e]))
+
+// conceitos ensinados pela equipe (server/geo-aprendizado.js): entram na busca junto com os da base e, no empate,
+// vêm primeiro (o verbete da base aparece em "Veja também")
+let EQUIPE = []
+const dataBr = s => (s ? String(s).slice(0, 10).split('-').reverse().join('/') : '')
+export function definirVerbetesDaEquipe(lista = []) {
+  EQUIPE = lista.filter(v => v && v.titulo && v.texto).map(v => {
+    const quando = v.data ? ` em ${dataBr(v.data)}` : ''
+    return indexar({ id: `equipe:${v.id}`, tema: 'equipe', titulo: v.titulo, termos: (v.termos?.length ? v.termos : [v.titulo]).map(String), texto: v.texto,
+      fonte: v.fonte && v.fonte !== 'Equipe' ? `${v.fonte} (ensinado pela equipe${quando})` : `ensinado pela equipe${quando}`, veja: [] })
+  })
+  return EQUIPE.length
+}
+export const verbetesDaEquipe = () => EQUIPE.map(x => x.e)
 
 // pergunta → verbetes do mais ao menos parecido. Termo inteiro na frase vale muito (mais palavras, mais peso);
 // palavra do título vale pouco. score ≥ 10 = algum termo apareceu inteiro.
@@ -187,11 +202,12 @@ export function buscarConhecimento(pergunta, { limite = 3 } = {}) {
   const q = normal(pergunta), ws = new Set(palavras(pergunta))
   // "como faço…" pede o passo a passo do Geomap
   const comoFaz = /\bcomo (?:faco|faz|fazer|consigo|posso|eu|gero|gerar|abro|abrir|exporto|exportar|vinculo|cadastro|marco|leio|uso|usar)\b/.test(q)
-  return INDICE.map(({ e, termos, titulo }) => {
+  return [...INDICE, ...EQUIPE].map(({ e, termos, titulo }) => {
     let s = 0
     for (const t of termos) if (q.includes(t)) s = Math.max(s, 10 * t.trim().split(' ').length + t.length / 10)
     for (const w of ws) if (titulo.has(w)) s += 1
     if (comoFaz && s > 0 && e.tema === 'geomap') s += 5
+    if (s >= 10 && e.tema === 'equipe') s += 1
     return { e, score: Math.round(s * 10) / 10 }
   }).filter(x => x.score > 0).sort((a, b) => b.score - a.score).slice(0, limite)
 }
@@ -217,5 +233,6 @@ export function respostaConhecimento(pergunta, { minimo = 10 } = {}) {
 export function glossario() {
   const L = ['**O que a VAL explica** (pergunte "o que é …", "como funciona …" ou "qual a diferença entre … e …"):', '']
   for (const [k, rot] of Object.entries(TEMAS)) L.push(`- **${rot}**: ${CONHECIMENTO.filter(e => e.tema === k).map(e => e.titulo.replace(/\s*\(.*\)$/, '')).join(' · ')}`)
+  if (EQUIPE.length) L.push(`- **Ensinados pela equipe**: ${EQUIPE.map(x => x.e.titulo).join(' · ')}`)
   return L.join('\n')
 }

@@ -19,7 +19,9 @@ import { nomeHumano, marcarRepetidos, repararPoligono, consertarMojibake } from 
 import { baixarEmbargos, cruzarEmbargos, juntarEmbargos, chaveTad } from './geo-embargos.js'
 import { planilhaXlsx, planilhaCsv, paginaPdf, paginaBriefing } from './geo-planilha.js'
 import { createValLocal } from './geo-val.js'
-import { buscarConhecimento } from './geo-conhecimento.js'
+import { buscarConhecimento, definirVerbetesDaEquipe } from './geo-conhecimento.js'
+import { createAprendizado, ROTULO_TEMA, ROTULO_MOTIVO, MIN_CASOS } from './geo-aprendizado.js'
+import { AGENTES, NOME_AGENTE } from './geo-agentes.js'
 import { createRasterMB, usoMapBiomas, resumoCobertura, CLASSES_MB, GRUPOS_MB } from './geo-mapbiomas.js'
 import { createLeitorMatricula, analisarMatricula, juntarEnroscos, TIPOS_ARQ_MATRICULA, MAX_MATRICULA, MAX_ARQUIVOS, fichaCadastro } from './geo-matricula.js'
 import { createRastros } from './geo-rastros.js'
@@ -3009,9 +3011,37 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
     response.end(html)
   }
+  // tudo o que a equipe registrou para a VAL aprender, em Excel (para quem cuida do Geomap)
+  async function enviarAprendizado(response) {
+    if (!aprendizado) throw domainError('O aprendizado da VAL precisa do banco do Geomap.', 503)
+    const d = await aprendizado.painel({ nomeAgente: NOME_AGENTE }), t = d.totais
+    const dt = s => (s ? String(s).slice(0, 10).split('-').reverse().join('/') : ''), p100 = v => Math.round(v * 1000) / 10
+    const item = [{ titulo: 'Item', chave: 'item', largura: 40 }, { titulo: 'Valor', chave: 'valor', largura: 90 }]
+    const resumo = [['Respostas avaliadas', t.retornos], ['Ajudaram', t.ajudaram], ['Perguntas ensinadas', t.ensinos], ['Conceitos da equipe', t.verbetes], ['Visitas registradas pela VAL', t.visitas],
+      ['Visitas positivas / neutras / negativas', `${t.positivas} / ${t.neutras} / ${t.negativas}`], ['Perguntas não entendidas (abertas)', t.lacunasAbertas],
+      ['Pesos', `A VAL só ajusta com ${MIN_CASOS} casos ou mais por assunto/motivo, puxando para a média quando há poucos casos.`],
+      ...d.sugestoes.map((x, i) => [`Sugestão ${i + 1}`, x])].map(([a, b]) => ({ item: a, valor: b }))
+    const pesoCol = [{ titulo: 'Casos', chave: 'n', tipo: 'numero', largura: 8 }, { titulo: 'Deu certo', chave: 'ok', tipo: 'numero', largura: 10 }, { titulo: 'Taxa (%)', chave: 'taxa', tipo: 'numero', largura: 10 }, { titulo: 'Ajuste', chave: 'ajuste', tipo: 'numero', largura: 9 }]
+    const corpo = planilhaXlsx({ abas: [
+      { titulo: 'Resumo', colunas: item, linhas: resumo },
+      { titulo: 'Pontos de conversa', colunas: [{ titulo: 'Assunto', chave: 'rotulo', largura: 32 }, ...pesoCol], linhas: d.pontos.map(x => ({ ...x, taxa: p100(x.taxa) })) },
+      { titulo: 'Perfis da semana', colunas: [{ titulo: 'Motivo', chave: 'rotulo', largura: 34 }, { titulo: 'Origem', chave: 'origem', largura: 18 }, ...pesoCol], linhas: d.motivos.map(x => ({ ...x, origem: x.chave.startsWith('c:') ? 'carteira em risco' : 'radar', taxa: p100(x.taxa) })) },
+      { titulo: 'Não entendidas', colunas: [{ titulo: 'Pergunta', chave: 'ex', largura: 70 }, { titulo: 'Vezes', chave: 'vezes', tipo: 'numero', largura: 8 }, { titulo: 'Última', chave: 'ultima', largura: 12 }], linhas: d.lacunas.map(l => ({ ex: l.exemplos?.[0] || l.molde, vezes: l.vezes || 1, ultima: dt(l.ultima) })) },
+      { titulo: 'Ensinadas', colunas: [{ titulo: 'Pergunta', chave: 'exemplo', largura: 70 }, { titulo: 'Agente', chave: 'agente', largura: 24 }, { titulo: 'Vezes', chave: 'vezes', tipo: 'numero', largura: 8 }], linhas: d.ensinos.map(e => ({ exemplo: e.exemplo, agente: NOME_AGENTE[e.agente] || e.agente, vezes: e.vezes || 1 })) },
+      { titulo: 'Conceitos da equipe', colunas: [{ titulo: 'Termo', chave: 'titulo', largura: 26 }, { titulo: 'Explicação', chave: 'texto', largura: 100 }, { titulo: 'Fonte', chave: 'fonte', largura: 24 }, { titulo: 'Data', chave: 'data', largura: 12 }], linhas: d.verbetes.map(v => ({ ...v, data: dt(v.data) })) },
+      { titulo: 'Avaliações', colunas: [{ titulo: 'Data', chave: 'data', largura: 12 }, { titulo: 'Pergunta', chave: 'pergunta', largura: 60 }, { titulo: 'Agente', chave: 'agente', largura: 22 }, { titulo: 'Ajudou', chave: 'util', largura: 8 }, { titulo: 'O que faltou', chave: 'comentario', largura: 60 }, { titulo: 'Agente certo', chave: 'agenteCerto', largura: 22 }],
+        linhas: d.retornos.map(r => ({ data: dt(r.data), pergunta: r.pergunta, agente: NOME_AGENTE[r.agente] || '', util: r.util ? 'sim' : 'não', comentario: r.comentario, agenteCerto: NOME_AGENTE[r.agenteCerto] || '' })) },
+      { titulo: 'Visitas', colunas: [{ titulo: 'Data', chave: 'data', largura: 12 }, { titulo: 'Produtor', chave: 'nome', largura: 34 }, { titulo: 'Município', chave: 'municipio', largura: 20 }, { titulo: 'Origem', chave: 'origem', largura: 12 }, { titulo: 'Tipo', chave: 'tipoAlvo', largura: 12 }, { titulo: 'Resultado', chave: 'resultado', largura: 11 },
+        { titulo: 'Pontos sugeridos', chave: 'sug', largura: 40 }, { titulo: 'Funcionou', chave: 'fun', largura: 40 }, { titulo: 'Motivos', chave: 'mot', largura: 40 }, { titulo: 'No cadastro', chave: 'cad', largura: 11 }, { titulo: 'Anotação', chave: 'nota', largura: 60 }],
+        linhas: d.visitas.map(v => ({ ...v, data: dt(v.data), sug: (v.sugeridos || []).map(x => ROTULO_TEMA[x] || x).join(', '), fun: (v.funcionaram || []).map(x => ROTULO_TEMA[x] || x).join(', '), mot: (v.chaves || []).map(x => ROTULO_MOTIVO[x] || x).join(', '), cad: v.interacaoId ? 'sim' : '' })) }
+    ] })
+    cabecalhoArquivo(response, 'xlsx', `val-aprendizado-${new Date().toISOString().slice(0, 10)}`)
+    return response.end(corpo)
+  }
   async function enviarArquivoVal(response, sp) {
     const pd = Object.fromEntries(sp), formato = ['xlsx', 'csv', 'pdf'].includes(pd.formato) ? pd.formato : 'xlsx'
     if (pd.tipo === 'briefing') return enviarBriefing(response, pd)
+    if (pd.tipo === 'aprendizado') return enviarAprendizado(response)
     if (pd.tipo === 'garantias') return enviarGarantias(response, pd, formato)
     if (pd.tipo === 'mercado') return enviarMercado(response, pd, formato)
     if (pd.tipo === 'mercado-rs') return enviarMercadoRS(response, pd, formato)
@@ -3331,7 +3361,9 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
   // VAL local: responde no servidor, sem modelo de linguagem e sem custo por pergunta. É o padrão; o Claude só entra com
   // VAL_IA_MOTOR=claude (e a chave) ou quando um cliente é injetado (testes)
-  const valLocal = createValLocal({ consultas: {
+  // o que a equipe ensina e registra (avaliações, perguntas ensinadas, conceitos, visitas): a VAL e os agentes usam
+  const aprendizado = store ? createAprendizado({ store, agentesValidos: AGENTES.map(a => a.id), aoMudarVerbetes: definirVerbetesDaEquipe }) : null
+  const valLocal = createValLocal({ aprendizado, consultas: {
     municipios: () => Object.entries(carregar().cab.municipios).map(([cod, nome]) => ({ cod, nome })),
     produtoresRaio: e => produtoresRaioIA(e), raioLugar: e => raioLugarIA(e), produtoresBase: e => produtoresBaseIA(e), produtoresVal: e => produtoresValIA(e),
     lugares: e => lugaresIA(e), matricula: e => matriculaIA(e), buscarNome: e => buscarNomeGeral(e), referencias: e => referencias(e),
@@ -3413,7 +3445,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   const ia = createGeoIA({ cliente: clienteIA, consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, raio: raioIA, produtoresRaio: produtoresRaioIA, lugares: lugaresIA, referencias, metricas: Object.keys(METRICAS_MUN), grupos: GRUPOS,
     // os agentes da VAL local e a base de conhecimento também servem à IA do Claude (quando ligada)
     agente: async e => { const r = await valLocal.perguntar({ pergunta: e.pedido, agente: e.agente }); return { agente: r.agente?.nome || '', texto: r.resposta, arquivos: r.arquivos.map(a => ({ rotulo: a.rotulo, url: a.url })) } },
-    conhecimento: e => ({ itens: buscarConhecimento(e.pergunta || '', { limite: 3 }).map(x => ({ titulo: x.e.titulo, texto: x.e.texto, fonte: x.e.fonte })) }) } })
+    conhecimento: async e => { if (aprendizado) await aprendizado.preparar().catch(() => null); return { itens: buscarConhecimento(e.pergunta || '', { limite: 3 }).map(x => ({ titulo: x.e.titulo, texto: x.e.texto, fonte: x.e.fonte })) } } } })
 
   // ---------------------------------------------------------------------------------------------
   // Leitura de matrícula (server/geo-matricula.js) e cruzamento com a base
@@ -3603,6 +3635,21 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     if (rota === 'carteira' && method === 'GET') return json(response, 200, await painelCarteira())
     // arquivo da VAL: lista de produtores com áreas, matrículas e coordenadas (Excel, CSV ou página para PDF)
     if (rota === 'val' && id === 'arquivo' && method === 'GET') return enviarArquivoVal(response, url.searchParams)
+    // aprendizado da VAL: avaliação da resposta, ensinar o agente certo, como foi a visita, conceitos da equipe, painel
+    if (rota === 'val' && ['aprendizado', 'retorno', 'ensinar', 'visita', 'verbete'].includes(id)) {
+      if (!aprendizado) throw domainError('O aprendizado da VAL precisa do banco do Geomap.', 503)
+      carregar()
+      if (id === 'aprendizado' && method === 'GET') return json(response, 200, await aprendizado.painel({ nomeAgente: NOME_AGENTE }))
+      if (method === 'POST') {
+        const body = await readBody(request), pergunta = String(body.pergunta || '').slice(0, 600)
+        if (id === 'retorno') { const certo = String(body.agenteCerto || ''); return json(response, 201, await aprendizado.registrarRetorno({ pergunta, agente: String(body.agente || ''), util: body.util, comentario: String(body.comentario || ''), agenteCerto: certo, palavras: valLocal.moldeDe(pergunta), pedido: valLocal.pedidoDe(pergunta, certo) })) }
+        if (id === 'ensinar') { const ag = String(body.agente || ''); const e = await aprendizado.ensinar({ pergunta, agente: ag, palavras: valLocal.moldeDe(pergunta), pedido: valLocal.pedidoDe(pergunta, ag) }); return json(response, 201, { ok: true, agente: e.agente }) }
+        if (id === 'visita') return json(response, 201, await aprendizado.registrarVisita(body || {}))
+        if (id === 'verbete') { const v = await aprendizado.adicionarVerbete({ titulo: String(body.titulo || ''), termos: body.termos || [], texto: String(body.texto || ''), fonte: String(body.fonte || '') }); return json(response, 201, { id: v.id, titulo: v.titulo }) }
+      }
+      if (id === 'verbete' && method === 'DELETE') return json(response, 200, await aprendizado.removerVerbete(String(url.searchParams.get('id') || '')))
+      throw domainError('Rota não encontrada.', 404)
+    }
     // ficha do produtor: ?p=<produtor da base> ou ?v=<cliente do VAL> (a mesma que a VAL monta e que vai para Excel e PDF)
     // roteiro de visitas: ?lugar=&municipio= (ou lat,lng)&km=&paradas=&quem=base|clientes&nc=1&tp=&potMin=&areaMin=&volta=0&minVisita=
     if (rota === 'roteiro' && method === 'GET') return json(response, 200, await roteiroVisitas(Object.fromEntries(url.searchParams)))

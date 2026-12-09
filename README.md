@@ -304,6 +304,21 @@ Cada agente junta várias consultas numa resposta só, pronta para o campo, sem 
 
 As consultas diretas (raio, radar, carteira em risco, crédito vencendo, garantias, concorrente, pivôs…) continuam como antes; o agente só entra quando a frase pede o trabalho completo. As regras que decidem (pontos de conversa, parecer, recomendações, divisão em dias) são funções puras testadas em `test/geo-agentes.test.js`. Com `VAL_IA_MOTOR=claude`, a IA do Claude ganha as ferramentas `rodar_agente` e `consultar_conhecimento`.
 
+#### A VAL aprende com a equipe (`server/geo-aprendizado.js`)
+
+Sem modelo de linguagem e sem caixa-preta: o que a equipe marca fica na coleção `aprendizado` (tabela `mapa_aprendizado` no PostgreSQL), sempre sem dado pessoal (o texto livre perde CPF, CNPJ, RG, telefone e e-mail antes de ser guardado).
+
+| O que a equipe faz | Onde | O que a VAL aprende |
+|---|---|---|
+| **Ajudou? Sim / Não** em qualquer resposta; no "Não", o que faltou e, se for o caso, o agente certo | barra embaixo da resposta (`POST /api/geo/val/retorno`) | a avaliação por agente; com o agente certo, a pergunta vira **ensino** e a resposta é refeita na hora |
+| **Ensinar a VAL** quando ela não entende | botões dos agentes embaixo da resposta (`POST /api/geo/val/ensinar`) | pergunta com o mesmo molde (as palavras que contam, sem município e sem números) vai direto para o agente; nos agentes que pedem um nome, o pedido sem o nome ("paga em dia") vale para outro produtor quando a VAL não teria outro caminho |
+| Pergunta que a VAL não entendeu (não achou, ou o pedido tem cara de pergunta e só achou imóvel por acaso) | automático | fica anotada, agrupada pelo molde, com quantas vezes; some quando alguém ensina |
+| **Registrar a visita** (positiva, neutra, negativa; o que funcionou; anotação) | resposta do Agente de Visita (`POST /api/geo/val/visita`) | o agente lembra da visita ("Da última vez") e sobe o ponto que funcionou com ele; com 3 visitas ou mais por assunto, reordena os pontos de conversa para todos (a EUDR continua primeiro); visita a cliente do VAL entra no cadastro como interação e atualiza o último contato |
+| **Como foi a semana?** (um toque por visita) | resposta do Agente Comercial | o resultado por motivo (radar: potencial, crédito vencendo, pivô, grão disputado, distância; carteira em risco: concorrência, contato, intenção, crédito, distância); com 3 visitas ou mais por motivo, a nota das oportunidades ganha até ±10 pelo perfil que dá resultado |
+| **"aprenda: FOB é …"** ou **Ensinar um conceito** | chat ou painel (`POST/DELETE /api/geo/val/verbete`) | conceito da equipe na base do Agente Consultor (no empate, vem antes do verbete da base) e no glossário |
+
+"O que você aprendeu?" abre o painel: avaliações por agente, perguntas ensinadas, conceitos, visitas, os pesos aprendidos (com a média de comparação), o que a VAL ainda não entende e **o que melhorar** (perguntas repetidas sem resposta, agente com muitas respostas que não ajudaram, ponto de conversa que não funciona, perfil que vale subir no radar para todos). A planilha (`/api/geo/val/arquivo?formato=xlsx&tipo=aprendizado`) traz tudo, uma aba por tipo, para quem cuida do Geomap. Os pesos são suavizados (puxados para a média com poucos casos) e só valem com 3 casos ou mais. Testes em `test/geo-aprendizado.test.js`.
+
 ### Ficha do produtor (`GET /api/geo/ficha-produtor?p=|v=`)
 
 Tudo o que a base sabe de um produtor numa página, para o produtor da base (`p`) ou o cliente do VAL (`v`):

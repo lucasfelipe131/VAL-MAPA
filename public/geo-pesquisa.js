@@ -318,7 +318,149 @@ function htmlAgentes() {
     <div class="ia-ag">
       <button type="button" class="ia-ag-abrir" data-ia-agente="${esc(a.id)}" title="${esc(a.descricao || a.papel)}">${icoAgente(a.icone)}<b>${esc(a.nome)}</b><small>${esc(a.papel)}</small></button>
       <button type="button" class="ia-ag-ex" data-ia-ex="${esc(a.exemplo)}" data-ia-ex-agente="${esc(a.id)}">“${esc(a.exemplo)}”</button>
-    </div>`).join('')}</div></div>`
+    </div>`).join('')}</div>
+    <div class="ia-ag-aprende"><span>A VAL aprende com a equipe: marque <b>Ajudou?</b>, ensine o agente certo e registre como foi cada visita.</span><button type="button" class="btn small" data-ia-ex="O que você aprendeu?">O que a VAL já aprendeu</button></div></div>`
+}
+
+// ---------- aprendizado: avaliar a resposta, ensinar o agente certo, registrar a visita, conceitos da equipe ----------
+const RES_VISITA = [['positivo', 'Positiva'], ['neutro', 'Neutra'], ['negativo', 'Negativa']]
+const RES_ROT = Object.fromEntries(RES_VISITA)
+const POLEGAR = baixo => `<svg class="ia-ap-ico${baixo ? ' baixo' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 11v9H4v-9zM7 11l4-7c1.4 0 2.4 1.1 2.1 2.5L12.6 10H19a2 2 0 0 1 2 2.3l-1.2 6A2 2 0 0 1 17.8 20H7"/></svg>`
+const nomeAg = id => (agentesDaVal().find(a => a.id === id) || {}).nome || 'agente'
+const curtoAg = nome => String(nome || '').replace(/^Agente (de |do )?/, '')
+const enviarVal = (rota, corpo, method = 'POST') => V.api(`/api/geo/val/${rota}`, { method, body: corpo })
+const redesenhar = () => desenharConversa({ manter: true })
+function erroAp(caixa, msg) {
+  if (!caixa) return
+  let el = caixa.querySelector('.ia-ap-erro'); if (!el) { el = document.createElement('small'); el.className = 'ia-ap-erro'; caixa.append(el) }
+  el.textContent = msg || 'Não deu para salvar. Tente de novo.'
+}
+function htmlAprender(it, n) {
+  const ap = it.aprender, partes = []
+  if (ap?.naoEntendeu) partes.push(it.ensinado
+    ? `<div class="ia-ap ok">Ensinado: perguntas assim vão para o <b>${esc(nomeAg(it.ensinado))}</b>.</div>`
+    : `<div class="ia-ap" data-ia-caixa><b>Ensinar a VAL</b><span>Para qual agente era esta pergunta? Da próxima vez ela vai direto. Se nenhum serve, ela já ficou anotada para quem cuida do Geomap.</span><div class="ia-ap-chips">${agentesDaVal().map(a => `<button type="button" data-ia-ensinar="${n}" data-agente="${esc(a.id)}">${icoAgente(a.icone)}${esc(curtoAg(a.nome))}</button>`).join('')}</div></div>`)
+  if (it.registro) partes.push(htmlRegistroVisita(it, n))
+  if (it.paradas?.length) partes.push(htmlParadas(it, n))
+  if (it.painel) partes.push(htmlVerbetes(it, n))
+  if (ap || it.motor === 'claude') partes.push(htmlRetorno(it, n))
+  return partes.join('')
+}
+function htmlRetorno(it, n) {
+  if (it.retorno === 'enviado') return `<div class="ia-ap-ret ok">${esc(it.retornoMsg || 'Obrigado: a VAL guardou a sua avaliação.')}</div>`
+  if (it.retorno === 'nao') return `<div class="ia-ap ia-ap-form" data-ia-caixa><b>O que faltou?</b>
+    <textarea rows="2" maxlength="500" data-ia-ret-txt placeholder="Ex.: era outro município, faltou o crédito… (sem CPF, telefone ou e-mail)"></textarea>
+    <label class="ia-ap-sel">Era para outro agente? <select data-ia-ret-ag><option value="">Não / não sei</option>${agentesDaVal().filter(a => a.id !== it.agente?.id).map(a => `<option value="${esc(a.id)}">${esc(a.nome)}</option>`).join('')}</select></label>
+    <div class="ia-ap-acoes"><button type="button" class="btn small primary" data-ia-ret-enviar="${n}">Enviar</button><button type="button" class="btn small" data-ia-ret-cancelar="${n}">Cancelar</button></div></div>`
+  return `<div class="ia-ap-ret"><span>Ajudou?</span><button type="button" data-ia-ret="${n}" data-util="1">${POLEGAR(false)}Sim</button><button type="button" data-ia-ret="${n}" data-util="0">${POLEGAR(true)}Não</button></div>`
+}
+function htmlRegistroVisita(it, n) {
+  const g = it.registro, st = it.reg || {}
+  if (st.feito) return `<div class="ia-ap ok">Visita a ${esc(g.nome)} registrada${st.noCadastro ? ' (também no cadastro do cliente)' : ''}. A VAL usa isso na próxima visita a ele e na ordem dos pontos de conversa.</div>`
+  if (!st.aberto) return `<div class="ia-ap-linha"><button type="button" class="btn small primary" data-ia-reg-abrir="${n}">Registrar a visita</button><small>Depois da visita: como foi e o que funcionou. A VAL aprende com isso.</small></div>`
+  return `<div class="ia-ap ia-ap-form" data-ia-caixa><b>Como foi a visita a ${esc(g.nome)}?</b>
+    <div class="ia-ap-res" role="group" aria-label="Resultado da visita">${RES_VISITA.map(([v, r]) => `<button type="button" class="${st.resultado === v ? 'ativo' : ''}" aria-pressed="${st.resultado === v}" data-ia-reg-res="${n}" data-res="${v}">${r}</button>`).join('')}</div>
+    ${g.pontos?.length ? `<span>O que funcionou na conversa?</span><div class="ia-ap-checks">${g.pontos.map(p => `<label><input type="checkbox" data-ia-reg-ponto value="${esc(p.tema)}">${esc(p.rotulo)}</label>`).join('')}</div>` : ''}
+    <textarea rows="2" maxlength="600" data-ia-reg-nota placeholder="Anotação: o que ele disse, o que ficou combinado (sem CPF, telefone ou e-mail)"></textarea>
+    <div class="ia-ap-acoes"><button type="button" class="btn small primary" data-ia-reg-salvar="${n}"${st.resultado ? '' : ' disabled'}>Salvar</button><button type="button" class="btn small" data-ia-reg-cancelar="${n}">Cancelar</button></div></div>`
+}
+function htmlParadas(it, n) {
+  const st = it.par || {}, feitas = Object.keys(st.res || {}).length
+  if (!st.aberto) return `<div class="ia-ap-linha"><button type="button" class="btn small primary" data-ia-par-abrir="${n}">Como foi a semana?</button><small>${feitas ? `${feitas} de ${it.paradas.length} visitas marcadas.` : 'Marque como foi cada visita: a VAL aprende que perfil de produtor dá resultado.'}</small></div>`
+  return `<div class="ia-ap ia-ap-form" data-ia-caixa><b>Como foi cada visita?</b><span>Um toque registra. Visita a cliente do VAL entra no cadastro dele.</span>
+    <ul class="ia-ap-paradas">${it.paradas.map((p, k) => { const r = st.res?.[k]; return `<li><span class="ia-ap-quem"><b>${p.dia}.${p.ordem}</b> ${esc(p.nome)}<small>${esc(p.municipio)} · ${p.tipoAlvo === 'defender' ? 'defender' : 'conquistar'}</small></span>${r ? `<em class="r-${esc(r)}">${esc(RES_ROT[r] || r)}</em>` : `<span class="ia-ap-res mini">${RES_VISITA.map(([v, rot]) => `<button type="button" data-ia-par="${n}" data-k="${k}" data-res="${v}">${rot}</button>`).join('')}</span>`}</li>` }).join('')}</ul>
+    <div class="ia-ap-acoes"><button type="button" class="btn small" data-ia-par-fechar="${n}">Fechar</button></div></div>`
+}
+function htmlVerbetes(it, n) {
+  const st = it.verb || {}, lista = (it.painel.verbetes || []).filter(v => !(st.apagados || []).includes(v.id))
+  return `<div class="ia-ap" data-ia-caixa><b>Conceitos ensinados pela equipe</b>${lista.length ? `<ul class="ia-ap-verbetes">${lista.map(v => `<li><span>${esc(v.titulo)}</span><button type="button" class="btn small" data-ia-verb-apagar="${n}" data-id="${esc(v.id)}" data-titulo="${esc(v.titulo)}">Apagar</button></li>`).join('')}</ul>` : '<span>Nenhum ainda. O Agente Consultor responde com eles quando alguém pergunta "o que é …".</span>'}
+    ${st.aberto ? `<div class="ia-ap-form"><input type="text" maxlength="80" data-ia-verb-titulo placeholder="Termo (ex.: FOB)" aria-label="Termo"><textarea rows="3" maxlength="1500" data-ia-verb-texto placeholder="Explicação, do jeito que a equipe usa" aria-label="Explicação"></textarea><input type="text" maxlength="120" data-ia-verb-fonte placeholder="Fonte (opcional: norma, manual, área)" aria-label="Fonte"><div class="ia-ap-acoes"><button type="button" class="btn small primary" data-ia-verb-salvar="${n}">Ensinar</button><button type="button" class="btn small" data-ia-verb-cancelar="${n}">Cancelar</button></div></div>`
+      : `<div class="ia-ap-acoes"><button type="button" class="btn small" data-ia-verb-abrir="${n}">Ensinar um conceito</button>${st.ok ? `<small>${esc(st.ok)}</small>` : ''}</div>`}</div>`
+}
+// cliques do aprendizado; devolve true quando tratou
+function cliqueAprender(e) {
+  const alvo = sel => e.target.closest(sel)
+  const itemDe = (b, attr) => P.ia.conversa[Number(b.getAttribute(attr))]
+  const caixa = b => b.closest('[data-ia-caixa]')
+  let b
+  if ((b = alvo('[data-ia-ret]'))) {
+    const it = itemDe(b, 'data-ia-ret'); if (!it) return true
+    if (b.dataset.util === '1') {
+      it.retorno = 'enviado'; it.retornoMsg = 'Obrigado: a VAL guardou que esta resposta ajudou.'; redesenhar()
+      enviarVal('retorno', { pergunta: it.pergunta, agente: it.agente?.id || '', util: true }).catch(err => { it.retornoMsg = `Não deu para guardar: ${err.message}`; redesenhar() })
+    } else { it.retorno = 'nao'; redesenhar() }
+    return true
+  }
+  if ((b = alvo('[data-ia-ret-cancelar]'))) { const it = itemDe(b, 'data-ia-ret-cancelar'); if (it) { it.retorno = ''; redesenhar() } return true }
+  if ((b = alvo('[data-ia-ret-enviar]'))) {
+    const it = itemDe(b, 'data-ia-ret-enviar'), cx = caixa(b); if (!it || !cx) return true
+    const comentario = cx.querySelector('[data-ia-ret-txt]')?.value || '', agenteCerto = cx.querySelector('[data-ia-ret-ag]')?.value || ''
+    b.disabled = true
+    enviarVal('retorno', { pergunta: it.pergunta, agente: it.agente?.id || '', util: false, comentario, agenteCerto }).then(r => {
+      it.retorno = 'enviado'
+      it.retornoMsg = r.ensinou ? `Obrigado. A VAL aprendeu: perguntas assim vão para o ${nomeAg(agenteCerto)}. Refazendo agora.` : 'Obrigado: a VAL guardou o que faltou. Quem cuida do Geomap vê isso no painel de aprendizado.'
+      redesenhar(); if (r.ensinou) perguntar(it.pergunta, { agente: agenteCerto })
+    }).catch(err => { b.disabled = false; erroAp(cx, err.message) })
+    return true
+  }
+  if ((b = alvo('[data-ia-ensinar]'))) {
+    const it = itemDe(b, 'data-ia-ensinar'), ag = b.dataset.agente, cx = caixa(b); if (!it) return true
+    cx?.querySelectorAll('button').forEach(x => { x.disabled = true })
+    enviarVal('ensinar', { pergunta: it.pergunta, agente: ag }).then(() => { it.ensinado = ag; redesenhar(); perguntar(it.pergunta, { agente: ag }) })
+      .catch(err => { cx?.querySelectorAll('button').forEach(x => { x.disabled = false }); erroAp(cx, err.message) })
+    return true
+  }
+  if ((b = alvo('[data-ia-reg-abrir]'))) { const it = itemDe(b, 'data-ia-reg-abrir'); if (it) { it.reg = { ...(it.reg || {}), aberto: true }; redesenhar() } return true }
+  if ((b = alvo('[data-ia-reg-cancelar]'))) { const it = itemDe(b, 'data-ia-reg-cancelar'); if (it) { it.reg = { aberto: false }; redesenhar() } return true }
+  if ((b = alvo('[data-ia-reg-res]'))) {
+    // sem redesenhar: a anotação e os pontos marcados ficam como estão
+    const it = itemDe(b, 'data-ia-reg-res'), cx = caixa(b); if (!it || !cx) return true
+    it.reg = { ...(it.reg || {}), resultado: b.dataset.res }
+    cx.querySelectorAll('[data-ia-reg-res]').forEach(x => { const on = x === b; x.classList.toggle('ativo', on); x.setAttribute('aria-pressed', String(on)) })
+    const salvar = cx.querySelector('[data-ia-reg-salvar]'); if (salvar) salvar.disabled = false
+    return true
+  }
+  if ((b = alvo('[data-ia-reg-salvar]'))) {
+    const it = itemDe(b, 'data-ia-reg-salvar'), cx = caixa(b), st = it?.reg; if (!it || !cx || !st?.resultado) return true
+    const g = it.registro
+    const funcionaram = [...cx.querySelectorAll('[data-ia-reg-ponto]:checked')].map(x => x.value), nota = cx.querySelector('[data-ia-reg-nota]')?.value || ''
+    b.disabled = true
+    enviarVal('visita', { alvo: g.alvo, nome: g.nome, municipio: g.municipio, origem: g.origem, tipoAlvo: g.tipoAlvo, producerId: g.producerId, resultado: st.resultado, sugeridos: (g.pontos || []).map(p => p.tema), funcionaram, nota })
+      .then(r => { it.reg = { feito: true, noCadastro: r.noCadastro }; redesenhar() })
+      .catch(err => { b.disabled = false; erroAp(cx, err.message) })
+    return true
+  }
+  if ((b = alvo('[data-ia-par-abrir]'))) { const it = itemDe(b, 'data-ia-par-abrir'); if (it) { it.par = { ...(it.par || {}), aberto: true }; redesenhar() } return true }
+  if ((b = alvo('[data-ia-par-fechar]'))) { const it = itemDe(b, 'data-ia-par-fechar'); if (it) { it.par = { ...(it.par || {}), aberto: false }; redesenhar() } return true }
+  if ((b = alvo('[data-ia-par]'))) {
+    const it = itemDe(b, 'data-ia-par'), k = Number(b.dataset.k), p = it?.paradas?.[k], cx = caixa(b); if (!p) return true
+    const grupo = b.closest('.ia-ap-res'); grupo?.querySelectorAll('button').forEach(x => { x.disabled = true })
+    enviarVal('visita', { alvo: p.alvo, nome: p.nome, municipio: p.municipio, origem: 'semana', tipoAlvo: p.tipoAlvo, producerId: p.producerId, chaves: p.chaves, resultado: b.dataset.res })
+      .then(() => { it.par = { ...(it.par || {}), res: { ...(it.par?.res || {}), [k]: b.dataset.res } }; redesenhar() })
+      .catch(err => { grupo?.querySelectorAll('button').forEach(x => { x.disabled = false }); erroAp(cx, err.message) })
+    return true
+  }
+  if ((b = alvo('[data-ia-verb-abrir]'))) { const it = itemDe(b, 'data-ia-verb-abrir'); if (it) { it.verb = { ...(it.verb || {}), aberto: true, ok: '' }; redesenhar(); document.querySelector('[data-ia-verb-titulo]')?.focus() } return true }
+  if ((b = alvo('[data-ia-verb-cancelar]'))) { const it = itemDe(b, 'data-ia-verb-cancelar'); if (it) { it.verb = { ...(it.verb || {}), aberto: false }; redesenhar() } return true }
+  if ((b = alvo('[data-ia-verb-salvar]'))) {
+    const it = itemDe(b, 'data-ia-verb-salvar'), cx = b.closest('.ia-ap-form'); if (!it || !cx) return true
+    const titulo = cx.querySelector('[data-ia-verb-titulo]')?.value || '', texto = cx.querySelector('[data-ia-verb-texto]')?.value || '', fonte = cx.querySelector('[data-ia-verb-fonte]')?.value || ''
+    b.disabled = true
+    enviarVal('verbete', { titulo, texto, fonte }).then(v => {
+      it.painel = { ...it.painel, verbetes: [{ id: v.id, titulo: v.titulo }, ...(it.painel.verbetes || []).filter(x => x.id !== v.id)] }
+      it.verb = { aberto: false, ok: `Pronto: pergunte "o que é ${v.titulo}?".`, apagados: it.verb?.apagados || [] }; redesenhar()
+    }).catch(err => { b.disabled = false; erroAp(cx, err.message) })
+    return true
+  }
+  if ((b = alvo('[data-ia-verb-apagar]'))) {
+    const it = itemDe(b, 'data-ia-verb-apagar'), id = b.dataset.id, cx = caixa(b); if (!it) return true
+    if (!window.confirm(`Apagar o conceito “${b.dataset.titulo}”? A VAL deixa de usar esta explicação.`)) return true
+    b.disabled = true
+    enviarVal(`verbete?id=${encodeURIComponent(id)}`, null, 'DELETE').then(() => { it.verb = { ...(it.verb || {}), apagados: [...(it.verb?.apagados || []), id] }; redesenhar() })
+      .catch(err => { b.disabled = false; erroAp(cx, err.message) })
+    return true
+  }
+  return false
 }
 // O botão da leitura de matrícula usa o mesmo visual (.im-ia-btn): procura só o da VAL (.ia-val-btn), senão, quando
 // o da matrícula carregava antes, a VAL não aparecia. Fica sempre antes do da matrícula.
@@ -390,6 +532,7 @@ function cliqueIA(e) {
   }
   const ex = e.target.closest('[data-ia-ex]'); if (ex) { P.ia.galeria = false; return perguntar(ex.dataset.iaEx, { agente: ex.dataset.iaExAgente || '' }) }
   const mapa = e.target.closest('[data-ia-mapa]'); if (mapa) { const it = P.ia.conversa[Number(mapa.dataset.iaMapa)]; if (it) marcarNoMapa(it, { voar: true }); return }
+  if (cliqueAprender(e)) return
   const ref = e.target.closest('[data-ref]'); if (!ref) return
   e.preventDefault()
   const k = ref.dataset.ref.indexOf(':'), t = ref.dataset.ref.slice(0, k), id = ref.dataset.ref.slice(k + 1)   // ids do CAR têm ':' dentro
@@ -427,15 +570,16 @@ async function perguntar(texto, { agente = '' } = {}) {
         const d = JSON.parse(dado)
         if (tipo === 'passo') { item.passos.push(d.texto); desenharConversa() }
         if (tipo === 'erro') { item.estado = 'erro'; item.erro = d.mensagem; fim = true }
-        if (tipo === 'fim') { Object.assign(item, { resposta: d.resposta, refs: d.referencias, mapa: d.mapa, uso: d.uso, ms: d.ms, cortada: d.cortada, arquivos: d.arquivos || [], navegacao: (d.navegacao || []).filter(x => /^https:\/\/www\.google\.com\/maps\//.test(x.url || '')), motor: d.motor || '', agente: d.agente || null, estado: 'ok' }); fim = true; marcarNoMapa(item, { voar: true }) }
+        if (tipo === 'fim') { Object.assign(item, { resposta: d.resposta, refs: d.referencias, mapa: d.mapa, uso: d.uso, ms: d.ms, cortada: d.cortada, arquivos: d.arquivos || [], navegacao: (d.navegacao || []).filter(x => /^https:\/\/www\.google\.com\/maps\//.test(x.url || '')), motor: d.motor || '', agente: d.agente || null, aprender: d.aprender || null, registro: d.registro || null, paradas: d.paradas || null, painel: d.painel || null, estado: 'ok' }); fim = true; marcarNoMapa(item, { voar: true }) }
       }
     }
     if (item.estado === 'pensando') { item.estado = 'erro'; item.erro = 'A conexão caiu antes da resposta. Tente de novo.' }
   } catch (e) { item.estado = 'erro'; item.erro = e.message }
   finally { P.ia.ocupado = false; desenharConversa() }
 }
-function desenharConversa() {
+function desenharConversa({ manter = false } = {}) {
   const box = document.getElementById('ia-conversa'); if (!box) return
+  const topo = box.scrollTop
   const btn = document.getElementById('ia-enviar'); if (btn) { btn.disabled = P.ia.ocupado; btn.textContent = P.ia.ocupado ? 'Pesquisando…' : 'Perguntar' }
   const btnAg = document.querySelector('[data-ia-agentes]'); if (btnAg) { btnAg.setAttribute('aria-expanded', String(Boolean(P.ia.galeria))); btnAg.classList.toggle('ativo', Boolean(P.ia.galeria)) }
   if (!P.ia.conversa.length) {
@@ -452,9 +596,11 @@ function desenharConversa() {
       ${it.estado === 'ok' ? `${it.agente ? `<div class="ia-selo">${icoAgente((agentesDaVal().find(a => a.id === it.agente.id) || {}).icone)}<span>${esc(it.agente.nome)}</span></div>` : ''}<div class="ia-texto">${md(it.resposta, it.refs, n)}</div>
         ${it.arquivos?.length ? `<div class="ia-arquivos">${it.arquivos.map(a => `<a class="btn small ${a.formato === 'xlsx' ? 'primary' : ''}" href="${esc(a.url)}" ${a.formato === 'pdf' ? 'target="_blank" rel="noopener"' : 'download'} title="${esc(a.descricao || '')}">${ico('doc')}<span>${esc(a.rotulo)}</span></a>`).join('')}<small>${esc(it.arquivos[0].legenda || 'Produtores, áreas, matrículas, CAR, SIGEF e coordenadas')}</small></div>` : ''}
         ${it.navegacao?.length ? `<div class="ia-arquivos ia-nav"><small>Navegar no Google Maps (abre no celular; em trechos de até 3 paradas)</small>${it.navegacao.map(a => `<a class="btn small" href="${esc(a.url)}" target="_blank" rel="noopener">${ico('alvo')}<span>${esc(a.rotulo)}</span></a>`).join('')}</div>` : ''}
-        <div class="ia-meta">${totalNoMapa(it) ? `<button type="button" class="btn small" data-ia-mapa="${n}">${ico('alvo')}Mostrar ${fmt(totalNoMapa(it))} no mapa</button>` : ''}<small>${it.passos.length} consulta${it.passos.length === 1 ? '' : 's'} à base · ${it.ms < 1000 ? `${fmt(it.ms || 0)} ms` : `${fmt((it.ms || 0) / 1000, 0)} s`}${it.motor === 'local' ? ' · VAL local, sem custo' : ''}${it.cortada ? ' · resposta cortada' : ''}</small></div>` : ''}
+        <div class="ia-meta">${totalNoMapa(it) ? `<button type="button" class="btn small" data-ia-mapa="${n}">${ico('alvo')}Mostrar ${fmt(totalNoMapa(it))} no mapa</button>` : ''}<small>${it.passos.length} consulta${it.passos.length === 1 ? '' : 's'} à base · ${it.ms < 1000 ? `${fmt(it.ms || 0)} ms` : `${fmt((it.ms || 0) / 1000, 0)} s`}${it.motor === 'local' ? ' · VAL local, sem custo' : ''}${it.cortada ? ' · resposta cortada' : ''}</small></div>
+        ${htmlAprender(it, n)}` : ''}
     </div>`).join('')
-  if (!P.ia.galeria) box.scrollTop = box.scrollHeight
+  if (manter) box.scrollTop = topo
+  else if (!P.ia.galeria) box.scrollTop = box.scrollHeight
 }
 // Markdown simples e seguro: escapa tudo antes; marcações [[t:id]] viram chips
 const ROT_REF = { i: 'imóvel', p: 'produtor', e: 'CNPJ', m: 'município', v: 'cliente', u: 'unidade' }
