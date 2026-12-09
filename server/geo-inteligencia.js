@@ -20,7 +20,7 @@ import { baixarEmbargos, cruzarEmbargos, juntarEmbargos, chaveTad } from './geo-
 import { planilhaXlsx, planilhaCsv, paginaPdf } from './geo-planilha.js'
 import { createValLocal } from './geo-val.js'
 import { createRasterMB, usoMapBiomas, resumoCobertura, CLASSES_MB, GRUPOS_MB } from './geo-mapbiomas.js'
-import { createLeitorMatricula, analisarMatricula, juntarEnroscos, TIPOS_ARQ_MATRICULA, MAX_MATRICULA, MAX_ARQUIVOS } from './geo-matricula.js'
+import { createLeitorMatricula, analisarMatricula, juntarEnroscos, TIPOS_ARQ_MATRICULA, MAX_MATRICULA, MAX_ARQUIVOS, fichaCadastro } from './geo-matricula.js'
 import { createRastros } from './geo-rastros.js'
 import { EUDR, NIVEIS_EUDR, geometriaEudr, parecerEudr, geojsonTraces } from './geo-eudr.js'
 import { pendenciasProdutor, resumirCarteira, nivelEudrProdutor, NIVEIS_PENDENCIA, COBERTURA_DECLARADA } from './geo-carteira.js'
@@ -3782,7 +3782,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         let m = await store.get('matriculas', id); if (!m) throw domainError('Leitura não encontrada.', 404)
         // leitura que ficou presa (o servidor reiniciou no meio)
         if (m.status === 'lendo' && !leituras.has(m.id) && Date.now() - Date.parse(m.createdAt) > 20 * 60000) m = await store.update('matriculas', m.id, { ...semMeta(m), status: 'erro', erro: 'A leitura foi interrompida. Envie de novo.' })
-        return json(response, 200, m)
+        // a ficha pronta para o cadastro (Bem Imóvel e Ônus do Imóvel) sai sempre da leitura guardada: vale para as antigas
+        return json(response, 200, m.laudo ? { ...m, cadastro: fichaCadastro(m.laudo) } : m)
       }
       if (method === 'DELETE' && id) {
         if (!await store.remove('matriculas', id)) throw domainError('Leitura não encontrada.', 404)
