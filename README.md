@@ -628,6 +628,34 @@ Envie a certidão da matrícula (PDF ou fotos das páginas, até 20 MB somados) 
   - **Campos que a matrícula não traz** (saldo devedor, número interno do contrato) ficam em branco, com o aviso em cinza.
   - **Para levar ao cadastro:** cada valor tem um botão de copiar, cada bloco tem **Copiar tudo**, e **Planilha do cadastro (Excel)** baixa um CSV com uma linha por ônus.
   - **Leituras antigas** também ganham a ficha: o tipo de documento, o gravame e a descrição saem do texto do ato.
+- **Garantia** (`server/geo-garantia.js`, calculada na hora para cada leitura): quanto a terra vale, quanto já está comprometido e quanto sobra para uma nova garantia, como a hipoteca de uma CPR.
+  - **Terra nua:** a área da matrícula × o VTN da Receita (R$/ha por aptidão, informado pelo município para o ITR).
+    - O uso do solo vem do MapBiomas do imóvel ligado à leitura; sem imóvel ligado, do uso médio do município.
+    - A lavoura fica no terreno mais plano do Copernicus: aptidão boa até 8% de declividade, regular até 20%, restrita acima.
+    - Só 199 dos 497 municípios informam o VTN. Os outros usam a média dos até 5 vizinhos que informam, a até 80 km, pesada pela distância, e o laudo diz quais são.
+  - **Ônus que pesam:** hipotecas, cédulas com garantia no imóvel, alienação fiduciária e constrições, pelo valor registrado no ato.
+    - Os vencidos sem baixa ficam separados: provavelmente quitados, mas pesam até a averbação do cancelamento.
+    - A moeda antiga fica fora da soma.
+  - **Margem livre:** até 60% do valor (escolha de 40% a 80% no laudo), menos os ônus; também aparece a margem depois das baixas.
+  - **Próxima hipoteca:** o grau que ela teria (Código Civil, art. 1.476).
+  - **Parecer:** apta, com ressalvas ou não aceitar agora.
+    - **Impedem:** alienação fiduciária (CC art. 1.420; ou superveniente, Lei 14.711/2023), penhora, arresto ou sequestro, indisponibilidade, cláusula de inalienabilidade, promessa de compra e venda registrada, espólio sem partilha e matrícula encerrada.
+    - **Pedem cuidado:**
+      - hipotecas anteriores;
+      - cédula rural (venda com anuência do credor, DL 167/1967, art. 59);
+      - vencidos sem baixa;
+      - condomínio (CC art. 1.420, § 2º);
+      - cônjuge (outorga conjugal, CC art. 1.647);
+      - usufruto;
+      - arrendamento (Estatuto da Terra, art. 92, § 5º);
+      - ação averbada;
+      - certidão com mais de 30 dias;
+      - área diferente da parcela SIGEF;
+      - alerta socioambiental crítico.
+  - **Por produtor e na carteira:**
+    - GET /api/geo/garantias?v=|p=|matricula= soma as matrículas lidas, ficando com a leitura mais nova de cada uma; sem parâmetro, soma a carteira toda.
+    - A ficha do cliente mostra o resumo, com Excel (abas Matrículas, Ônus e Resumo) e PDF (tipo=garantias).
+    - A VAL responde a "garantias do Costa Beber", "quanto o Fulano tem livre para garantia com 70%", "garantia da matrícula 6919" e "garantias da carteira".
 
 Como funciona:
 

@@ -214,6 +214,7 @@ export function htmlLaudo(m) {
     </div>
     <h4>Dono da área</h4>${donos}
     <h4>Ônus ativos</h4>${onusAtivos}
+    ${m.garantia ? `<h4>Garantia</h4>${htmlGarantia(m.garantia)}` : ''}
     ${htmlCadastro(m.cadastro)}
     <h4>Enroscos</h4>${enroscos}
     <h4>Na base do Geomap</h4>${base}
@@ -223,6 +224,33 @@ export function htmlLaudo(m) {
     <p class="mt-nota">Leitura automática da certidão por IA (${esc(m.modelo || 'Claude')}), com regras fixas e o cruzamento com a base pública. Confira na certidão de inteiro teor atualizada e com o jurídico antes de fechar negócio.</p>
     <div class="mt-acoes"><button type="button" class="btn" data-mt-imprimir>Imprimir / PDF</button><button type="button" class="btn ghost" data-mt-nova>Nova leitura</button><button type="button" class="btn ghost danger" data-mt-apagar>Apagar leitura</button></div>`
 }
+// --- garantia: terra nua pelo VTN × uso do solo, ônus que pesam, margem livre e o que impede ou pede cuidado ------
+const VER_GAR = { apta: 'ok', ressalvas: 'atencao', inapta: 'critico' }
+const reaisInt = v => (v == null ? '—' : `R$ ${fmt(v)}`)
+export function htmlGarantia(g) {
+  if (!g) return ''
+  const v = g.valor, cls = VER_GAR[g.veredito] || ''
+  const pontos = g.pontos.length ? `<ul class="mt-enroscos mt-gar-pontos">${g.pontos.map(p => `<li class="${p.nivel === 'bloqueio' ? 'critico' : 'atencao'}"><span class="mt-nivel">${p.nivel === 'bloqueio' ? 'Impede' : 'Ressalva'}</span><p>${esc(p.texto)}</p></li>`).join('')}</ul>`
+    : '<p class="mt-vazio">Nada na matrícula impede a garantia.</p>'
+  const como = v ? `<details class="mt-mais"><summary>Como a terra foi avaliada</summary><div class="mt-rolar"><table class="mt-tab"><thead><tr><th scope="col">Aptidão (VTN da Receita)</th><th scope="col" class="num">Hectares</th><th scope="col" class="num">R$/ha ${esc(v.ano || '')}</th><th scope="col" class="num">Valor</th></tr></thead>
+      <tbody>${v.partes.map(p => `<tr><th scope="row">${esc(p.rotulo)}</th><td class="num">${fmt(p.ha, 2)}</td><td class="num">${fmt(p.reaisHa)}</td><td class="num">${reaisInt(p.reais)}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><th scope="row">Terra nua</th><td class="num">${fmt(v.areaHa, 2)}</td><td class="num">${fmt(v.porHa)}</td><td class="num"><b>${reaisInt(v.reais)}</b></td></tr></tfoot></table></div>
+      <p class="mt-cad-ajuda">Uso do solo do MapBiomas ${v.base === 'imovel' ? `do imóvel ligado (${esc(v.imovel)})` : `médio de ${esc(g.municipio || 'município')}, porque a matrícula não foi ligada a um imóvel da base`}, aplicado à área ${v.areaDaMatricula ? 'da matrícula' : 'do imóvel'}. A lavoura fica no terreno mais plano${v.relevo ? ' (declividade do Copernicus: boa até 8%, regular até 20%)' : ' (sem o relevo: toda como aptidão regular)'}. ${v.vizinhos ? `O município não informa o VTN à Receita: os valores são a média dos vizinhos que informam, pesada pela distância (${v.vizinhos.map(x => `${esc(x.municipio)}, ${fmt(x.km)} km`).join('; ')}).` : 'O VTN é o que o município informa à Receita para o ITR.'} É terra nua, sem benfeitorias, e costuma ficar abaixo do mercado.</p></details>`
+    : '<p class="mt-vazio">Sem o VTN do município ou a área da matrícula: o valor da terra não foi estimado.</p>'
+  return `<section class="mt-gar" data-mt-garantia>
+    <div class="mt-gar-cab"><span class="mt-sit ${cls}">${esc(g.rotulo)}</span>
+      <label class="mt-gar-ltv">Crédito até <select data-mt-ltv aria-label="Percentual do valor da terra que pode virar crédito">${[40, 50, 60, 70, 80].map(n => `<option value="${n}"${n === g.ltv ? ' selected' : ''}>${n}%</option>`).join('')}</select> do valor</label></div>
+    <div class="mt-kpis">
+      <div><span>Terra nua estimada</span><b>${v ? reaisInt(v.reais) : '—'}</b><small>${v ? `${reaisInt(v.porHa)}/ha · VTN ${esc(v.ano || '')}${v.vizinhos ? ' dos vizinhos' : ''}` : 'sem VTN'}</small></div>
+      <div class="${g.comprometidoPct >= 60 ? 'atencao' : ''}"><span>Ônus que pesam</span><b>${reaisInt(g.comprometido)}</b><small>${g.comprometidoPct != null ? `${fmt(g.comprometidoPct, 1)}% do valor` : ''}${g.onus.somaVencida ? ` · ${reaisInt(g.onus.somaVencida)} vencidos sem baixa` : ''}</small></div>
+      <div class="${g.veredito === 'inapta' ? 'critico' : ''}"><span>Margem livre</span><b>${g.veredito === 'inapta' ? 'não aceitar' : reaisInt(g.margem)}</b><small>${g.veredito !== 'inapta' && g.margemSeBaixar > g.margem ? `${reaisInt(g.margemSeBaixar)} com as baixas` : g.limite != null ? `limite ${reaisInt(g.limite)}` : ''}</small></div>
+      <div><span>Próxima hipoteca</span><b>${g.proximoGrau ? `${g.proximoGrau}º grau` : '—'}</b><small>${g.proximoGrau > 1 ? 'credor anterior recebe antes' : g.proximoGrau ? 'sem hipoteca em vigor' : ''}</small></div>
+    </div>
+    ${pontos}${como}
+    <p class="mt-cad-ajuda">Os ônus contam pelo valor registrado no ato, não pelo saldo devedor de hoje. É triagem: o aceite passa pelo laudo de avaliação e pelo jurídico, com a certidão atualizada.</p>
+  </section>`
+}
+
 // --- pronto para o cadastro ----------------------------------------------------------------------
 // os campos na ordem da tela do bem imóvel (abas Bem Imóvel e Ônus do Imóvel), cada um com botão de copiar; em cinza,
 // o que a matrícula não diz (saldo devedor, contrato…)
@@ -263,6 +291,16 @@ function baixarPlanilha(m) {
 }
 function ligarAcoes(m, ctx) {
   const el = corpo(); if (!el) return
+  // outro percentual de crédito: recalcula a garantia no servidor e troca só o bloco
+  el.onchange = async e => {
+    const s = e.target.closest('[data-mt-ltv]'); if (!s || !m?.id) return
+    s.disabled = true
+    try {
+      const n = await V.api(`/api/geo/matriculas/${encodeURIComponent(m.id)}?ltv=${encodeURIComponent(s.value)}`)
+      m.garantia = n.garantia
+      const box = el.querySelector('[data-mt-garantia]'); if (box && n.garantia) box.outerHTML = htmlGarantia(n.garantia)
+    } catch (er) { V.toast(er.message, true); s.disabled = false }
+  }
   el.onclick = async e => {
     const cp = e.target.closest('[data-mt-copiar]')
     if (cp) return copiar(cp.dataset.mtCopiar, cp)
@@ -297,7 +335,7 @@ function imprimir(m) {
     .mt-eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#6c7f78}.mt-sit,.mt-tag,.mt-nivel{font-size:11px;font-weight:700;text-transform:uppercase}.critico{color:#b42318}.atencao{color:#9a6a08}
     .mt-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.mt-kpis div{border:1px solid #dce8e4;border-radius:8px;padding:6px 8px}.mt-kpis span{display:block;font-size:10px;text-transform:uppercase;color:#6c7f78}
     ul{padding-left:18px}.mt-enroscos{list-style:none;padding:0}.mt-enroscos li{display:flex;gap:8px;padding:4px 0;border-bottom:1px solid #edf2f0}.mt-enroscos p{margin:0}details{margin-top:10px}details>summary{font-weight:700}
-    .mt-acoes,button{display:none}.mt-cad-bloco{border:1px solid #dce8e4;border-radius:8px;padding:6px 8px;margin-bottom:8px;page-break-inside:avoid}.mt-cad-cab{display:flex;gap:8px;font-weight:700;border-bottom:1px solid #edf2f0;padding-bottom:4px}.mt-cad-l{display:grid;grid-template-columns:150px 1fr;gap:8px;padding:2px 0}.mt-cad-l>span{color:#6c7f78}.mt-cad-l i{display:none}.mt-cad-ajuda{color:#6c7f78;font-size:11px}.mt-imovel{border:1px solid #dce8e4;border-radius:8px;padding:8px;margin-bottom:6px}dl{display:grid;grid-template-columns:180px 1fr;gap:4px 10px}dd{margin:0}.mt-atos li{margin-bottom:4px}.mt-atos span{color:#6c7f78;margin:0 6px}.mt-atos p{display:inline}`
+    .mt-acoes,button,.mt-gar-ltv{display:none}.mt-gar-cab{margin-bottom:6px}.ok{color:#05704f}.mt-cad-bloco{border:1px solid #dce8e4;border-radius:8px;padding:6px 8px;margin-bottom:8px;page-break-inside:avoid}.mt-cad-cab{display:flex;gap:8px;font-weight:700;border-bottom:1px solid #edf2f0;padding-bottom:4px}.mt-cad-l{display:grid;grid-template-columns:150px 1fr;gap:8px;padding:2px 0}.mt-cad-l>span{color:#6c7f78}.mt-cad-l i{display:none}.mt-cad-ajuda{color:#6c7f78;font-size:11px}.mt-imovel{border:1px solid #dce8e4;border-radius:8px;padding:8px;margin-bottom:6px}dl{display:grid;grid-template-columns:180px 1fr;gap:4px 10px}dd{margin:0}.mt-atos li{margin-bottom:4px}.mt-atos span{color:#6c7f78;margin:0 6px}.mt-atos p{display:inline}`
   w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Matrícula ${esc(m.laudo.imovel.matricula || '')} · VAL Geomap</title><style>${css}</style></head><body>${htmlLaudo(m)}</body></html>`)
   w.document.close(); w.document.querySelectorAll('details').forEach(d => { d.open = true })
   setTimeout(() => w.print(), 300)

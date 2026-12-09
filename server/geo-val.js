@@ -36,7 +36,8 @@ const RE_PIVO = /\b(pivos?|pivot|pivots|irrigacao|irrigad[oa]s?)\b/
 // mercado do RS por município: "onde a C.Vale é forte", "mapa de mercado da Cotrijal", "quem lidera o grão em cada município"
 const RE_FORCA = /\bonde (a |o |as |os )?[a-z0-9 .&-]{2,60}? (e|esta|sao|estao|tem|fica) (mais )?(forte|fortes|fraca|fraco|fracas|fracos|lider|lidera|presente)\b|\b(mapa|forca|presenca|fatia|participacao) (de mercado |no mercado )?d[aoe]s? [a-z0-9 .&-]{2,60}? (no|pelo|em todo o|em todo) (rs|estado|rio grande do sul)\b|\bmapa (do|de) mercado\b|\bmapa (dos|de) lideres\b|\b(quem lidera|lider|lideres|lideranca) .{0,30}\b(em cada|por) municipio\b|\b(quem lidera|lideres|lider) .{0,30}\b(no|do) (rs|estado|rio grande do sul)\b/
 // carteira em risco: os clientes mais expostos a levar o grão para um concorrente
-const RE_RISCO = /\b(carteira em risco|clientes? em risco|clientes? (que )?(posso|podemos|vou|vamos|pode|podem) perder|risco de perder|perder (clientes|o cliente|a carteira)|defender (a |minha |nossa )?carteira|clientes? (sem|que nao (tem|recebem?)) (visita|contato)|clientes? esquecidos|retencao (de|da) (clientes|carteira)|reter (os )?clientes)\b/
+const RE_GARANTIA = /\b(garantias?|hipotecar|hipotecavel|margem (de garantia|livre|para (garantia|hipoteca|credito))|livre para (hipoteca|garantia)|terra (livre|desembaracada|sem onus))\b/
+const RE_RISCO =/\b(carteira em risco|clientes? em risco|clientes? (que )?(posso|podemos|vou|vamos|pode|podem) perder|risco de perder|perder (clientes|o cliente|a carteira)|defender (a |minha |nossa )?carteira|clientes? (sem|que nao (tem|recebem?)) (visita|contato)|clientes? esquecidos|retencao (de|da) (clientes|carteira)|reter (os )?clientes)\b/
 // de quando são os dados: a fonte e a data de cada base
 const RE_DADOS =/\b(de quando (sao|e|vem) (os dados|a base|essas? informacoes|esses dados)|data dos dados|quao atualizad|(estao|sao|e|esta) atualizad[ao]s?|dados (estao )?(atualizados|recentes)|atualizacao (dos dados|da base)|fontes? (dos dados|da base|das informacoes)|de onde (vem|saem) (os dados|as informacoes)|quando (foi|foram) atualizad)\b/
 // radar de oportunidades: quem visitar primeiro numa região (nota com os motivos)
@@ -157,6 +158,7 @@ export function createValLocal({ consultas }) {
     if (/^(oi|ola|bom dia|boa tarde|boa noite|ajuda|help|o que (voce|vc) faz|como (funciona|usar))\b/.test(t) || t.length < 3) r = ajuda()
     else if (RE_PIVO.test(t) && !RE_FICHA.test(t)) r = await pivos(original, t, passo)
     else if (RE_DADOS.test(t)) r = dadosDaBase()
+    else if (RE_GARANTIA.test(t) && !RE_KM.test(t)) r = await garantias(original, t, passo)
     else if (RE_RISCO.test(t) && !RE_FICHA.test(t) && !/\b(roteiro|rota|itinerario|percurso)\b/.test(t)) r = await carteiraRisco(original, t, passo)
     else if (RE_RADAR.test(t) && !RE_FICHA.test(t) && !/\b(roteiro|rota|itinerario|percurso)\b/.test(t)) r = await radar(original, t, passo)
     else if (RE_FORCA.test(t) && !RE_FICHA.test(t) && !RE_ROTEIRO.test(t) && !acharMunicipios(t).length) r = await mercadoRS(original, t, passo)
@@ -656,9 +658,86 @@ export function createValLocal({ consultas }) {
     while (w.length && /^(de|do|da|em|no|na|e)$/.test(w[w.length - 1])) w.pop()
     return w.join(' ')
   }
+  // garantia pelas matrículas lidas: de um produtor, de uma matrícula ou da carteira toda
+  const ANTES_DA_GARANTIA = new Set([...ANTES_DO_NOME, 'quais', 'qual', 'quanto', 'quanta', 'as', 'os', 'garantia', 'garantias', 'real', 'reais', 'margem', 'livre', 'livres', 'analise', 'analisar', 'avalie', 'avaliar',
+    'avaliacao', 'veja', 'calcule', 'calcular', 'capacidade', 'hipoteca', 'hipotecas', 'hipotecar', 'terra', 'terras', 'area', 'areas', 'para', 'em', 'como', 'pelas', 'pela', 'nas', 'na', 'no', 'matriculas', 'lidas', 'ainda', 'sobra', 'sobram', 'tem', 'pode', 'consegue', 'dar', 'oferecer', 'com', 'sem', 'onus'])
+  function nomeDaGarantia(t, m) {
+    let s = ` ${t} `.replace(/\s(?:com|a|ate|de)?\s*\d{2,3}\s*(?:%|por ?cento)?(?=\s)/g, ' ')   // o percentual de crédito ("com 70%") não é nome
+    if (m) s = s.replace(new RegExp(`\\s(?:em|de|no|na|do|da)?\\s*${m.chave.trim().replace(/ /g, '[ -]')}\\b`), ' ')
+    else s = s.replace(/\s(?:em|no|na)\s+[a-z][a-z -]*$/, ' ')
+    const w = s.trim().split(/\s+/).filter(Boolean)
+    while (w.length && ANTES_DA_GARANTIA.has(w[0])) w.shift()
+    const n = ` ${w.join(' ')} `.replace(/\s(?:tem|possui|pode|podem|consegue|sobra|sobram|ainda|livre|livres|e gere|e gera|gere|em pdf|em excel|para (?:dar )?(?:em )?garantia|de garantia|em garantia|como garantia|para hipoteca|nas? matriculas?|pelas? matriculas?)\b.*$/, ' ').trim().split(/\s+/).filter(Boolean)
+    while (n.length && /^(de|do|da|dos|das|em|no|na|e)$/.test(n[n.length - 1])) n.pop()
+    return n.join(' ')
+  }
+  async function garantias(original, t, passo) {
+    const mLtv = original.match(/(\d{2,3})\s*%/) || t.match(/\b(\d{2,3}) ?por ?cento\b/), ltv =mLtv && Number(mLtv[1]) >= 10 && Number(mLtv[1]) <= 100 ? Number(mLtv[1]) : ''
+    const m = acharMunicipio(t), mMat = t.match(/\bmatricula\s*(?:n[o.]?\s*|numero\s*)?(\d[\d.]{0,9})/)
+    let d, alvo = null, pedido = {}
+    if (mMat) {
+      pedido = { matricula: mMat[1].replace(/\./g, ''), municipio: m?.nome || '' }
+      passo(`Procurando a leitura da matrícula ${mMat[1]}${m ? ` de ${m.nome}` : ''}`)
+      d = await consultas.garantias({ ...pedido, ltv })
+      if (!d.itens.length) return { texto: `Não há leitura da matrícula ${mMat[1]}${m ? ` de ${m.nome}` : ''} no Geomap. Leia a certidão pelo botão **Matrícula** (na busca ou no cartão do imóvel): o laudo traz a garantia pronta.` }
+    } else {
+      const nome = /\b(carteira|meus clientes|nossos clientes|clientes do val|todos os clientes|dos clientes)\b/.test(t) ? '' : nomeDaGarantia(t, m)
+      if (nome.length >= 3) {
+        const achado = await acharProdutor(original, nome, m, passo, { pergunta: 'De quem são as garantias?', exemplo: 'garantias de <nome> em <município>', botao: 'peça as garantias com o nome dele' })
+        if (!achado.alvo) return achado
+        alvo = achado.alvo; pedido = alvo
+        passo('Avaliando as matrículas lidas: terra nua pelo VTN, ônus que pesam e o que impede')
+        d = await consultas.garantias({ ...alvo, ltv })
+        if (!d.itens.length) return { texto: `${d.nome} ${alvo.v ? `[[v:${alvo.v}]]` : `[[p:${alvo.p}]]`} ainda não tem matrícula lida no Geomap. Envie a certidão pela ficha do produtor (**Ler matrícula**) ou pelo cartão do imóvel: o laudo sai com o dono, os ônus e a garantia.`, marcas: alvo.v ? { v: [alvo.v] } : { p: [alvo.p] } }
+      } else {
+        passo('Avaliando as matrículas lidas dos clientes do VAL')
+        d = await consultas.garantias({ ltv })
+        if (!d.clientes.length) return { texto: 'Nenhum cliente do VAL tem matrícula lida ainda. Leia as certidões pela ficha de cada produtor (**Ler matrícula**): a VAL soma a terra, os ônus e a margem de garantia de cada um.' }
+      }
+    }
+    const pctTxt = v => `${fmt(v, 1)}%`
+    const linhaMat = x => {
+      const g = x.garantia; if (!g) return `- Matrícula ${x.matricula}: leitura incompleta`
+      return [`- **Matrícula ${x.matricula}**${x.municipio ? ` (${x.municipio})` : ''} — **${g.rotulo}** · ${g.valor ? `terra nua ~${real(g.valor.reais)} em ${fmt(g.areaHa)} ha${g.valor.vizinhos ? ' (VTN dos municípios vizinhos)' : ''}` : 'sem o VTN do município'} · ônus ${real(g.comprometido)}${g.comprometidoPct != null ? ` (${pctTxt(g.comprometidoPct)})` : ''} · margem ${g.margem != null ? real(g.margem) : '—'}${g.proximoGrau > 1 ? ` · nova hipoteca seria de ${g.proximoGrau}º grau` : ''}`,
+        ...g.pontos.slice(0, 3).map(p => `  - ${p.nivel === 'bloqueio' ? '**Impede:**' : 'Ressalva:'} ${p.texto}`)].join('\n')
+    }
+    const L = []
+    const tt = d.totais, ltvTxt = d.ltv || d.itens?.[0]?.garantia?.ltv || 60
+    if (d.clientes) {
+      L.push(`**Garantias da carteira**: ${plural(d.clientes.length, 'cliente', 'clientes')} do VAL com matrícula lida (${plural(tt.matriculas, 'matrícula', 'matrículas')}: ${tt.apta} apta${tt.apta === 1 ? '' : 's'}, ${tt.ressalvas} com ressalvas, ${tt.inapta} para não aceitar agora).`,
+        `Terra nua estimada ~${real(tt.valor)}, ônus que pesam ${real(tt.comprometido)}${tt.comprometidoPct != null ? ` (${pctTxt(tt.comprometidoPct)})` : ''}; **margem livre até ${ltvTxt}%: ${real(tt.margem)}**${tt.margemSeBaixar > tt.margem ? ` (${real(tt.margemSeBaixar)} depois das baixas dos vencidos)` : ''}.`, '',
+        'Quem tem mais margem:', ...d.clientes.slice(0, 10).map((c, i) => `${i + 1}. **${c.nome}** [[v:${c.id}]] — margem ${real(c.totais.margem)} · ${plural(c.totais.matriculas, 'matrícula', 'matrículas')}${c.totais.inapta ? ` (${c.totais.inapta} para não aceitar)` : ''} · ônus ${real(c.totais.comprometido)}${c.municipio ? ` · ${c.municipio}` : ''}`))
+      if (d.semLeitura) L.push('', `${plural(d.semLeitura, 'cliente ainda não tem', 'clientes ainda não têm')} matrícula lida: leia pela ficha de cada um para entrar na conta.`)
+    } else if (alvo) {
+      L.push(`**Garantias de ${d.nome}** ${alvo.v ? `[[v:${alvo.v}]]` : `[[p:${alvo.p}]]`} — ${plural(tt.matriculas, 'matrícula lida', 'matrículas lidas')}`,
+        `- Terra nua estimada: **~${real(tt.valor)}** em ${fmt(tt.areaHa)} ha (VTN da Receita × uso do solo)`,
+        `- Ônus que pesam: ${real(tt.comprometido)}${tt.comprometidoPct != null ? ` (${pctTxt(tt.comprometidoPct)})` : ''}${tt.vencidoSemBaixa ? `, dos quais ${real(tt.vencidoSemBaixa)} vencidos sem baixa` : ''}`,
+        `- **Margem livre até ${ltvTxt}%: ${real(tt.margem)}**${tt.margemSeBaixar > tt.margem ? ` (${real(tt.margemSeBaixar)} depois das baixas)` : ''}${tt.inapta ? ` — ${plural(tt.inapta, 'matrícula ficou', 'matrículas ficaram')} de fora por impedimento` : ''}`, '', 'Por matrícula:', ...d.itens.map(linhaMat))
+    } else L.push(`**Garantia da matrícula ${mMat[1]}**${m ? ` de ${m.nome}` : ''}:`, ...d.itens.map(linhaMat))
+    L.push('', 'O valor é o da terra nua pelo VTN que o município informa à Receita (costuma ficar abaixo do mercado; quando o município não informa, a média dos vizinhos que informam), e os ônus contam pelo valor registrado, não pelo saldo de hoje. É triagem: o aceite passa pelo laudo de avaliação e pelo jurídico, com a certidão atualizada.')
+    const q = new URLSearchParams(Object.entries({ tipo: 'garantias', ...pedido, ltv }).filter(([, v]) => v !== '' && v != null).map(([k, v]) => [k, String(v)])).toString()
+    return {
+      texto: L.join('\n'),
+      marcas: { v: d.clientes ? d.clientes.slice(0, 25).map(c => c.id) : alvo?.v ? [alvo.v] : [], p: alvo?.p ? [alvo.p] : [] },
+      arquivos: [{ rotulo: 'Garantias em Excel', formato: 'xlsx', url: `/api/geo/val/arquivo?formato=xlsx&${q}`, descricao: 'uma linha por matrícula e a aba dos ônus', legenda: 'Terra nua, ônus em vigor e vencidos, comprometido, limite, margem, próxima hipoteca, parecer e o que impede' },
+        { rotulo: 'Garantias em PDF', formato: 'pdf', url: `/api/geo/val/arquivo?formato=pdf&${q}`, descricao: 'relatório para imprimir ou salvar em PDF' }]
+    }
+  }
+
   async function fichaPorNome(original, t, passo) {
     const m = acharMunicipio(t), nome = nomeDaFicha(t, m)
     if (nome.length < 3) return m ? produtoresMunicipio(t, passo) : { texto: 'De quem é a ficha? Diga o nome do produtor e, se souber, o município. Ex.: "ficha do produtor Costa Beber em Santo Ângelo".' }
+    const achado = await acharProdutor(original, nome, m, passo, { pergunta: 'De qual é a ficha?', exemplo: 'ficha de <nome> em <município>', botao: 'use o botão **Ficha** do cartão' })
+    if (!achado.alvo) return achado
+    const { alvo } = achado
+    passo('Juntando áreas, matrículas, crédito, EUDR e vizinhança')
+    const f = await consultas.ficha(alvo), n = f.numeros, pt = n.potencialT, c = f.credito
+    const quem = alvo.v ? `[[v:${f.id}]]` : `[[p:${f.id}]]`
+    return montarFicha(f, alvo, quem, n, pt, c, { foraDoMun: achado.foraDoMun, m })
+  }
+  // o produtor pelo nome (e o município, se veio): na carteira primeiro, depois na base; { alvo: {v|p}, escrito } ou a
+  // resposta pronta (não achou, ou achou mais de um)
+  async function acharProdutor(original, nome, m, passo, { pergunta, exemplo, botao }) {
     // o nome como a pessoa escreveu (com maiúsculas e acentos), para a resposta
     const ws = original.split(/\s+/), alvoW = nome.split(' ')
     let escrito = nome
@@ -683,15 +762,15 @@ export function createValLocal({ consultas }) {
         return achou ? { ...r, texto: `Não achei um produtor chamado “${escrito}”${m ? ` em ${m.nome}` : ''} na carteira nem na base de produtores, mas achei áreas com o nome:\n\n${r.texto}` }
           : { texto: `Não achei um produtor chamado “${escrito}”${m ? ` em ${m.nome}` : ''} na carteira, na base de produtores nem nas áreas. Tente o sobrenome, outro pedaço do nome ou sem o município.` }
       }
-      const L = [`Achei mais de um produtor para “${escrito}”${m ? (foraDoMun ? ` (nenhum em ${m.nome}; estes são de outros municípios)` : ` em ${m.nome}`) : ''}. De qual é a ficha?`, '']
+      const L = [`Achei mais de um produtor para “${escrito}”${m ? (foraDoMun ? ` (nenhum em ${m.nome}; estes são de outros municípios)` : ` em ${m.nome}`) : ''}. ${pergunta}`, '']
       if (val.length) L.push('Na carteira do VAL:', ...val.slice(0, 6).map(x => `- ${x.nome} [[v:${x.id}]] — ${x.municipio}`), '')
       if (pros.length) L.push('Na base:', ...pros.slice(0, 8).map(x => `- ${linhaProd(x)}`), '')
-      L.push('Peça com o nome completo e o município (ex.: "ficha de <nome> em <município>"), ou clique no nome e use o botão **Ficha** do cartão.')
+      L.push(`Peça com o nome completo e o município (ex.: "${exemplo}"), ou clique no nome e ${botao}.`)
       return { texto: L.join('\n'), marcas: { p: pros.slice(0, 8).map(x => x.id), v: val.slice(0, 6).map(x => x.id) } }
     }
-    passo('Juntando áreas, matrículas, crédito, EUDR e vizinhança')
-    const f = await consultas.ficha(alvo), n = f.numeros, pt = n.potencialT, c = f.credito
-    const quem = alvo.v ? `[[v:${f.id}]]` : `[[p:${f.id}]]`
+    return { alvo, escrito, foraDoMun }
+  }
+  function montarFicha(f, alvo, quem, n, pt, c, { foraDoMun, m }) {
     const L = [`**Ficha de ${f.nome}** ${quem} — ${f.tipo === 'empresa' ? 'empresa' : 'pessoa'}${f.municipio ? ` de ${f.municipio}` : ''} · ${f.cliente ? (alvo.v ? '**cliente do VAL**' : `**já é cliente do VAL** (${f.cliente.nome}${f.cliente.id ? ` [[v:${f.cliente.id}]]` : ''})`) : 'ainda não é cliente do VAL'}`, ...(foraDoMun ? [`(Em ${m.nome} não achei ninguém com esse nome; esta é a ficha do que achei em ${f.municipio || 'outro município'}.)`] : []), '']
     L.push(n.areas ? `- **Terra:** ${plural(n.areas, 'área', 'áreas')}${n.matriculas ? ` (${plural(n.matriculas, 'matrícula', 'matrículas')})` : ''}, ${fmt(n.areaHa)} ha, ${fmt(n.lavouraHa)} ha de lavoura estimada${n.porte ? `, ${n.porte.toLowerCase()} (${fmt(n.modulosFiscais, 1)} MF)` : ''}${f.areasPelaBase ? ' — achadas pelo mesmo nome na base, **ainda não vinculadas** ao cliente: confira e vincule no cadastro' : ''}` : '- **Terra:** nenhuma área ligada a ele na base (o nome veio de outro cadastro)')
     if (pt.media) L.push(`- **Potencial:** ~${tCurto(pt.media)} na safra média (com as secas), ~${tCurto(pt.anoBom)} em ano bom${pt.soja || pt.milho || pt.trigo ? ` (soja ${fmt(pt.soja)} · milho ${fmt(pt.milho)} · trigo ${fmt(pt.trigo)} t)` : ''}`)
@@ -722,6 +801,7 @@ export function createValLocal({ consultas }) {
       '- "Quem tem custeio de soja vencendo até março a 30 km da Cotrijal em Não-Me-Toque" (crédito rural do Banco Central por produtor: valor, vencimento, produto e banco; também "vencimentos dos meus clientes nos próximos 90 dias", "crédito vencendo em maio em Ijuí" e "roteiro com quem tem custeio vencendo...")',
       '- "Radar de oportunidades em São Luiz Gonzaga" (quem visitar primeiro: nota com potencial, crédito vencendo, pivô novo e grão disputado, com os motivos, o roteiro dos 8 primeiros e o Excel; também "oportunidades a 40 km da C.Vale de Júlio de Castilhos")',
       '- "Carteira em risco" (os clientes do VAL mais expostos a levar o grão para um concorrente: risco com concorrência, tempo sem contato, intenção de venda, crédito vencendo e distância, o grão em jogo, a ação sugerida e o roteiro; também "clientes em risco em Ijuí para a C.Vale")',
+      '- "Garantias do Costa Beber" · "Quanto sobra para hipoteca na matrícula 6919?" · "Garantias da carteira" (pelas matrículas lidas: terra nua pelo VTN da Receita, ônus que pesam, margem livre e o que impede, com Excel e PDF)',
       '- "Meus clientes em Ijuí"',
       '- "Onde ficam as unidades da Cotrisal?" · "Onde a C.Vale é forte?" (mapa de mercado do RS) · "Pivôs entre São Luiz Gonzaga e São Miguel das Missões"',
       '- "Matrícula 17622 em São Luiz Gonzaga" · "Onde fica a Fazenda Boa Vista?" · "Costa Beber"',

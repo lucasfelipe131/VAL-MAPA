@@ -25,6 +25,7 @@ import { createRastros } from './geo-rastros.js'
 import { EUDR, NIVEIS_EUDR, geometriaEudr, parecerEudr, geojsonTraces } from './geo-eudr.js'
 import { pendenciasProdutor, resumirCarteira, nivelEudrProdutor, NIVEIS_PENDENCIA, COBERTURA_DECLARADA } from './geo-carteira.js'
 import { ordenarParadas, medirRota, linksGoogleMaps, horasTxt, kmReta, FATOR_ESTRADA, VELOCIDADE_KMH } from './geo-roteiro.js'
+import { avaliarGarantia, somarGarantias, LTV_PADRAO } from './geo-garantia.js'
 
 // ---------------------------------------------------------------------------------------------
 // Funções puras (testadas em test/geo-inteligencia.test.js)
@@ -2944,8 +2945,54 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     cabecalhoArquivo(response, formato, nomeArq)
     return response.end(corpo)
   }
+  // garantias pelas matrículas lidas: de um produtor (v/p), de uma matrícula ou da carteira toda
+  async function enviarGarantias(response, pd, formato) {
+    const ltv = pd.ltv || LTV_PADRAO
+    const d = pd.matricula ? await garantiasPorMatricula({ numero: pd.matricula, municipio: pd.municipio || '', ltv }) : pd.v || pd.p ? await garantiasDoProdutor({ v: pd.v || '', p: pd.p || '', ltv }) : await garantiasDaCarteira({ ltv })
+    const grupos = d.clientes ? d.clientes.map(c => ({ cliente: c.nome, itens: c.itens })) : [{ cliente: d.nome || '', itens: d.itens }]
+    const todos = grupos.flatMap(g => g.itens.map(x => ({ ...x, cliente: g.cliente }))), t = d.totais || somarGarantias(todos.map(x => x.garantia))
+    const pctLtv = todos[0]?.garantia?.ltv || Number(ltv) || LTV_PADRAO
+    const escopo = pd.matricula ? `matrícula ${pd.matricula}${pd.municipio ? ` (${pd.municipio})` : ''}` : d.clientes ? 'carteira do VAL' : d.nome
+    const titulo = `Garantias pelas matrículas: ${escopo}`, subtitulo = `Terra nua pelo VTN da Receita × uso do solo do MapBiomas, ônus que pesam e margem até ${pctLtv}% do valor`
+    const resumo = todos.length ? `${todos.length} ${todos.length === 1 ? 'matrícula lida' : 'matrículas lidas'}: ${t.apta} apta${t.apta === 1 ? '' : 's'}, ${t.ressalvas} com ressalvas, ${t.inapta} para não aceitar agora. Terra nua estimada em ${realBr(t.valor)}, ônus que pesam ${realBr(t.comprometido)}${t.comprometidoPct != null ? ` (${String(t.comprometidoPct).replace('.', ',')}%)` : ''}${t.vencidoSemBaixa ? `, dos quais ${realBr(t.vencidoSemBaixa)} vencidos sem baixa` : ''}. Margem livre até ${pctLtv}%: ${realBr(t.margem)}${t.margemSeBaixar > t.margem ? ` (${realBr(t.margemSeBaixar)} com as baixas)` : ''}.` : 'Nenhuma matrícula lida para este pedido.'
+    const notas = ['O valor é o da terra nua (sem benfeitorias) pelo VTN que o município informa à Receita para o ITR, por aptidão: costuma ficar abaixo do preço de mercado, por isso é base conservadora. Quem não informa (cerca de 60% dos municípios do RS) fica com a média dos até 5 vizinhos que informam, a até 80 km, pesada pela distância. A lavoura é posta no terreno mais plano (boa até 8% de declividade, regular até 20%).',
+      'Os ônus valem pelo valor registrado no ato, não pelo saldo devedor de hoje. Vencidos sem baixa provavelmente foram pagos, mas continuam na matrícula até a averbação do cancelamento.',
+      'É triagem: a avaliação de verdade é o laudo do avaliador, e o aceite da garantia passa pelo jurídico com a certidão de inteiro teor atualizada.']
+    const linhas = todos.map(x => { const g = x.garantia || {}; return {
+      cliente: x.cliente, matricula: x.matricula, cartorio: x.cartorio, municipio: x.municipio, donos: x.donos.join('; '), areaHa: g.areaHa || null, valor: g.valor?.reais || null, porHa: g.valor?.porHa || null,
+      base: g.valor ? (g.valor.base === 'imovel' ? `uso do imóvel (${g.valor.imovel})` : 'uso médio do município') : 'sem VTN', vtnAno: g.valor?.ano || null,
+      vtnOrigem: g.valor ? (g.valor.vizinhos ? `média dos vizinhos: ${g.valor.vizinhos.map(x => `${x.municipio} (${x.km} km)`).join(', ')}` : 'informado pelo município') : '', vigente: g.onus?.somaVigente || 0, vencido: g.onus?.somaVencida || 0,
+      pct: g.comprometidoPct, limite: g.limite, margem: g.margem, margemSeBaixar: g.margemSeBaixar, grau: g.proximoGrau ? `${g.proximoGrau}º` : '', veredito: g.rotulo || '',
+      pontos: (g.pontos || []).map(p => `${p.nivel === 'bloqueio' ? 'IMPEDE' : 'Ressalva'}: ${p.texto}`).join(' | '), lida: dataBr(x.lidaEm) } })
+    const onus = todos.flatMap(x => [...(x.garantia?.onus?.vigentes || []).map(o => ({ o, sit: 'em vigor' })), ...(x.garantia?.onus?.vencidosSemBaixa || []).map(o => ({ o, sit: 'vencido sem baixa' }))]
+      .map(({ o, sit }) => ({ cliente: x.cliente, matricula: x.matricula, ato: o.ato, tipo: o.rotulo, credor: o.credor, valor: o.valor, vencimento: o.vencimento ? dataBr(o.vencimento) : '', grau: o.grau, situacao: sit })))
+    const nomeArq = `val-garantias-${slugArq(escopo)}-${new Date().toISOString().slice(0, 10)}`
+    const cols = [...(d.clientes ? [{ titulo: 'Cliente', chave: 'cliente', largura: 30 }] : []), { titulo: 'Matrícula', chave: 'matricula', largura: 11 }, { titulo: 'Cartório', chave: 'cartorio', largura: 30 }, { titulo: 'Município', chave: 'municipio', largura: 18 },
+      { titulo: 'Donos', chave: 'donos', largura: 34 }, { titulo: 'Área (ha)', chave: 'areaHa', tipo: 'numero', largura: 10 }, { titulo: 'Terra nua estimada (R$)', chave: 'valor', tipo: 'numero', largura: 15 }, { titulo: 'R$/ha', chave: 'porHa', tipo: 'numero', largura: 9 },
+      { titulo: 'Base do uso do solo', chave: 'base', largura: 30 }, { titulo: 'VTN (ano)', chave: 'vtnAno', tipo: 'numero', largura: 8 }, { titulo: 'Origem do VTN', chave: 'vtnOrigem', largura: 40 },{ titulo: 'Ônus em vigor (R$)', chave: 'vigente', tipo: 'numero', largura: 14 },
+      { titulo: 'Vencidos sem baixa (R$)', chave: 'vencido', tipo: 'numero', largura: 14 }, { titulo: 'Comprometido (%)', chave: 'pct', tipo: 'numero', largura: 11 }, { titulo: `Limite ${pctLtv}% (R$)`, chave: 'limite', tipo: 'numero', largura: 14 },
+      { titulo: 'Margem livre (R$)', chave: 'margem', tipo: 'numero', largura: 14 }, { titulo: 'Margem com as baixas (R$)', chave: 'margemSeBaixar', tipo: 'numero', largura: 14 }, { titulo: 'Próxima hipoteca', chave: 'grau', largura: 9 },
+      { titulo: 'Parecer', chave: 'veredito', largura: 20 }, { titulo: 'Impedimentos e ressalvas', chave: 'pontos', largura: 90 }, { titulo: 'Lida em', chave: 'lida', largura: 10 }]
+    const colsOnus = [...(d.clientes ? [{ titulo: 'Cliente', chave: 'cliente', largura: 30 }] : []), { titulo: 'Matrícula', chave: 'matricula', largura: 11 }, { titulo: 'Ato', chave: 'ato', largura: 10 }, { titulo: 'Ônus', chave: 'tipo', largura: 30 },
+      { titulo: 'Credor', chave: 'credor', largura: 30 }, { titulo: 'Valor registrado (R$)', chave: 'valor', tipo: 'numero', largura: 15 }, { titulo: 'Vencimento', chave: 'vencimento', largura: 11 }, { titulo: 'Grau', chave: 'grau', largura: 7 }, { titulo: 'Situação', chave: 'situacao', largura: 16 }]
+    if (formato === 'pdf') {
+      cabecalhoArquivo(response, 'pdf')
+      const colsPdf = [...(d.clientes ? [{ titulo: 'Cliente', chave: 'cliente' }] : []), { titulo: 'Matrícula', chave: 'matricula' }, { titulo: 'Terra nua (R$)', chave: 'valor', tipo: 'numero' }, { titulo: 'Ônus (R$)', chave: 'vigente', tipo: 'numero' },
+        { titulo: 'Vencidos (R$)', chave: 'vencido', tipo: 'numero' }, { titulo: 'Margem (R$)', chave: 'margem', tipo: 'numero' }, { titulo: 'Parecer', chave: 'veredito' }, { titulo: 'Impedimentos e ressalvas', chave: 'pontos' }]
+      return response.end(paginaPdf({ titulo, subtitulo, resumo,
+        kpis: [['Matrículas', todos.length], ['Terra nua', realBr(t.valor)], ['Ônus que pesam', realBr(t.comprometido)], [`Margem até ${pctLtv}%`, realBr(t.margem)], ['Não aceitar agora', t.inapta]],
+        tituloTabela: `Matrículas (${linhas.length})`, colunas: colsPdf, linhas: linhas.slice(0, 80), notas }))
+    }
+    let corpo
+    if (formato === 'csv') corpo = planilhaCsv({ colunas: cols, linhas })
+    else corpo = planilhaXlsx({ abas: [{ titulo: 'Matrículas', colunas: cols, linhas }, { titulo: 'Ônus', colunas: colsOnus, linhas: onus },
+      { titulo: 'Resumo', colunas: COLS_PAR, linhas: [{ secao: true, item: titulo, valor: subtitulo }, { item: 'Resumo', valor: resumo }, { secao: true, item: 'Notas', valor: '' }, ...notas.map(n => ({ item: '', valor: n }))] }] })
+    cabecalhoArquivo(response, formato, nomeArq)
+    return response.end(corpo)
+  }
   async function enviarArquivoVal(response, sp) {
     const pd = Object.fromEntries(sp), formato = ['xlsx', 'csv', 'pdf'].includes(pd.formato) ? pd.formato : 'xlsx'
+    if (pd.tipo === 'garantias') return enviarGarantias(response, pd, formato)
     if (pd.tipo === 'mercado') return enviarMercado(response, pd, formato)
     if (pd.tipo === 'mercado-rs') return enviarMercadoRS(response, pd, formato)
     if (pd.tipo === 'radar') return enviarRadar(response, pd, formato)
@@ -3269,7 +3316,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     produtoresRaio: e => produtoresRaioIA(e), raioLugar: e => raioLugarIA(e), produtoresBase: e => produtoresBaseIA(e), produtoresVal: e => produtoresValIA(e),
     lugares: e => lugaresIA(e), matricula: e => matriculaIA(e), buscarNome: e => buscarNomeGeral(e), referencias: e => referencias(e),
     ficha: e => fichaProdutor(e), roteiro: e => roteiroVisitas(e), vencimentos: e => vencimentosCredito(e), pivos: e => pivosNaArea(e), origem: e => origemDoGrao(e), concorrente: e => analiseConcorrente(e), armazensArea: e => armazensDaArea(e),
-    unidadesDasEmpresas: e => unidadesDasEmpresas(e.nomes || [], e.municipio || ''), mercado: e => destinoDoGrao(e), mercadoRS: e => mercadoRS(e), radar: e => radarOportunidades(e), fontes: () => fontesDosDados(), carteiraRisco: e => carteiraEmRisco(e)
+    unidadesDasEmpresas: e => unidadesDasEmpresas(e.nomes || [], e.municipio || ''), mercado: e => destinoDoGrao(e), mercadoRS: e => mercadoRS(e), radar: e => radarOportunidades(e), fontes: () => fontesDosDados(), carteiraRisco: e => carteiraEmRisco(e),
+    garantias: e => (e.matricula ? garantiasPorMatricula({ numero: e.matricula, municipio: e.municipio || '', ltv: e.ltv }) : e.v || e.p ? garantiasDoProdutor(e) : garantiasDaCarteira(e))
   } })
   const motorDaVal = () => (motorIA || (clienteIA ? 'claude' : process.env.VAL_IA_MOTOR === 'claude' ? 'claude' : 'local')) === 'claude' && ia.status().disponivel ? 'claude' : 'local'
   // lugares pelos IDs da IA: u:<cadastro>, a:<armazém da CONAB>, m:<município>
@@ -3407,6 +3455,100 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   const resumoLeitura = m => ({ id: m.id, status: m.status, createdAt: m.createdAt, producerId: m.producerId || '', imovelId: m.imovelId || '', arquivos: m.arquivos || [], erro: m.erro || '',
     matricula: m.laudo?.imovel?.matricula || '', cartorio: m.laudo?.imovel?.cartorio || '', municipio: m.laudo?.imovel?.municipio || '', situacao: m.laudo?.situacao || '', contagem: m.laudo?.contagem || null, resumo: m.laudo?.resumo || '' })
 
+  // --- garantia pela matrícula: valor da terra nua (VTN × uso do solo), ônus que pesam e margem livre ----------------
+  // O uso do solo vem do imóvel ligado à leitura (o escolhido, senão a parcela SIGEF da mesma matrícula); sem imóvel,
+  // do município. Calculado na hora: vale para as leituras antigas e acompanha o VTN novo.
+  const gruposMB = v => { const g = {}; CLASSES_MB.forEach((c, i) => { if (v[i]) g[c.grupo] = (g[c.grupo] || 0) + v[i] }); return g }
+  // VTN do município; quem não informa à Receita (cerca de 60% do RS) fica com a média dos até 5 vizinhos que informam,
+  // a até 80 km, pesada pelo inverso da distância entre os centros (média dos imóveis da base)
+  const CATS_VTN = ['lavouraBoa', 'lavouraRegular', 'lavouraRestrita', 'pastagemPlantada', 'silviculturaOuPastagemNatural', 'preservacao']
+  let vtnCache = null
+  function vtnDoMunicipio(cod) {
+    if (!cod) return null
+    const proprio = estruturaDe(cod)?.vtn; if (proprio) return proprio
+    const b = carregar()
+    if (vtnCache?.base !== b) {
+      const soma = new Map()
+      for (const r of b.imoveis) if (r.c && r.mun) { const s = soma.get(r.mun) || [0, 0, 0]; s[0] += r.c[0]; s[1] += r.c[1]; s[2]++; soma.set(r.mun, s) }
+      vtnCache = { base: b, centro: new Map([...soma].map(([c, s]) => [c, [s[0] / s[2], s[1] / s[2]]])), estimado: new Map() }
+    }
+    if (vtnCache.estimado.has(cod)) return vtnCache.estimado.get(cod)
+    const c0 = vtnCache.centro.get(cod); let est = null
+    if (c0) {
+      const viz = [...vtnCache.centro].filter(([c]) => c !== cod && estruturaDe(c)?.vtn).map(([c, p]) => ({ c, km: kmReta(c0, p) })).filter(x => x.km <= 80).sort((x, y) => x.km - y.km).slice(0, 5)
+      if (viz.length) {
+        const peso = x => 1 / Math.max(5, x.km), media = k => { const l = viz.filter(x => estruturaDe(x.c).vtn[k] > 0); const p = l.reduce((s, x) => s + peso(x), 0); return p ? Math.round(l.reduce((s, x) => s + estruturaDe(x.c).vtn[k] * peso(x), 0) / p * 100) / 100 : null }
+        const anos = viz.map(x => estruturaDe(x.c).vtn.ano).filter(Boolean)
+        est = { ano: anos.sort((x, y) => anos.filter(a => a === y).length - anos.filter(a => a === x).length)[0] || null, ...Object.fromEntries(CATS_VTN.map(k => [k, media(k)])),
+          informadoPor: 'estimado pelos vizinhos', vizinhos: viz.map(x => ({ municipio: b.cab.municipios[x.c] || x.c, km: Math.round(x.km) })) }
+      }
+    }
+    vtnCache.estimado.set(cod, est)
+    return est
+  }
+  function usoParaGarantia(m) {
+    const b = carregar(), im = m.laudo?.imovel || {}
+    const ligados = (m.imoveis || []).map(x => b.porId.get(x.id)).filter(Boolean)
+    const r = ligados.find(x => x.id === m.imovelId) || ligados.find(x => x.f === 'SIGEF') || ligados[0] || (m.imovelId ? b.porId.get(m.imovelId) : null) || null
+    const cod = r?.mun || (im.municipio ? codigoDe(b, im.municipio) : '')
+    const vtn = vtnDoMunicipio(cod)
+    let uso = null
+    const v = r && haIm(r)
+    if (v?.some(x => x > 0)) uso = { base: 'imovel', grupos: gruposMB(v), declividade: relevoDe(r)?.classes.map(c => c.ha) || null, areaHa: r.a, rotulo: `${r.f} ${r.nome || (r.f === 'CAR' ? r.car : r.parcela) || r.id}` }
+    else if (cod && mapbiomasBase()?.municipios?.[cod]) uso = { base: 'municipio', grupos: gruposMB(mapbiomasBase().municipios[cod]), declividade: relevoMun(cod)?.classes.map(c => c.pct) || null, areaHa: 0, rotulo: b.cab.municipios[cod] || '' }
+    return { vtn, uso, municipio: b.cab.municipios[cod] || im.municipio || '', codigoIbge: b.cab.municipios[cod] ? cod : '' }
+  }
+  const garantiaDaLeitura = (m, { ltv } = {}) => { if (!m?.laudo) return null; const u = usoParaGarantia(m); const g = avaliarGarantia({ laudo: m.laudo, vtn: u.vtn, uso: u.uso, ltv }); return g && { ...g, municipio: u.municipio } }
+  const itemGarantia = (m, ltv) => ({ leituraId: m.id, lidaEm: String(m.createdAt || '').slice(0, 10), matricula: m.laudo.imovel?.matricula || '', cartorio: m.laudo.imovel?.cartorio || '', municipio: m.laudo.imovel?.municipio || '',
+    donos: (m.laudo.proprietarios || []).map(p => p.nome).filter(Boolean), producerId: m.producerId || '', garantia: garantiaDaLeitura(m, { ltv }) })
+  // a mesma matrícula lida mais de uma vez: fica a leitura mais nova
+  const ultimaPorMatricula = lista => {
+    const porChave = new Map()
+    for (const m of [...lista].sort((a, c) => String(c.createdAt).localeCompare(String(a.createdAt)))) {
+      const im = m.laudo?.imovel || {}, chave = `${digitos(im.matricula) || m.id}|${digitos(im.cns) || slugNome(im.municipio || im.cartorio || '')}`
+      if (!porChave.has(chave)) porChave.set(chave, m)
+    }
+    return [...porChave.values()]
+  }
+  const leiturasProntas = async () => (await store.all('matriculas')).filter(m => m.status === 'pronto' && m.laudo?.imovel)
+  async function garantiasDoProdutor({ v = '', p = '', ltv = LTV_PADRAO } = {}) {
+    const links = await vinculos(), ids = new Set()
+    let nome = '', municipio = ''
+    if (v) {
+      const pr = await store.get('producers', String(v)); if (!pr) throw domainError('Cliente do VAL não encontrado.', 404)
+      nome = pr.name; municipio = pr.municipality || ''
+      for (const l of links) if (l.producerId === pr.id) ids.add(l.imovelId)
+    } else if (p) {
+      const pros = prospectos().porId.get(String(p)); if (!pros) throw domainError('Produtor da base não encontrado.', 404)
+      nome = pros.nome; municipio = carregar().cab.municipios[pros.mun] || ''
+      for (const id of pros.areas || []) ids.add(id)
+    } else throw domainError('Diga qual produtor (v ou p).', 422)
+    const minhas = (await leiturasProntas()).filter(m => (v && m.producerId === String(v)) || ids.has(m.imovelId) || m.imoveis?.some(x => ids.has(x.id)))
+    const itens = ultimaPorMatricula(minhas).map(m => itemGarantia(m, ltv)).sort((a, c) => (c.garantia?.margem || 0) - (a.garantia?.margem || 0))
+    return { geradoEm: new Date().toISOString(), origem: v ? 'val' : 'base', id: String(v || p), nome, municipio, ltv: itens[0]?.garantia?.ltv || Number(ltv) || LTV_PADRAO, itens, totais: somarGarantias(itens.map(x => x.garantia)) }
+  }
+  // a carteira toda: cada cliente do VAL com matrícula lida (pela ficha dele ou por área vinculada)
+  async function garantiasDaCarteira({ ltv = LTV_PADRAO } = {}) {
+    const links = await vinculos(), prods = await store.all('producers'), dono = new Map()
+    for (const l of links) if (!dono.has(l.imovelId)) dono.set(l.imovelId, l.producerId)
+    const porProd = new Map()
+    for (const m of await leiturasProntas()) {
+      const pid = m.producerId || dono.get(m.imovelId) || m.imoveis?.map(x => dono.get(x.id)).find(Boolean)
+      if (pid) (porProd.get(pid) || porProd.set(pid, []).get(pid)).push(m)
+    }
+    const clientes = [...porProd].map(([pid, l]) => {
+      const pr = prods.find(x => x.id === pid), itens = ultimaPorMatricula(l).map(m => itemGarantia(m, ltv))
+      return pr ? { id: pid, nome: pr.name, municipio: pr.municipality || '', itens, totais: somarGarantias(itens.map(x => x.garantia)) } : null
+    }).filter(Boolean).sort((a, c) => c.totais.margem - a.totais.margem)
+    return { geradoEm: new Date().toISOString(), origem: 'carteira', ltv: Math.min(100, Math.max(10, Number(ltv) || LTV_PADRAO)), clientes, totais: somarGarantias(clientes.flatMap(c => c.itens.map(x => x.garantia))), semLeitura: prods.length - clientes.length }
+  }
+  // pelo número da matrícula (e o município, se veio)
+  async function garantiasPorMatricula({ numero = '', municipio = '', ltv = LTV_PADRAO } = {}) {
+    const n = digitos(numero); if (!n) throw domainError('Diga o número da matrícula.', 422)
+    const lista = (await leiturasProntas()).filter(m => digitos(m.laudo.imovel.matricula) === n && (!municipio || slugNome(m.laudo.imovel.municipio || '') === slugNome(municipio)))
+    return { numero: n, municipio, itens: ultimaPorMatricula(lista).map(m => itemGarantia(m, ltv)) }
+  }
+
   // --- rotas /api/geo/... (todas exigem sessão, como o resto da API) -------------------------
   async function handle({ request, response, url, segments, json, readBody }) {
     const method = request.method, rota = segments[2] || '', id = segments[3] ? decodeURIComponent(segments[3]) : ''
@@ -3456,6 +3598,10 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     if (rota === 'fontes' && method === 'GET') return json(response, 200, { itens: fontesDosDados() })
     // carteira em risco: ?(municipio= | lugar=&km=)&empresa=&limite=
     if (rota === 'carteira-risco' && method === 'GET') return json(response, 200, await carteiraEmRisco(Object.fromEntries(url.searchParams)))
+    if (rota === 'garantias' && method === 'GET') {
+      const q = Object.fromEntries(url.searchParams)
+      return json(response, 200, q.matricula ? await garantiasPorMatricula({ numero: q.matricula, municipio: q.municipio || '', ltv: q.ltv }) : q.v || q.p ? await garantiasDoProdutor(q) : await garantiasDaCarteira(q))
+    }
     // análise de concorrente com o plano de ação: ?lugar=&municipio=&km=
     if (rota === 'concorrente' && method === 'GET') { const a = await analiseConcorrente(Object.fromEntries(url.searchParams)); return json(response, 200, { ...a.o, plano: { ...a.plano, itens: a.plano.itens.slice(0, 200) }, roteiroUrl: a.roteiroUrl }) }
     // crédito rural vencendo: ?de=&ate=&(municipio= | lugar=&km= | lat=&lng=&km= | carteira=1)&nc=1&cli=1&finalidade=&produto=&ord=data
@@ -3783,7 +3929,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         // leitura que ficou presa (o servidor reiniciou no meio)
         if (m.status === 'lendo' && !leituras.has(m.id) && Date.now() - Date.parse(m.createdAt) > 20 * 60000) m = await store.update('matriculas', m.id, { ...semMeta(m), status: 'erro', erro: 'A leitura foi interrompida. Envie de novo.' })
         // a ficha pronta para o cadastro (Bem Imóvel e Ônus do Imóvel) sai sempre da leitura guardada: vale para as antigas
-        return json(response, 200, m.laudo ? { ...m, cadastro: fichaCadastro(m.laudo) } : m)
+        // e a garantia (valor da terra, ônus que pesam, margem), com o VTN e o uso do solo de agora
+        return json(response, 200, m.laudo ? { ...m, cadastro: fichaCadastro(m.laudo), garantia: garantiaDaLeitura(m, { ltv: url.searchParams.get('ltv') || LTV_PADRAO }) } : m)
       }
       if (method === 'DELETE' && id) {
         if (!await store.remove('matriculas', id)) throw domainError('Leitura não encontrada.', 404)

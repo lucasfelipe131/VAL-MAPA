@@ -124,3 +124,14 @@
 .mt-copiar.ok{background:var(--val-lime,#c8f25e);border-color:transparent}
 .mt-copiar .geo-svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2}
 @media (max-width:560px){.mt-cad-l{grid-template-columns:110px minmax(0,1fr) 28px}}
+/* garantia: valor da terra, ônus que pesam, margem e o que impede */
+.mt-gar{display:flex;flex-direction:column;gap:8px}
+.mt-gar-cab{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.mt-gar-ltv{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--val-muted)}
+.mt-gar-ltv select{font:inherit;font-weight:700;color:var(--val-text);padding:3px 6px;border:1px solid var(--val-line);border-radius:8px;background:#fff}
+.mt-gar .mt-kpis small{font-size:11px;color:var(--val-muted);line-height:1.35}
+.mt-gar-pontos .mt-nivel{min-width:64px}
+@media (max-width:560px){.mt-gar .mt-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.geo-garantias{margin-top:8px;padding:9px 11px;border:1px solid var(--val-line);border-left:3px solid var(--val-emerald-dark);border-radius:0 10px 10px 0;background:#f6fbf8;font-size:13px}
+.geo-garantias p{margin:3px 0;line-height:1.45}
+.geo-garantias span{font-size:12px;color:var(--val-muted)}
