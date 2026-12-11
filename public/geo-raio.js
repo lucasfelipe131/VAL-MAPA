@@ -1,7 +1,8 @@
 // VAL Geomap — raio de captação: o que cai num raio a partir de um ponto do mapa ou de um armazém. Grão (lavoura e
 // potencial dos imóveis), a fatia que já está com produtores do VAL, a armazenagem da CONAB, faixas de distância, as
 // maiores áreas sem cliente e os municípios. Abre pelo clique direito no mapa ("Raio de captação daqui") ou no clique
-// num armazém da camada de armazéns. Carregado depois de geo-imersivo.js.
+// num armazém da camada de armazéns. Fechar o painel não tira o raio do mapa: fica um atalho para reabrir ou tirar.
+// Carregado depois de geo-imersivo.js.
 const V = window.valMapa
 const esc = s => (V ? V.esc(s) : String(s ?? ''))
 const fmt = (v, d = 0) => (v === null || v === undefined || v === '' ? '—' : Number(v).toLocaleString('pt-BR', { maximumFractionDigits: d }))
@@ -11,7 +12,10 @@ const potC = t => (window.valUnidade ? window.valUnidade.curto(t) : tCurto(t))
 const ico = n => window.valImersivo?.ICO?.[n] || ''
 const RAIOS = [10, 20, 30, 50]
 const COR = { circulo: '#c8f25e', val: '#2d8cff', oport: '#e5a528', centro: '#0b2b27' }
-const R = { centro: null, km: 30, nome: '', dados: null, camada: null, seq: 0, mover: false }
+const R = { centro: null, km: 30, nome: '', dados: null, camada: null, circ: null, seq: 0, mover: false, snap: 'meio' }
+// no celular a gaveta sobe de baixo em três alturas: 'peek' (só o cabeçalho, o raio inteiro à vista), 'meio' e 'cheio'
+const celular = () => innerWidth <= 900
+const SNAPS = ['peek', 'meio', 'cheio']
 
 function gaveta() {
   let el = document.getElementById('im-raio')
@@ -22,9 +26,10 @@ function gaveta() {
   document.getElementById('view-map').append(el)
   L.DomEvent.disableClickPropagation(el); L.DomEvent.disableScrollPropagation(el)
   el.addEventListener('click', clique)
+  arrastar(el)
   // a ficha do município e o cartão do produtor ficam do mesmo lado: abrir um fecha o outro
   const fm = () => document.getElementById('im-fm'), det = document.getElementById('detail')
-  const obs = new MutationObserver(() => { if ((fm() && !fm().hidden) || (det && !det.hidden)) fechar() })
+  const obs = new MutationObserver(() => { if ((fm() && !fm().hidden) || (det && !det.hidden)) recolher() })
   if (det) obs.observe(det, { attributes: true, attributeFilter: ['hidden'] })
   new MutationObserver(() => { if (fm()) obs.observe(fm(), { attributes: true, attributeFilter: ['hidden'] }) }).observe(document.getElementById('view-map'), { childList: true })
   if (fm()) obs.observe(fm(), { attributes: true, attributeFilter: ['hidden'] })
@@ -38,39 +43,125 @@ async function abrir({ lat, lng, nome = '', km } = {}) {
   window.valImersivo?.fecharFichaMun?.()
   const det = document.getElementById('detail'); if (det && !det.hidden) det.hidden = true
   V.state.map.closePopup()
+  mostrar(celular() ? 'peek' : 'meio')
+  await carregar()
+}
+// mostra a gaveta (e some com o atalho do mapa)
+function mostrar(snap) {
   const el = gaveta()
   el.hidden = false; el.scrollTop = 0
   document.getElementById('view-map').classList.add('com-ficha')
-  await carregar()
+  atalho(false)
+  altura(snap || R.snap, { enquadrar: false })
+  return el
 }
 async function carregar() {
   const el = gaveta(), seq = ++R.seq, [lat, lng] = R.centro
-  el.innerHTML = `${topo()}<p class="im-fm-carregando" style="margin:18px">Somando imóveis, clientes e armazéns no raio…</p>`
+  el.innerHTML = `${topo(null)}<p class="im-fm-carregando" style="margin:18px">Somando imóveis, clientes e armazéns no raio…</p>`
+  medir()
   desenharCirculo(null)
   try {
     const d = await V.api(`/api/geo/raio?lat=${lat.toFixed(6)}&lng=${lng.toFixed(6)}&km=${R.km}${R.nome ? `&nome=${encodeURIComponent(R.nome)}` : ''}`)
     if (seq !== R.seq) return
     R.dados = d; if (d.nome) R.nome = d.nome   // o servidor devolve o nome legível (armazém da CONAB vem em caixa alta)
-    el.innerHTML = topo() + corpo(d)
+    el.innerHTML = topo(d) + corpo(d)
+    medir()
     desenharCirculo(d)
-  } catch (e) { if (seq === R.seq) el.innerHTML = `${topo()}<p class="im-fm-erro" style="margin:18px"><span>${esc(e.message)}</span></p>` }
+    atalho()
+  } catch (e) { if (seq === R.seq) { el.innerHTML = `${topo(null, e.message)}<p class="im-fm-erro" style="margin:18px"><span>${esc(e.message)}</span></p>`; medir() } }
 }
-function fechar() {
+// fecha só o painel: o círculo e os pinos continuam no mapa, com um atalho para reabrir ou tirar o raio
+function recolher() {
   const el = document.getElementById('im-raio'); if (!el || el.hidden) return
-  el.hidden = true; R.seq++; R.dados = null
-  R.camada?.remove(); R.camada = null
+  el.hidden = true
   if (!document.getElementById('im-fm') || document.getElementById('im-fm').hidden) document.getElementById('view-map').classList.remove('com-ficha')
   pararMover()
+  atalho()
+}
+function reabrir() { if (!R.centro) return; mostrar(celular() ? 'meio' : R.snap); if (!R.dados) carregar() }
+// tira o raio do mapa de vez
+function limpar() {
+  const el = document.getElementById('im-raio')
+  if (el && !el.hidden) recolher()
+  R.seq++; R.dados = null; R.centro = null; R.nome = ''
+  R.camada?.remove(); R.camada = null; R.circ = null
+  pararMover()
+  atalho(false)
+}
+// atalho no mapa enquanto o painel está fechado: toque reabre, o × tira o raio
+function atalho(mostrarSe) {
+  let c = document.getElementById('im-raio-chip')
+  const el = document.getElementById('im-raio')
+  const ver = mostrarSe ?? (!!R.centro && !!R.camada && (!el || el.hidden))
+  if (!ver) { if (c) c.hidden = true; return }
+  if (!c) {
+    c = document.createElement('div'); c.id = 'im-raio-chip'; c.className = 'im-raio-chip'
+    document.getElementById('view-map').append(c)
+    L.DomEvent.disableClickPropagation(c)
+    c.addEventListener('click', e => { if (e.target.closest('[data-chip-limpar]')) limpar(); else if (e.target.closest('[data-chip-abrir]')) reabrir() })
+  }
+  c.innerHTML = `<button type="button" data-chip-abrir title="Abrir o painel do raio">${ico('alvo')}<span><b>Raio ${R.km} km</b><small>${esc(titulo())}</small></span></button><button type="button" data-chip-limpar title="Tirar o raio do mapa" aria-label="Tirar o raio do mapa">${ico('fechar')}</button>`
+  c.hidden = false
 }
 
+// ---- celular: alturas da gaveta ----
+// mede até onde vai o cabeçalho (título, tamanhos do raio e resumo): é a altura 'peek'
+function medir() {
+  const el = document.getElementById('im-raio'), fim = el?.querySelector('.im-raio-resumo'); if (!fim) return
+  el.style.setProperty('--raio-peek', `${fim.offsetTop + fim.offsetHeight}px`)
+}
+function alturaPx(snap = R.snap) {
+  const el = document.getElementById('im-raio'), total = document.getElementById('view-map').clientHeight
+  if (snap === 'peek') return Math.min(parseFloat(el?.style.getPropertyValue('--raio-peek')) || 172, total * 0.6)
+  return Math.round(total * (snap === 'cheio' ? 0.92 : 0.52))
+}
+function altura(snap, { enquadrar = true } = {}) {
+  const el = document.getElementById('im-raio'); if (!el) return
+  R.snap = SNAPS.includes(snap) ? snap : 'meio'
+  el.dataset.snap = R.snap
+  if (R.snap === 'peek') el.scrollTop = 0
+  el.querySelector('[data-raio-alternar]')?.setAttribute('aria-expanded', String(R.snap !== 'peek'))
+  if (enquadrar && celular() && R.snap === 'peek') enquadrarCirculo()
+}
+// arrastar o cabeçalho muda a altura; ao soltar, encaixa na mais próxima
+function arrastar(el) {
+  let a = null
+  el.addEventListener('pointerdown', e => {
+    if (!celular() || !e.target.closest('.im-fm-topo') || e.target.closest('button:not([data-raio-alternar])')) return
+    a = { y: e.clientY, h: el.offsetHeight, dy: 0, id: e.pointerId, t: Date.now() }
+  })
+  el.addEventListener('pointermove', e => {
+    if (!a || e.pointerId !== a.id) return
+    a.dy = e.clientY - a.y
+    if (Math.abs(a.dy) < 6 && !el.classList.contains('arrastando')) return
+    if (!el.classList.contains('arrastando')) { el.classList.add('arrastando'); try { el.setPointerCapture(a.id) } catch {} }
+    el.style.setProperty('--raio-arrasto', `${Math.max(alturaPx('peek'), Math.min(alturaPx('cheio'), a.h - a.dy))}px`)
+  })
+  const soltar = e => {
+    if (!a || (e.pointerId !== undefined && e.pointerId !== a.id)) return
+    const { dy, h, t } = a; a = null
+    if (!el.classList.contains('arrastando')) return   // foi toque, não arrasto: o clique resolve
+    el.classList.remove('arrastando'); el.style.removeProperty('--raio-arrasto')
+    R.semClique = Date.now()
+    const alvo = h - dy, rapido = Date.now() - t < 350 && Math.abs(dy) > 40, i = SNAPS.indexOf(R.snap)
+    if (rapido) return altura(SNAPS[Math.max(0, Math.min(2, i + (dy < 0 ? 1 : -1)))])
+    altura(SNAPS.reduce((m, s) => (Math.abs(alturaPx(s) - alvo) < Math.abs(alturaPx(m) - alvo) ? s : m), 'peek'))
+  }
+  el.addEventListener('pointerup', soltar); el.addEventListener('pointercancel', soltar)
+}
+addEventListener('resize', () => { const el = document.getElementById('im-raio'); if (el && !el.hidden) medir() })
+
 const titulo = () => R.nome || (R.dados?.municipios?.[0] ? `Perto de ${R.dados.municipios[0].municipio}` : 'Ponto escolhido')
-const topo = () => `
+// d = dados do raio (null enquanto carrega); o resumo é o que fica à vista no celular com a gaveta recolhida
+const topo = (d = R.dados, erro = '') => `
   <header class="im-fm-topo">
+    <button type="button" class="im-raio-pega" data-raio-alternar aria-expanded="${R.snap !== 'peek'}" aria-label="Expandir ou recolher o painel"></button>
     <div><span>Raio de captação · ${R.km} km</span><h2>${esc(titulo())}</h2><small class="im-raio-coord">${R.centro[0].toFixed(5)}, ${R.centro[1].toFixed(5)}</small></div>
-    <button type="button" class="im-fm-x" data-raio-fechar title="Fechar (Esc)" aria-label="Fechar o raio de captação">${ico('fechar')}</button>
+    <button type="button" class="im-fm-x" data-raio-fechar title="Fechar o painel (o raio continua no mapa)" aria-label="Fechar o painel; o raio continua no mapa">${ico('fechar')}</button>
   </header>
   <div class="im-raio-km" role="group" aria-label="Tamanho do raio">${RAIOS.map(k => `<button type="button" data-raio-km="${k}" aria-pressed="${k === R.km}">${k} km</button>`).join('')}
-    <button type="button" class="im-raio-mover" data-raio-mover title="Clique no mapa para mudar o centro">${ico('alvo')}<span>Mudar o centro</span></button></div>`
+    <button type="button" class="im-raio-mover" data-raio-mover title="Clique no mapa para mudar o centro">${ico('alvo')}<span class="longo">Mudar o centro</span><span class="curto">Centro</span></button></div>
+  <button type="button" class="im-raio-resumo" data-raio-alternar>${d ? `<span><b>${potC(d.potencialT.media || 0)}</b><small>potencial</small></span><span><b>${fmt(d.val.fatiaPct, 1)}%</b><small>com o VAL</small></span><span><b>${fmt(d.oportunidades.total)}</b><small>sem cliente</small></span>` : `<em>${erro ? 'Não deu para somar o raio.' : 'Somando o raio…'}</em>`}<i aria-hidden="true">Detalhes</i></button>`
 
 function frase(d) {
   const a = d.armazens, v = d.val, o = d.oportunidades
@@ -110,7 +201,7 @@ function corpo(d) {
     </section>
     ${v.produtores.length ? `<section class="im-fm-sec"><h3>Clientes do VAL no raio</h3><ul class="im-fm-lista">${v.produtores.slice(0, 10).map(p => `<li><span class="badge" style="background:#e5efff;color:#1555b0">VAL</span><a href="#" data-detail="${esc(p.id)}">${esc(p.nome)}</a><b>${potC(p.potencialT)}</b></li>`).join('')}</ul></section>` : ''}
     <section class="im-fm-sec"><h3>Municípios</h3><ul class="im-fm-lista">${d.municipios.slice(0, 8).map(m => `<li><span class="badge">${fmt(m.imoveis)}</span><span>${esc(m.municipio)}${m.valPotencialT ? `<small style="display:block;color:var(--val-muted)">VAL ${fmt(m.valPotencialT / Math.max(1, m.potencialT) * 100)}%</small>` : ''}</span><b>${potC(m.potencialT)}</b></li>`).join('')}</ul></section>
-    <div class="gf-acoes im-raio-acoes"><a class="btn primary" href="${relatorioUrl()}" target="_blank" rel="noopener">${ico('doc')}<span>Relatório para imprimir</span></a></div>
+    <div class="gf-acoes im-raio-acoes"><a class="btn primary" href="${relatorioUrl()}" target="_blank" rel="noopener">${ico('doc')}<span>Relatório para imprimir</span></a><button type="button" class="btn ghost" data-raio-limpar>Tirar o raio do mapa</button></div>
     <p class="im-raio-nota" style="margin:10px 18px 22px">Imóveis contados pelo centro. Lavoura e potencial são estimativas calibradas pelo IBGE (PAM) em cada município; parcela SIGEF dentro de CAR e CAR repetido não somam duas vezes.</p>`
 }
 // produtores com pino no raio: os da base (verde) e os clientes do VAL (azul), na lista e no mapa
@@ -135,7 +226,7 @@ function desenharCirculo(d) {
   R.camada?.remove()
   R.camada = L.layerGroup().addTo(map)
   const c = L.latLng(R.centro[0], R.centro[1])
-  const circ = L.circle(c, { radius: R.km * 1000, color: COR.circulo, weight: 3, dashArray: '8 6', fillColor: COR.circulo, fillOpacity: 0.06, interactive: false }).addTo(R.camada)
+  const circ = R.circ = L.circle(c, { radius: R.km * 1000, color: COR.circulo, weight: 3, dashArray: '8 6', fillColor: COR.circulo, fillOpacity: 0.06, interactive: false }).addTo(R.camada)
   for (const f of d?.faixas?.slice(0, -1) || []) L.circle(c, { radius: f.ateKm * 1000, color: '#ffffff', weight: 1.2, opacity: 0.75, dashArray: '3 6', fill: false, interactive: false }).addTo(R.camada)
   L.marker(c, { interactive: false, icon: L.divIcon({ className: 'im-raio-centro', html: `<span>${ico('alvo')}</span>`, iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(R.camada)
   for (const [i, x] of (d?.oportunidades?.itens || []).slice(0, 12).entries()) {
@@ -155,9 +246,16 @@ function desenharCirculo(d) {
       .bindTooltip(`<b>${esc(c.nome)}</b><span>Cliente do VAL · ${fmt(c.km, 1)} km</span>`, { className: 'im-tip', direction: 'top', offset: [0, -6] })
       .on('click', () => V.showDetail(c.id)).addTo(R.camada)
   }
-  // a gaveta cobre a direita (no celular, a parte de baixo): o círculo fica no resto do mapa
-  const larga = innerWidth > 900
-  if (!d) map.fitBounds(circ.getBounds(), { paddingTopLeft: [30, 70], paddingBottomRight: larga ? [470, 30] : [20, Math.round(innerHeight * 0.55)], maxZoom: 13 })
+  if (!d) enquadrarCirculo()
+}
+// a gaveta cobre a direita (no celular, a parte de baixo): o círculo inteiro fica no resto do mapa
+function enquadrarCirculo() {
+  const map = V.state.map, el = document.getElementById('im-raio'); if (!R.circ || !map) return
+  const aberta = el && !el.hidden
+  const pad = celular()
+    ? { paddingTopLeft: [16, 66], paddingBottomRight: [16, (aberta ? Math.min(alturaPx(), map.getSize().y * 0.6) : 0) + 16] }
+    : { paddingTopLeft: [30, 70], paddingBottomRight: [aberta ? 470 : 30, 30] }
+  map.fitBounds(R.circ.getBounds(), { ...pad, maxZoom: 13 })
 }
 async function abrirImovel(id) {
   try {
@@ -166,8 +264,11 @@ async function abrirImovel(id) {
   } catch (e) { V.toast(e.message, true) }
 }
 function clique(e) {
-  if (e.target.closest('[data-raio-fechar]')) return fechar()
-  const k = e.target.closest('[data-raio-km]'); if (k) { R.km = Number(k.dataset.raioKm); return carregar() }
+  if (e.target.closest('[data-raio-fechar]')) return recolher()
+  if (e.target.closest('[data-raio-limpar]')) return limpar()
+  if (e.target.closest('[data-raio-alternar]')) { if (Date.now() - (R.semClique || 0) < 350) return; return altura(R.snap === 'peek' ? 'meio' : 'peek') }
+  // trocar o tamanho no celular recolhe a gaveta: o que interessa ver é o círculo novo
+  const k = e.target.closest('[data-raio-km]'); if (k) { R.km = Number(k.dataset.raioKm); if (celular()) altura('peek', { enquadrar: false }); return carregar() }
   if (e.target.closest('[data-raio-mover]')) return comecarMover()
   const im = e.target.closest('[data-raio-imovel]'); if (im) return abrirImovel(im.dataset.raioImovel)
   const pr = e.target.closest('[data-raio-prod]')
@@ -177,17 +278,18 @@ function clique(e) {
 function comecarMover() {
   const map = V.state.map
   R.mover = true; map.getContainer().classList.add('im-mirando')
-  V.toast('Clique no mapa no novo centro do raio (Esc cancela).')
+  if (celular()) altura('peek', { enquadrar: false })
+  V.toast(celular() ? 'Toque no mapa no novo centro do raio.' : 'Clique no mapa no novo centro do raio (Esc cancela).')
   setTimeout(() => map.once('click', ev => { if (!R.mover) return; pararMover(); R.centro = [ev.latlng.lat, ev.latlng.lng]; R.nome = ''; carregar() }), 50)
 }
 function pararMover() { R.mover = false; V.state.map?.getContainer().classList.remove('im-mirando') }
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return
   if (R.mover) { pararMover(); return }
-  const el = document.getElementById('im-raio'); if (el && !el.hidden && !document.querySelector('.modal:not([hidden])')) fechar()
+  const el = document.getElementById('im-raio'); if (el && !el.hidden && !document.querySelector('.modal:not([hidden])')) recolher()
 })
 // unidade t/sc mudou: redesenha com os mesmos dados
-window.addEventListener('geo:unidade', () => { const el = document.getElementById('im-raio'); if (R.dados && el && !el.hidden) { el.innerHTML = topo() + corpo(R.dados) } })
+window.addEventListener('geo:unidade', () => { const el = document.getElementById('im-raio'); if (R.dados && el && !el.hidden) { el.innerHTML = topo() + corpo(R.dados); medir() } })
 
 // ---------------------------------------------------------------------------------------------
 // Unidades de referência: as do VAL e as de concorrentes. Ficam no mapa (losango verde = VAL, vermelho = concorrente);
@@ -249,4 +351,4 @@ function marcarUnidade({ lat, lng, municipio = '' }) {
 // o mapa nasce depois: espera ele existir para desenhar as unidades
 ;(function esperarMapa(n = 0) { if (V?.state?.map) carregarUnidades(); else if (n < 80) setTimeout(() => esperarMapa(n + 1), 250) })()
 
-window.valRaio = { abrir, fechar, marcarUnidade, carregarUnidades }
+window.valRaio = { abrir, fechar: recolher, reabrir, limpar, marcarUnidade, carregarUnidades }
