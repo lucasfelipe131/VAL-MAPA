@@ -1,8 +1,8 @@
 // VAL Geomap — divisão do CAR em matrículas: recorte, fragmentos e cortes por área (núcleo geométrico) e a montagem
 // da divisão (SIGEF → certidão com coordenadas → proposta por fragmento, na ordem da IA ou pelas regras).
-// Tudo é calculado em metros (UTM SIRGAS 2000 do centro da geometria de entrada) com polygon-clipping e devolvido
-// em lat/long. Resultado menor que 0,01 ha é lasca de recorte: vira null / some. Funções puras: a base, as rotas e o
-// cliente da IA ficam no motor (geo-inteligencia.js), que injeta `achar` e o cliente.
+// Os recortes (polygon-clipping) são feitos em lat/long, onde as bordas são retas; áreas e posição dos cortes, em metros
+// (UTM SIRGAS 2000 do centro da geometria). Resultado menor que 0,01 ha é lasca de recorte: vira null / some. Funções
+// puras: a base, as rotas e o cliente da IA ficam no motor (geo-inteligencia.js), que injeta `achar` e o cliente.
 import { createHash } from 'node:crypto'
 import polygonClipping from 'polygon-clipping'
 import { paraUTM, deUTM, fusoUTM, perimetro, listaMatriculas, textoConfrontante } from './geo-exportar.js'
@@ -24,93 +24,53 @@ function plano(...geoms) {
   const fuso = fusoUTM((min + max) / 2)
   return { fuso, xy: g => partes(g).map(p => p.map(r => r.map(([x, y]) => paraUTM(x, y, fuso)))) }
 }
-// deUTM é o inverso exato de paraUTM: cada recorte vai e volta de UTM sem acumular erro
-const aGeom = (mp, fuso) => {
-  const ps = mp.map(p => p.map(r => r.map(([e, n]) => deUTM(e, n, fuso))))
-  return ps.length === 1 ? { type: 'Polygon', coordinates: ps[0] } : { type: 'MultiPolygon', coordinates: ps }
+// Os recortes são feitos em lng/lat, como o GeoJSON, o SIGEF e o CAR definem as bordas (retas em lng/lat): borda que
+// dois desenhos dividem continua a mesma e o resultado guarda os vértices como vieram. Recortar em UTM entortaria as
+// bordas (um paralelo vira curva) e deixaria lascas finíssimas ao longo delas. Metros (UTM) só para medir área,
+// projetar vértices no eixo e posicionar as retas de corte.
+const haPoligono = (p, fuso) => areaPoligonoM2(p.map(r => r.map(([x, y]) => paraUTM(x, y, fuso)))) / 10000
+const haMulti = (mp, fuso) => mp.reduce((s, p) => s + haPoligono(p, fuso), 0)
+// resultado do recorte sem as lascas (polígono < 0,01 ha); nada sobrou → null
+function final(mp, fuso) {
+  const ps = mp.filter(p => haPoligono(p, fuso) >= LASCA_HA)
+  return !ps.length ? null : ps.length === 1 ? { type: 'Polygon', coordinates: ps[0] } : { type: 'MultiPolygon', coordinates: ps }
 }
-// Bordas que "coincidem" em lat/long não coincidem em UTM (um paralelo vira curva: ~1 cm de flecha em 1 km, e cresce
-// com o quadrado do lado). Onde um desenho sai de um vértice do outro e corre quase junto da borda dele, a diferença
-// deixa uma cunha finíssima presa ao anel ("cabelo"), com a ponta naquele vértice comum, que viraria vértice falso no
-// memorial. A limpeza tira só isso: ponto repetido (< 1 mm) e ponta de cunha convexa — o anel volta quase sobre si
-// (ângulo < 1°) — desde que TODO vértice original entre os vizinhos que ficam (os já tirados e a ponta) caia a até
-// max(1 cm, 1/10.000 do braço menor, no máximo 10 cm) da reta que os liga. O limite é acumulado: a cunha tirada tem
-// essa largura em todo o comprimento; uma ponta de verdade (espora fina com braço denso) não recua vértice a vértice.
-// Nenhum outro vértice sai: curva densa e marco quase alinhado ficam como vieram.
-const REPETIDO_M = 0.001, CUNHA_COS = Math.cos(Math.PI / 180), CUNHA_M = 0.01, CUNHA_REL = 1e-4, CUNHA_MAX_M = 0.1
-const areaAssinada = pts => { const [x0, y0] = pts[0]; let s = 0; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) s += (pts[j][0] - x0) * (pts[i][1] - y0) - (pts[i][0] - x0) * (pts[j][1] - y0); return s / 2 }
-// b é ponta de cunha entre a e c? Devolve a tolerância da boca (0 = não é). `sinal` > 0: região à esquerda do anel
-function cunha(a, b, c, sinal) {
-  const ax = a[0] - b[0], ay = a[1] - b[1], cx = c[0] - b[0], cy = c[1] - b[1], la = Math.hypot(ax, ay), lc = Math.hypot(cx, cy)
-  if (la < REPETIDO_M || lc < REPETIDO_M || ax * cx + ay * cy < CUNHA_COS * la * lc) return 0   // não volta sobre si
-  if (-(ax * cy - ay * cx) * sinal < 0) return 0   // fenda para dentro da região: fica (tapar poderia invadir o vizinho)
-  return Math.max(CUNHA_M, Math.min(CUNHA_REL * Math.min(la, lc), CUNHA_MAX_M))
-}
-// todos os vértices originais entre ia e ic (sem eles) ficam a até `tol` da reta ia–ic?
-function rente(orig, ia, ic, tol) {
-  const a = orig[ia], c = orig[ic], dx = c[0] - a[0], dy = c[1] - a[1], L = Math.hypot(dx, dy), n = orig.length
-  for (let i = (ia + 1) % n; i !== ic; i = (i + 1) % n) {
-    const p = orig[i], d = L < REPETIDO_M ? Math.hypot(p[0] - a[0], p[1] - a[1]) : Math.abs(dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / L
-    if (d > tol) return false
-  }
-  return true
-}
-function limparAnel(r, furo) {
-  const orig = r.slice(0, -1)
-  if (orig.length < 3) return null
-  const sinal = Math.sign(areaAssinada(orig)) * (furo ? -1 : 1)
-  let idx = orig.map((_, i) => i)   // vértices que ficam, pelo índice no anel original
-  for (let mudou = true; mudou && idx.length >= 3;) {
-    mudou = false
-    const out = []
-    for (let k = 0; k < idx.length; k++) {
-      const ib = idx[k], ia = out.length ? out[out.length - 1] : idx[idx.length - 1], ic = k === idx.length - 1 && out.length ? out[0] : idx[(k + 1) % idx.length]
-      const a = orig[ia], b = orig[ib], tol = Math.hypot(b[0] - a[0], b[1] - a[1]) < REPETIDO_M ? -1 : cunha(a, b, orig[ic], sinal)
-      if (tol < 0 || (tol > 0 && rente(orig, ia, ic, tol))) mudou = true
-      else out.push(ib)
-    }
-    idx = out
-  }
-  return idx.length >= 3 ? [...idx.map(i => orig[i]), orig[idx[0]]] : null
-}
-const limpar = mp => mp.map(p => { const [ext, ...furos] = p.map((r, k) => limparAnel(r, k > 0)); return ext ? [ext, ...furos.filter(Boolean)] : null })
-  .filter(p => p && areaPoligonoM2(p) / 10000 >= LASCA_HA)
-const final = (mp, fuso) => { const l = limpar(mp); return areaMultiHa(l) < LASCA_HA ? null : aGeom(l, fuso) }
 
 export function areaHaGeom(geom) {
   const pl = plano(geom); return pl ? areaMultiHa(pl.xy(geom)) : 0
 }
 export function recortar(a, b) {
   const pl = plano(a, b); if (!pl) return null
-  return final(polygonClipping.intersection(pl.xy(a), pl.xy(b)), pl.fuso)
+  return final(polygonClipping.intersection(partes(a), partes(b)), pl.fuso)
 }
 export function tirar(a, ...bs) {
   const pl = plano(a, ...bs); if (!pl) return null
-  return final(polygonClipping.difference(pl.xy(a), ...bs.map(pl.xy)), pl.fuso)
+  return final(polygonClipping.difference(partes(a), ...bs.map(partes)), pl.fuso)
 }
 export function unir(...gs) {
   const pl = plano(...gs); if (!pl) return null
-  const [p, ...r] = gs.map(pl.xy)
+  const [p, ...r] = gs.map(partes)
   return final(polygonClipping.union(p, ...r), pl.fuso)
 }
 // pedaços de um multipolígono, sem lascas, do maior para o menor
 export function fragmentos(geom) {
   const pl = plano(geom); if (!pl) return []
-  return limpar(pl.xy(geom)).map(p => ({ p, ha: areaPoligonoM2(p) / 10000 }))
-    .sort((x, y) => y.ha - x.ha).map(x => ({ type: 'Polygon', coordinates: x.p.map(r => r.map(([e, n]) => deUTM(e, n, pl.fuso))) }))
+  return partes(geom).map(p => ({ p, ha: haPoligono(p, pl.fuso) })).filter(x => x.ha >= LASCA_HA)
+    .sort((x, y) => y.ha - x.ha).map(x => ({ type: 'Polygon', coordinates: x.p }))
 }
 
 // ---------------------------------------------------------------------------------------------
 // Cortes: retas a→b (em lng/lat); a peça anterior fica à esquerda de a→b
 // ---------------------------------------------------------------------------------------------
-// semiplano à esquerda de a→b (metros) como retângulo grande
+// semiplano à esquerda de a→b como quadrilátero grande, nas mesmas unidades de a e b (lng/lat nos recortes)
 function semiplano(a, b, R) {
   const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L, nx = -uy, ny = ux
   const p1 = [a[0] - ux * R, a[1] - uy * R], p2 = [b[0] + ux * R, b[1] + uy * R]
   return [[[p1, p2, [p2[0] + nx * R, p2[1] + ny * R], [p1[0] + nx * R, p1[1] + ny * R], p1]]]
 }
 const caixa = mp => { const c = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity }; for (const p of mp) for (const [x, y] of p[0]) { if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x; if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y } return c }
-const raio = mp => { const c = caixa(mp); return 10 * Math.hypot(c.x1 - c.x0, c.y1 - c.y0) || 1 }
+const diagonal = mp => { const c = caixa(mp); return Math.hypot(c.x1 - c.x0, c.y1 - c.y0) }
+const raioGraus = g => 10 * diagonal(partes(g)) || 1e-3   // semiplano que cobre o fragmento com folga
 const VETOR = { 'norte-sul': [0, -1], 'leste-oeste': [1, 0] }
 
 // reta (em metros) perpendicular ao avanço d, na posição t, cobrindo a caixa
@@ -122,23 +82,24 @@ function retaEm(d, t, mp) {
   const px = cx + tx * m, py = cy + ty * m
   return { a: [px - tx * diag, py - ty * diag], b: [px + tx * diag, py + ty * diag] }
 }
-const xyCorte = (c, fuso) => ({ a: paraUTM(c.a[0], c.a[1], fuso), b: paraUTM(c.b[0], c.b[1], fuso) })
-const lngLat = (p, fuso) => deUTM(p[0], p[1], fuso)
+// o corte é a reta lng/lat pelas duas pontas posicionadas em metros
+const pontas = (a, b, fuso) => ({ a: deUTM(a[0], a[1], fuso), b: deUTM(b[0], b[1], fuso) })
 
 export function cortarPorArea(frag, alvosHa, eixo) {
   const pl = plano(frag); if (!pl) return { pecas: [], cortes: [] }
-  const mp = pl.xy(frag), R = raio(mp), d = VETOR[eixo]
+  const d = VETOR[eixo]
   if (!d) throw new Error(`eixo inválido: ${eixo}`)
+  const mp = pl.xy(frag), poli = partes(frag), R = raioGraus(frag)
   const proj = mp.flatMap(p => p[0]).map(([x, y]) => x * d[0] + y * d[1])
   const min = proj.reduce((m, v) => (v < m ? v : m), Infinity), max = proj.reduce((m, v) => (v > m ? v : m), -Infinity)
-  const areaAte = t => { const r = retaEm(d, t, mp); return areaMultiHa(polygonClipping.intersection(mp, semiplano(r.a, r.b, R))) }
+  const corteEm = t => { const r = retaEm(d, t, mp); return pontas(r.a, r.b, pl.fuso) }
+  const areaAte = t => { const c = corteEm(t); return haMulti(polygonClipping.intersection(poli, semiplano(c.a, c.b, R)), pl.fuso) }
   const cortes = []; let acum = 0
   for (const alvo of alvosHa) {
     acum += alvo
     let lo = min, hi = max
     for (let i = 0; i < 40; i++) { const t = (lo + hi) / 2; if (areaAte(t) < acum) lo = t; else hi = t }
-    const r = retaEm(d, (lo + hi) / 2, mp)
-    cortes.push({ a: lngLat(r.a, pl.fuso), b: lngLat(r.b, pl.fuso) })
+    cortes.push(corteEm((lo + hi) / 2))
   }
   return { pecas: aplicarCortes(frag, cortes), cortes }
 }
@@ -146,9 +107,9 @@ export function cortarPorArea(frag, alvosHa, eixo) {
 // peça k = resto ∩ semiplano à esquerda do corte k; a última peça é o resto
 export function aplicarCortes(frag, cortes) {
   const pl = plano(frag); if (!pl) return []
-  let resto = pl.xy(frag); const R = raio(resto), pecas = []
+  let resto = partes(frag); const R = raioGraus(frag), pecas = []
   for (const c of cortes) {
-    const { a, b } = xyCorte(c, pl.fuso), s = semiplano(a, b, R)
+    const s = semiplano(c.a, c.b, R)
     pecas.push(final(polygonClipping.intersection(resto, s), pl.fuso))
     resto = polygonClipping.difference(resto, s)
   }
@@ -156,18 +117,18 @@ export function aplicarCortes(frag, cortes) {
   return pecas
 }
 
-// mantém o ângulo do corte k e desliza a reta até a peça k ter alvoHa
+// mantém o ângulo do corte k (em metros) e desliza a reta até a peça k ter alvoHa
 export function ajustarCorte(frag, cortes, k, alvoHa) {
   const pl = plano(frag); if (!pl || !cortes?.[k]) return null
-  let resto = pl.xy(frag); const R = raio(resto)
-  for (let i = 0; i < k; i++) { const { a, b } = xyCorte(cortes[i], pl.fuso); resto = polygonClipping.difference(resto, semiplano(a, b, R)) }
-  const { a, b } = xyCorte(cortes[k], pl.fuso), L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L
-  const desloca = s => [[a[0] + nx * s, a[1] + ny * s], [b[0] + nx * s, b[1] + ny * s]]
-  const areaCom = s => { const [p, q] = desloca(s); return areaMultiHa(polygonClipping.intersection(resto, semiplano(p, q, R))) }
-  let lo = -R / 10, hi = R / 10   // mover a reta para a esquerda (s > 0) diminui a peça à esquerda
+  let resto = partes(frag); const R = raioGraus(frag), Rm = diagonal(pl.xy(frag)) || 1
+  for (let i = 0; i < k; i++) resto = polygonClipping.difference(resto, semiplano(cortes[i].a, cortes[i].b, R))
+  const a = paraUTM(cortes[k].a[0], cortes[k].a[1], pl.fuso), b = paraUTM(cortes[k].b[0], cortes[k].b[1], pl.fuso)
+  const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L
+  const desloca = s => pontas([a[0] + nx * s, a[1] + ny * s], [b[0] + nx * s, b[1] + ny * s], pl.fuso)
+  const areaCom = s => { const c = desloca(s); return haMulti(polygonClipping.intersection(resto, semiplano(c.a, c.b, R)), pl.fuso) }
+  let lo = -Rm, hi = Rm   // mover a reta para a esquerda (s > 0) diminui a peça à esquerda
   for (let i = 0; i < 40; i++) { const s = (lo + hi) / 2; if (areaCom(s) > alvoHa) lo = s; else hi = s }
-  const [p, q] = desloca((lo + hi) / 2)
-  return { a: lngLat(p, pl.fuso), b: lngLat(q, pl.fuso) }
+  return desloca((lo + hi) / 2)
 }
 
 // ---------------------------------------------------------------------------------------------

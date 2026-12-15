@@ -384,14 +384,21 @@ test('entrada torta é normalizada; falha num item só tira aquele item, com avi
   const d = montar({ pendentes: [{ id: 7, matriculas: '123', areaAlvoHa: '20', extra: 'ignorado' }] }), p = peca(d, 'mat:7')
   assert.ok(p, 'a pendente virou peça'); assert.deepEqual(p.matriculas, ['123']); assert.ok(proximo(p.areaNoCarHa, 20, 0.1))
   assert.deepEqual(d.erros, [])
-  // parcela cujo recorte lança (coordenadas absurdas): sai com aviso; o resto da divisão é montado
-  const ruim = { id: 'px', mats: ['9'], cns: '', nome: 'Torta', geom: retangulo(1e300, 1e300, 2e300, 2e300) }
-  const d2 = montar({ sigef: [ruim, SIGEF_OESTE], pendentes: [pend('a', '1', 20)] })
+  // parcela com coordenadas absurdas: não cruza o CAR, sai com aviso; o resto da divisão é montado
+  const absurda = { id: 'px', mats: ['9'], cns: '', nome: 'Torta', geom: retangulo(1e300, 1e300, 2e300, 2e300) }
+  // parcela cujo desenho falha ao ser lido (como um desenho da base que não decodifica) e certidão com vértice nulo:
+  // cada uma sai sozinha, com aviso na tela e a mensagem técnica em `erros`
+  const quebrada = { id: 'pq', mats: ['8'], cns: '', nome: 'Quebrada', geom: { type: 'Polygon', get coordinates() { throw new Error('desenho ilegível na base') } } }
+  const certidaoRuim = pend('c', '7', 10, { perimetro: { sistema: 'SIRGAS 2000', vertices: [null, { nome: 'P2', lat: -28.305, lng: -54.262 }] } })
+  const d2 = montar({ sigef: [absurda, quebrada, SIGEF_OESTE], pendentes: [pend('a', '1', 20), certidaoRuim] })
   assert.ok(peca(d2, 'sigef:p1') && peca(d2, 'mat:a'), 'o resto foi montado')
-  assert.equal(peca(d2, 'sigef:px'), undefined)
+  assert.equal(peca(d2, 'sigef:px'), undefined); assert.equal(peca(d2, 'sigef:pq'), undefined)
   assert.ok(d2.avisos.some(x => /Torta/.test(x) && /de fora/.test(x)), d2.avisos.join(' | '))
-  assert.ok(d2.erros.length >= 1 && d2.erros.some(x => /px/.test(x)), JSON.stringify(d2.erros))
-  assert.ok(!d2.avisos.some(x => /degenerate/.test(x)), 'mensagem técnica não vai para a tela')
+  assert.ok(d2.avisos.some(x => /Quebrada/.test(x) && /de fora/.test(x)), d2.avisos.join(' | '))
+  assert.equal(peca(d2, 'mat:c').origem, 'proposta', 'a certidão ruim entra na proposta')
+  assert.ok(d2.avisos.some(x => /coordenadas da certidão da matrícula 7/.test(x)), d2.avisos.join(' | '))
+  assert.ok(d2.erros.some(x => /pq/.test(x) && /ilegível/.test(x)) && d2.erros.some(x => /certidão c/.test(x)), JSON.stringify(d2.erros))
+  assert.ok(!d2.avisos.some(x => /ilegível|TypeError|null/.test(x)), 'mensagem técnica não vai para a tela')
   conferirInvariantes(d2)
 })
 
@@ -457,4 +464,19 @@ test('entrada torta não escapa: confrontações em texto e área "1.234,5"', ()
   assert.ok(peca(d, 'mat:a') && peca(d, 'mat:b')); assert.deepEqual(d.erros, [])
   const d2 = montar({ sigef: [], pendentes: [{ id: 'c', matriculas: ['3'], areaAlvoHa: '1.234,5' }] })
   assert.ok(d2.avisos.some(x => /1\.234,5 ha/.test(x) && /faltam/.test(x)), d2.avisos.join(' | '))
+})
+
+test('[foco] sem cabelo em borda comum longa: CAR − SIGEF que divide os cantos oeste (1,95 a 4,9 km)', () => {
+  for (const [lado, frac] of [[0.02, 0.5], [0.02, 0.9], [0.025, 0.5], [0.03, 0.5], [0.035, 0.5], [0.05, 0.5]]) {
+    const y0 = -28.31, y1 = y0 + lado, xs = -54.27 + lado * frac, xc = -54.27 + lado, rot = `${(lado * 97.7).toFixed(2)} km, SIGEF até ${frac}`
+    const car = retangulo(-54.27, y0, xc, y1), sig = retangulo(-54.27, y0, xs, y1)
+    const livre = tirar(car, sig)
+    assert.equal(livre.type, 'Polygon', rot); assert.equal(livre.coordinates[0].length, 5, `${rot}: ${JSON.stringify(livre.coordinates)}`)
+    for (const [x, y] of livre.coordinates[0]) assert.ok((x === xs || x === xc) && (y === y0 || y === y1), `${rot}: vértice fora das linhas comuns ${x} ${y}`)
+    const d = montarDivisao({ car: { ...CAR, geom: car }, sigef: [{ id: 's', mats: ['1'], cns: '', nome: 'S', geom: sig }], pendentes: [pend('x', '2', 5), pend('y', '3', 5)], ordem: null, achar: null })
+    const v = d.fragmentos[0].vizinhos
+    assert.deepEqual([v.norte, v.sul, v.oeste], [[], [], ['matrícula 1 (neste CAR)']], `${rot}: ${JSON.stringify(v)}`)
+    for (const p of d.pecas.filter(q => q.origem === 'proposta')) assert.ok(perimetro(p.geomMatricula).vertices <= 5, `${rot}: ${p.id} com lado falso`)
+    conferirInvariantes(d)
+  }
 })
