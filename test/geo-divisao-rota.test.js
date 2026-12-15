@@ -9,7 +9,7 @@ import { createStore } from '../server/store.js'
 import { createGeoIntel } from '../server/geo-inteligencia.js'
 import { domainError } from '../server/rules.js'
 import { CLASSES_MB } from '../server/geo-mapbiomas.js'
-import { areaHaGeom, recortar, unir, SISTEMA_ORDEM } from '../server/geo-divisao.js'
+import { areaHaGeom, recortar, unir, tirar, SISTEMA_ORDEM } from '../server/geo-divisao.js'
 import { SISTEMA_MATRICULA } from '../server/geo-matricula.js'
 import { SISTEMA_PERIMETRO, paraSirgas } from '../server/geo-perimetro.js'
 import { paraUTM } from '../server/geo-exportar.js'
@@ -20,6 +20,7 @@ const q = (x, y, d) => ({ type: 'Polygon', coordinates: [[[x, y], [x, y + d], [x
 const ret = (x0, y0, x1, y1) => ({ type: 'Polygon', coordinates: [[[x0, y0], [x0, y1], [x1, y1], [x1, y0], [x0, y0]]] })
 const CAR_A = q(-54.27, -28.31, 0.01)
 const OESTE = ret(-54.27, -28.31, -54.265, -28.30)
+const PARCELA_X1 = ret(-54.054, -28.31, -54.045, -28.30)
 const LACO = { type: 'Polygon', coordinates: [[[-54.11, -28.31], [-54.10, -28.30], [-54.10, -28.31], [-54.11, -28.30], [-54.11, -28.31]]] }
 const caixa = g => { const pts = (g.type === 'Polygon' ? [g.coordinates] : g.coordinates).flatMap(p => p[0]), xs = pts.map(p => p[0]), ys = pts.map(p => p[1]); return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] }
 const registro = (o, geom) => { const b = caixa(geom); return `${JSON.stringify({ mun: '4317509', a: Math.round(areaHaGeom(geom) * 100) / 100, c: [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], b, ...o })}\t${JSON.stringify(geom)}` }
@@ -39,7 +40,10 @@ function escreverBase(dir, { carA = CAR_A } = {}) {
     registro({ id: 'CAR:S', f: 'CAR', car: 'RS-4317509-S', nome: 'Fazenda Separar' }, q(-54.15, -28.31, 0.01)),
     // CNS em lista, como a base guarda o de parcela com várias matrículas
     registro({ id: 'SIGEF:S1', f: 'SIGEF', parcela: 'S1', mat: '6001, 6002', cns: '09.961-4;09.961-4', nome: 'Duas matrículas', lk: 'CAR:S' }, ret(-54.15, -28.31, -54.145, -28.30)),
-    registro({ id: 'SIGEF:SOLTA', f: 'SIGEF', parcela: 'SOLTA', mat: '9001', cns: '1', nome: 'Sem CAR' }, q(-54.0, -28.0, 0.005))
+    registro({ id: 'SIGEF:SOLTA', f: 'SIGEF', parcela: 'SOLTA', mat: '9001', cns: '1', nome: 'Sem CAR' }, q(-54.0, -28.0, 0.005)),
+    // CAR X: a parcela X1 (duas matrículas) passa ~44% para fora dele, a oeste
+    registro({ id: 'CAR:X', f: 'CAR', car: 'RS-4317509-X', nome: 'Fazenda Borda' }, q(-54.05, -28.31, 0.01)),
+    registro({ id: 'SIGEF:X1', f: 'SIGEF', parcela: 'X1', mat: '7001, 7002', cns: '09.961-4', nome: 'Passa do CAR', lk: 'CAR:X' }, PARCELA_X1)
   ].join('\n')))
 }
 // MapBiomas de teste (blocos de 30 m): oeste de -54.265 = mata; leste = soja, e arroz ao sul de -28.307
@@ -487,4 +491,29 @@ test('[foco] certidão em UTM SAD 69: cai no lugar, sai certa; PUT refaz o datum
   const nota = 'Coordenadas da certidão em SAD 69 convertidas para SIRGAS 2000 (IBGE, R.PR 1/2005).'
   const html = String((await chamar('GET', '/api/geo/divisao/CAR%3AA/memorial?formato=html')).raw), txt = String((await chamar('GET', '/api/geo/divisao/CAR%3AA/memorial?formato=txt')).raw)
   assert.equal(html.split(nota).length - 1, 1, 'só no memorial da certidão'); assert.equal(txt.split(nota).length - 1, 1)
+})
+
+test('[foco] Separar parcela SIGEF que passa para fora do CAR: o motivo com a área de fora volta do servidor no PUT e nos cortes', async () => {
+  const { chamar } = await preparar()
+  const fora = Math.round(areaHaGeom(tirar(PARCELA_X1, q(-54.05, -28.31, 0.01))) * 1e4) / 1e4
+  const motivo = `A parcela SIGEF passa ${fora.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ha para fora deste CAR; este memorial descreve só a parte dentro dele, e a borda do CAR não é certificada.`
+  const d = (await chamar('POST', '/api/geo/divisao/CAR%3AX/propor', { pendentes: [{ id: 's', matricula: '7001', areaHa: 20, dentroDe: 'sigef:X1' }] })).body.divisao
+  const confere = (dv, rotulo) => {
+    for (const id of ['mat:s', 'sigef:X1:resto']) {
+      const p = peca(dv, id)
+      assert.ok(p, `${rotulo}: ${dv.pecas.map(x => x.id).join(' ')}`); assert.equal(p.conferir, true)
+      assert.equal(p.motivos.filter(m => /para fora deste CAR/.test(m)).length, 1, `${rotulo} ${id}: ${p.motivos.join(' | ')}`); assert.ok(p.motivos.includes(motivo), `${rotulo} ${id}: ${p.motivos.join(' | ')}`)
+      assert.equal(p.parcelaForaDoCarHa, fora, `${rotulo} ${id}`)
+    }
+    assert.equal(peca(dv, 'sigef:X1:resto').foraDoCarHa, 0, 'o resto segue recortado ao CAR'); conferirInvariantes(dv)
+  }
+  confere(d, 'propor')
+  // a tela tira o motivo e o campo, ou inventa outro número: o servidor refaz
+  const troca = { ...d, pecas: d.pecas.map(p => ({ ...p, parcelaForaDoCarHa: 1, motivos: p.id === 'mat:s' ? ['A parcela SIGEF passa 1,00 ha para fora deste CAR; inventado.'] : [] })) }
+  const s = (await chamar('PUT', '/api/geo/divisao/CAR%3AX', { divisao: troca })).body.divisao
+  confere(s, 'PUT')
+  const k = s.fragmentos.findIndex(x => x.separadaDe === 'sigef:X1'), c0 = s.fragmentos[k].cortes[0], desl = p => [p[0], p[1] + 0.0005]
+  confere((await chamar('POST', '/api/geo/divisao/CAR%3AX/cortes', { divisao: s, cortes: [{ fragmento: k, k: 0, a: desl(c0.a), b: desl(c0.b) }] })).body.divisao, 'cortes')
+  const html = String((await chamar('GET', '/api/geo/divisao/CAR%3AX/memorial?formato=html')).raw)
+  assert.equal(html.split(motivo).length - 1, 2, 'no memorial do resto e no da parte separada'); assert.match(html, /borda do CAR onde ela passa para fora/)
 })

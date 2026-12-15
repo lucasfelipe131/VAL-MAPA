@@ -7,7 +7,7 @@
 // sobrepostas → 422, nada salvo). Mensagens técnicas (erros de recorte, falha da IA) vão para o log, nunca para a tela.
 import { createHash } from 'node:crypto'
 import Anthropic from '@anthropic-ai/sdk'
-import { montarDivisao, pedidoOrdem, validarOrdem, createOrdenadorIA, aplicarCortes, ajustarCorte, areaHaGeom, recortar, tirar, unir, confrontantesDaPeca, impressaoDivisao, coordenadasDaCertidao, outroCartorio, cnsTexto } from './geo-divisao.js'
+import { montarDivisao, pedidoOrdem, validarOrdem, createOrdenadorIA, aplicarCortes, ajustarCorte, areaHaGeom, recortar, tirar, unir, confrontantesDaPeca, impressaoDivisao, coordenadasDaCertidao, outroCartorio, cnsTexto, motivoParcelaFora, MOTIVO_PARCELA_FORA } from './geo-divisao.js'
 import { memoriaisCarHtml, memoriaisCarZip, memoriaisCarTxt } from './geo-memorial-car.js'
 import { usoMapBiomas, resumoAgricola, talhoesAgricultaveis, LAVOURA_MB, AGRICULTAVEL_MB } from './geo-mapbiomas.js'
 import { perimetro, listaMatriculas } from './geo-exportar.js'
@@ -246,7 +246,7 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
     return { car: null, pecas, fragmentos, livre: null, avisos, ordem }
   }
   // quanto da parcela SIGEF (o desenho certificado, consertado para medir) fica fora do CAR: só da base, guardado
-  const foraDaParcela = (ctx, id) => { const s = ctx.sigef.find(x => x.id === id); return (s.foraHa ??= r4(areaHaGeom(tirar(consertado(s.geom), ctx.geom)))) }
+  const foraDaParcela = (ctx, id) => { const s = ctx.sigef.find(x => x.id === id); return s ? (s.foraHa ??= r4(areaHaGeom(tirar(consertado(s.geom), ctx.geom)))) : 0 }
   // Uma peça só sai certa se o servidor a refez agora: a SIGEF inteira a partir do rascunho (a base), a certidão a partir
   // da leitura guardada, com a mesma conferência da montagem (coordenadasDaCertidao). Parte separada de parcela SIGEF
   // tem de caber nela e sai a conferir; o resto que veio da tela é proposta ou desenhada, a conferir. Donos só da
@@ -339,7 +339,12 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
       p.areaMatriculaHa = solta ? p.areaNoCarHa : r4(areaHaGeom(calculo))
       p.foraDoCarHa = solta ? 0 : p.origem === 'sigef' ? foraDaParcela(ctx, p.parcelaId) : r4(areaHaGeom(tirar(calculo, ctx.geom)))
       if (solta || p.separadaDe) p.conferir = true
+      // parcela separada que passa para fora do CAR: o motivo (com a área de fora) e o campo saem da base, nunca da tela;
+      // a parte que vem da certidão não leva (o desenho dela é o da certidão, veja motivoParcelaFora)
+      p.motivos = p.motivos.filter(m => !MOTIVO_PARCELA_FORA.test(m)); delete p.parcelaForaDoCarHa
       if (p.conferir && !p.motivos.length) p.motivos = [MOTIVO_CONFERIR]
+      const foraParcela = p.separadaDe && p.origem !== 'certidao' ? foraDaParcela(ctx, String(p.separadaDe).replace(/^sigef:/, '')) : 0
+      if (foraParcela > LASCA_HA) { p.motivos.push(motivoParcelaFora(foraParcela)); p.parcelaForaDoCarHa = foraParcela }
     }
     const ocupado = d.pecas.map(p => p.geomNoCar), livre = ocupado.length ? tirar(ctx.geom, ...ocupado) : ctx.geom
     d.livre = { geom: livre, areaHa: r4(areaHaGeom(livre)) }
