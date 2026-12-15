@@ -517,3 +517,20 @@ test('[foco] Separar parcela SIGEF que passa para fora do CAR: o motivo com a á
   const html = String((await chamar('GET', '/api/geo/divisao/CAR%3AX/memorial?formato=html')).raw)
   assert.equal(html.split(motivo).length - 1, 2, 'no memorial do resto e no da parte separada'); assert.match(html, /borda do CAR onde ela passa para fora/)
 })
+
+test('a divisão salva vem do banco pelo CAR (findBy), sem ler a tabela de divisões inteira, no GET, no PUT e no memorial', async () => {
+  const st = createStore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'geo-div-loja-')) }); await st.migrate()
+  await st.insert('divisoes', { carId: 'CAR:OUTRO', car: 'X', divisao: { pecas: [] }, impressao: 'x', salvoEm: '2026-12-01T00:00:00Z' })
+  const lidas = [], buscas = []
+  const espia = new Proxy(st, { get: (alvo, k) => (k === 'all' ? async n => { lidas.push(n); return alvo.all(n) } : k === 'findBy' ? async (...a) => { buscas.push(a); return alvo.findBy(...a) } : alvo[k]) })
+  const { chamar } = await preparar({}, espia)
+  const d = (await chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS)).body.divisao
+  assert.equal((await chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: d })).body.salva, true)
+  assert.equal((await chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: d })).body.salva, true)
+  assert.equal((await st.findBy('divisoes', 'carId', 'CAR:A')).length, 1, 'salvar de novo substitui')
+  const g = (await chamar('GET', '/api/geo/divisao/CAR%3AA')).body
+  assert.equal(g.salva, true); assert.deepEqual(g.divisao.pecas.map(p => p.id).sort(), d.pecas.map(p => p.id).sort())
+  assert.equal((await chamar('GET', '/api/geo/divisao/CAR%3AA/memorial?formato=html')).status, 200)
+  assert.equal(lidas.filter(n => n === 'divisoes').length, 0, `leu a tabela inteira: ${lidas.join(', ')}`)
+  assert.ok(buscas.length >= 4 && buscas.every(([n, campo, v]) => n === 'divisoes' && campo === 'carId' && v === 'CAR:A'), JSON.stringify(buscas))
+})

@@ -121,7 +121,9 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
   // --- leituras de certidão ---------------------------------------------------------------------------------------
   // o id vem da tela: só vai ao banco se tiver a forma de um id (no PostgreSQL, outro texto derrubaria a consulta)
   const leitura = async id => (UUID.test(String(id || '')) ? store.get('matriculas', String(id)) : null)
-  // ligadas ao CAR: lidas a partir dele ou de uma parcela dele, ou que acharam o CAR ou uma parcela dele na base
+  // ligadas ao CAR: lidas a partir dele ou de uma parcela dele, ou que acharam o CAR ou uma parcela dele na base. Lê as
+  // leituras todas: a ligação pela base fica em imoveis[] (lista de imóveis achados pela matrícula, de leitura mandada
+  // de outro lugar), que data->>campo não alcança
   async function leiturasDe(ctx) {
     const ids = new Set([ctx.r.id, ...(ctx.r.parcelas || []), ...ctx.sigef.map(s => s.registro.id)])
     return (await store.all('matriculas')).filter(m => ids.has(m.imovelId) || m.imoveis?.some(x => ids.has(x.id)))
@@ -207,7 +209,8 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
       baseMudou: Boolean(salvo) && salvo.impressao !== ctx.impressao, leituras: await leiturasDe(ctx), iaDisponivel: Boolean(leitor.status().disponivel)
     }
   }
-  const salvaDe = async carId => (await store.all('divisoes')).filter(x => x.carId === carId).sort((a, c) => String(c.salvoEm).localeCompare(String(a.salvoEm)))[0] || null
+  // só as divisões deste CAR (uma, normalmente): a tabela guarda os desenhos de todos os CAR divididos
+  const salvaDe = async carId => (await store.findBy('divisoes', 'carId', carId)).sort((a, c) => String(c.salvoEm).localeCompare(String(a.salvoEm)))[0] || null
 
   // --- divisão que volta da tela: só os campos conhecidos, cada um no tipo certo -------------------------------------
   function pecaDoCliente(p) {
