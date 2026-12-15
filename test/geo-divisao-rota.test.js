@@ -9,7 +9,7 @@ import { createStore } from '../server/store.js'
 import { createGeoIntel } from '../server/geo-inteligencia.js'
 import { domainError } from '../server/rules.js'
 import { CLASSES_MB } from '../server/geo-mapbiomas.js'
-import { areaHaGeom, recortar, SISTEMA_ORDEM } from '../server/geo-divisao.js'
+import { areaHaGeom, recortar, unir, SISTEMA_ORDEM } from '../server/geo-divisao.js'
 import { SISTEMA_MATRICULA } from '../server/geo-matricula.js'
 import { SISTEMA_PERIMETRO } from '../server/geo-perimetro.js'
 
@@ -69,7 +69,7 @@ function iaFalsa() {
   const modo = { ordem: 'ok', perimetro: 'ok' }, pedidos = []
   const cliente = clienteFalso(params => {
     if (params.system === SISTEMA_MATRICULA) return ok(LAUDO)
-    if (params.system === SISTEMA_PERIMETRO) { if (modo.perimetro === 'erro') throw new Error('caiu a conexão (perímetro)'); return ok(PERIMETRO) }
+    if (params.system === SISTEMA_PERIMETRO) { if (modo.perimetro === 'erro') throw new Error('caiu a conexão (perímetro)'); return ok(modo.perimetro === 'semDatum' ? { ...PERIMETRO, sistema: '' } : PERIMETRO) }
     if (params.system === SISTEMA_ORDEM) {
       if (modo.ordem === 'erro') throw new Error('caiu a conexão (ordem)')
       // a "IA" inverte a ordem da lista que recebeu; inválida = cita uma matrícula que não existe
@@ -253,8 +253,8 @@ test('PUT salva (áreas e "a conferir" refeitos no servidor); GET traz salva; a 
   await assert.rejects(chamar('DELETE', '/api/geo/divisao/CAR%3AA'), e => e.statusCode === 404)
 })
 
-test('[foco] PUT com peça fora do CAR, peças sobrepostas ou proposta que se diz SIGEF → 422, nada salvo', async () => {
-  const { chamar, store } = await preparar()
+test('[foco] PUT com peça fora do CAR, peças sobrepostas, SIGEF ou certidão adulteradas → 422 ou refeitas pelo servidor', async () => {
+  const { chamar, store, geo, ia } = await preparar()
   const d = (await chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS)).body.divisao
   const troca = (id, mudar) => ({ ...d, pecas: d.pecas.map(p => (p.id === id ? { ...p, ...mudar(p) } : p)) })
   await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: troca('mat:a', p => ({ geomNoCar: deslocar(p.geomNoCar, 0.004, 0) })) }), erro422(/fora do contorno do CAR/))
@@ -263,7 +263,54 @@ test('[foco] PUT com peça fora do CAR, peças sobrepostas ou proposta que se di
   await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: troca('mat:a', () => ({ geomNoCar: { type: 'Polygon', coordinates: [[[0, 0], ['x', 1]]] } })) }), erro422(/desenho/))
   await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: troca('mat:a', () => ({ origem: 'inventada' })) }), e => e.statusCode === 422)
   await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AA', {}), e => e.statusCode === 422)
+  // SIGEF: a parcela P1 partida em duas peças "certas" com matrículas inventadas → 422
+  const s = peca(d, 'sigef:P1'), norte = recortar(s.geomNoCar, ret(-54.27, -28.305, -54.265, -28.30)), sul = recortar(s.geomNoCar, ret(-54.27, -28.31, -54.265, -28.305))
+  const partida = { ...d, pecas: [...d.pecas.filter(p => p.id !== 'sigef:P1'), { ...s, matriculas: ['9999'], geomNoCar: norte }, { ...s, id: 'sigef:P1b', matriculas: ['8888'], geomNoCar: sul }] }
+  await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: partida }), erro422(/parcela SIGEF P1 aparece em mais de uma peça/))
+  // ...ou encolhida para dar a parte sul a uma proposta: a peça SIGEF volta inteira (da base) e a proposta passa a se sobrepor
+  const tomada = { ...d, pecas: d.pecas.map(p => (p.id === 'sigef:P1' ? { ...p, geomNoCar: norte } : p.id === 'mat:a' ? { ...p, geomNoCar: unir(p.geomNoCar, sul) } : p)) }
+  await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: tomada }), erro422(/se sobrepõem/))
+  // parte separada de uma parcela SIGEF que sai dela (ainda dentro do CAR) → 422
+  const ds = (await chamar('POST', '/api/geo/divisao/CAR%3AS/propor', { pendentes: [{ id: 's', matricula: '6001', areaHa: 10, dentroDe: 'sigef:S1' }] })).body.divisao
+  const saiu = { ...ds, pecas: ds.pecas.map(p => (p.id === 'mat:s' ? { ...p, conferir: false, geomNoCar: deslocar(p.geomNoCar, 0.005, 0) } : p)) }
+  await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AS', { divisao: saiu }), erro422(/fora da parcela SIGEF/))
   assert.equal((await store.all('divisoes')).length, 0, 'nada salvo')
+  // SIGEF renomeada e encolhida, sem ninguém na parte tirada: salva, mas com o número, o nome e a parte no CAR da base
+  const renomeada = { ...d, pecas: d.pecas.map(p => (p.id === 'sigef:P1' ? { ...p, matriculas: ['9999'], nome: 'Inventada', cns: '0', geomNoCar: norte, proprietarios: [{ nome: 'Fulano Inventado' }] } : p.id === 'mat:a' ? { ...p, proprietarios: ['Beltrano Inventado'] } : p)) }
+  const salva = (await chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: renomeada })).body.divisao, sp = peca(salva, 'sigef:P1')
+  assert.equal(peca(salva, 'mat:a').proprietarios, undefined, 'donos só da leitura guardada')
+  assert.deepEqual(sp.matriculas, ['1001']); assert.equal(sp.nome, 'Granja Oeste'); assert.equal(sp.cns, '09.961-4'); assert.equal(sp.conferir, false); assert.equal(sp.proprietarios, undefined)
+  assert.ok(proximo(sp.areaNoCarHa, areaHaGeom(OESTE), 0.01), String(sp.areaNoCarHa))
+  assert.doesNotMatch(String((await chamar('GET', '/api/geo/divisao/CAR%3AA/memorial?formato=html')).raw), /9\.999|Inventad/)
+  // partes separadas salvam sempre a conferir, diga o cliente o que disser
+  const sep = (await chamar('PUT', '/api/geo/divisao/CAR%3AS', { divisao: { ...ds, pecas: ds.pecas.map(p => ({ ...p, conferir: false, motivos: [] })) } })).body.divisao
+  assert.equal(peca(sep, 'mat:s').conferir, true); assert.equal(peca(sep, 'sigef:S1:resto').conferir, true)
+  // certidão sem sistema geodésico (a conferir): o cliente tira o "a conferir", troca o número e o dono e põe um desenho
+  // de 5 mil ha fora do CAR. O servidor refaz a peça pela leitura guardada.
+  ia.modo.perimetro = 'semDatum'
+  const env = await chamar('POST', '/api/geo/matriculas', { imovelId: 'CAR:A', divisao: true, arquivos: [{ nome: 'm.pdf', dados: Buffer.from('%PDF-1.4 t').toString('base64') }] })
+  await geo.aguardarMatricula(env.body.id)
+  const dc = (await chamar('POST', '/api/geo/divisao/CAR%3AA/propor', { pendentes: [{ id: 'c', leituraId: env.body.id }, { id: 'b', matricula: '2002', areaHa: 15 }] })).body.divisao
+  const c0 = peca(dc, 'mat:c')
+  assert.equal(c0.origem, 'certidao'); assert.equal(c0.conferir, true); assert.ok(c0.motivos.some(m => /sistema/.test(m)), c0.motivos.join(' | '))
+  const trocaC = mudar => ({ ...dc, pecas: dc.pecas.map(p => (p.id === 'mat:c' ? { ...p, ...mudar(p) } : p)) })
+  const longe = ret(-54.30, -28.40, -54.20, -28.35)
+  const adulterada = trocaC(p => ({ conferir: false, motivos: [], matriculas: ['7777'], proprietarios: [{ nome: 'Fulano Inventado' }], geomMatricula: longe, geomNoCar: unir(p.geomNoCar, ret(-54.265, -28.306, -54.26, -28.3055)) }))
+  for (const [rota, corpo] of [['cortes', { divisao: adulterada, cortes: [], ajustar: { fragmento: 0, k: 0 } }], ['', { divisao: adulterada }]]) {
+    const r = await chamar(rota ? 'POST' : 'PUT', `/api/geo/divisao/CAR%3AA${rota ? `/${rota}` : ''}`, corpo), c = peca(r.body.divisao, 'mat:c')
+    assert.equal(c.origem, 'certidao', rota); assert.equal(c.conferir, true, rota); assert.ok(c.motivos.some(m => /sistema/.test(m)), c.motivos.join(' | '))
+    assert.deepEqual(c.matriculas, ['2.001']); assert.deepEqual(c.proprietarios.map(x => x.nome), ['Ana Teste Lima'])
+    assert.ok(proximo(c.areaMatriculaHa, AREA_CERTIDAO, 0.1), String(c.areaMatriculaHa)); assert.ok(proximo(c.areaNoCarHa, AREA_CERTIDAO, 0.1), String(c.areaNoCarHa))
+    conferirInvariantes(r.body.divisao)
+  }
+  assert.equal(peca((await store.all('divisoes')).find(x => x.carId === 'CAR:A').divisao, 'mat:c').conferir, true, 'o banco guarda a certidão a conferir')
+  // certidão sem a leitura → 422; com uma leitura sem coordenadas → entra como proposta, a conferir
+  await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: trocaC(() => ({ leituraId: undefined })) }), erro422(/leitura/))
+  ia.modo.perimetro = 'erro'
+  let env2
+  await comLog(async () => { env2 = await chamar('POST', '/api/geo/matriculas', { imovelId: 'CAR:A', divisao: true, arquivos: [{ nome: 'm2.pdf', dados: Buffer.from('%PDF-1.4 u').toString('base64') }] }); await geo.aguardarMatricula(env2.body.id) })
+  const sem = peca((await chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: trocaC(() => ({ conferir: false, motivos: [], leituraId: env2.body.id })) })).body.divisao, 'mat:c')
+  assert.equal(sem.origem, 'proposta'); assert.equal(sem.conferir, true); assert.ok(sem.motivos.some(m => /coordenadas/.test(m)), sem.motivos.join(' | '))
 })
 
 test('[foco] CAR com laço (borda cruzada): GET 200 com aviso, propor e memorial sem erro', async () => {

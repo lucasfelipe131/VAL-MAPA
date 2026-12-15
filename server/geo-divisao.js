@@ -337,6 +337,14 @@ function lerCoordenadas(p, contorno, onde, fusoPadrao) {
   return { geom: c.geom, lido: r.geom, area, motivos }   // lido: como saiu das coordenadas (vai ao memorial)
 }
 
+// a mesma conferência das coordenadas que a montagem faz, para o motor refazer a peça de certidão ao salvar: null sem
+// vértices, { recusa } quando não passa, ou { geom, lido, area, motivos }. carGeom = contorno do CAR já consertado;
+// dono = peça SIGEF inteira da qual a certidão é parte separada
+export function coordenadasDaCertidao(p, carGeom, dono = null) {
+  const r = lerCoordenadas(normalizarPendente({ ...p, id: texto(p?.id) || 'certidao' }), dono ? dono.geomNoCar : carGeom, dono ? 'a parcela SIGEF' : 'o CAR', fusoUTM(centroLng(carGeom)))
+  return r?.geom && dono ? { ...r, motivos: [motivoSeparada(dono.id), ...r.motivos] } : r
+}
+
 // áreas-alvo de um fragmento: sem área → parte igual do que sobra; soma ≥ fragmento → reduz na proporção e a última
 // fica com o resto (n − 1 alvos); soma menor → n alvos e o resto fica livre (em parcela SIGEF separada com todas as
 // matrículas dela presentes, a última sempre fica com o resto)
