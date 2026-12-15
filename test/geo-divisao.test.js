@@ -207,6 +207,25 @@ test('[foco] matrícula de mesmo número e outro cartório (CNS) não se liga à
   // sem CNS de um dos lados, vale o número
   const d2 = montar({ pendentes: [pend('o', '1001', 20, { cns: '', leituraId: 'L8' })] })
   assert.equal(peca(d2, 'mat:o'), undefined); assert.equal(peca(d2, 'sigef:p1').leituraId, 'L8')
+  // a base guarda o CNS de parcela com várias matrículas em lista ("10.037-0;10.037-0"): basta um em comum
+  const lista = { ...SIGEF_OESTE, cns: '01.234-5;01.234-5' }
+  const d3 = montar({ sigef: [lista], pendentes: [pend('o', '1001', 20, { cns: '01.234-5', leituraId: 'L7' })] })
+  assert.equal(peca(d3, 'mat:o'), undefined); assert.equal(peca(d3, 'sigef:p1').leituraId, 'L7'); assert.ok(!d3.avisos.some(x => /outro cartório/.test(x)), d3.avisos.join(' | '))
+  const d4 = montar({ sigef: [lista], pendentes: [pend('o', '1001', 20, { cns: '11.111-1' })] })
+  assert.ok(peca(d4, 'mat:o')); assert.ok(d4.avisos.some(x => /^A matrícula 1001 é de outro cartório \(CNS 11\.111-1\) que a parcela SIGEF p1 \(CNS 01\.234-5\)/.test(x)), d4.avisos.join(' | '))
+  // duas matrículas na mesma pendente: concordância no plural
+  const d5 = montar({ sigef: [{ ...SIGEF_OESTE, mats: ['1001', '1002'] }], pendentes: [pend('o', '1001', 20, { matriculas: ['1001', '1002'], cns: '11.111-1' })] })
+  assert.ok(d5.avisos.some(x => /^As matrículas 1001 e 1002 são de outro cartório/.test(x)), d5.avisos.join(' | '))
+})
+
+test('Separar em que nenhuma matrícula ficou com área: a parcela SIGEF fica inteira (certa), sem resto, com aviso', () => {
+  const s = { ...SIGEF_OESTE, mats: ['1001', '1002'] }
+  const d = montar({ sigef: [s], pendentes: [pend('x', '7001', 0.004, { dentroDe: 'sigef:p1' }), pend('y', '7002', 0.004, { dentroDe: 'sigef:p1' })] })
+  const p1 = peca(d, 'sigef:p1')
+  assert.ok(p1, d.pecas.map(p => p.id).join(' ')); assert.equal(p1.conferir, false); assert.equal(peca(d, 'sigef:p1:resto'), undefined)
+  assert.ok(d.avisos.some(x => /nenhuma matrícula/i.test(x) && /inteira/.test(x)), d.avisos.join(' | '))
+  assert.ok(d.fragmentos.filter(f => f.separadaDe === 'sigef:p1').every(f => !f.cortes.length), 'sem corte para arrastar num pedaço que não foi separado')
+  conferirInvariantes(d)
 })
 
 test('pendente sem área divide o que sobra em partes iguais; matrícula já no SIGEF não vira outra peça', () => {

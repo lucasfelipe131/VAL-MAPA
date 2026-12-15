@@ -157,7 +157,12 @@ const r4 = v => Math.round(v * 1e4) / 1e4
 const num = v => (Number(v) > 0 ? Number(v) : null)
 const soDig = s => String(s ?? '').replace(/\D/g, '')
 // CNS do cartório dos dois lados e diferentes (sem um deles, vale só o número da matrícula)
-export const outroCartorio = (a, b) => { const x = soDig(a).replace(/^0+/, ''), y = soDig(b).replace(/^0+/, ''); return Boolean(x && y && x !== y) }
+// A base guarda o CNS de parcela com várias matrículas em lista ("10.037-0;10.037-0"): cada lado vira um conjunto de
+// CNS (só os dígitos) e só é outro cartório quando os dois têm CNS e nenhum em comum.
+const cnsDe = v => new Set(String(v ?? '').split(/[;,/]/).map(x => soDig(x).replace(/^0+/, '')).filter(Boolean))
+export const outroCartorio = (a, b) => { const x = cnsDe(a), y = cnsDe(b); return x.size > 0 && y.size > 0 && ![...x].some(c => y.has(c)) }
+// CNS para o texto: a lista sem repetição ("10.037-0;10.037-0" → "10.037-0")
+export const cnsTexto = v => [...new Set(String(v ?? '').split(/[;,/]/).map(x => x.trim()).filter(Boolean))].join(', ')
 const semAcento = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
 const fmtHa = v => `${(Math.round(v * 10) / 10).toLocaleString('pt-BR')} ha`
 const fmtM = v => `${Math.round(v).toLocaleString('pt-BR')} m`
@@ -446,7 +451,7 @@ function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos, erros })
     const porNumero = !p.dentroDe && mats.length && pecas.find(q => q.origem === 'sigef' && mats.every(m => q.matriculas.some(x => soDig(x) === m)))
     // mesmo número em outro cartório é outra matrícula: com o CNS dos dois lados, ele tem de bater
     const s = porNumero && !outroCartorio(p.cns, porNumero.cns) ? porNumero : null
-    if (porNumero && !s) avisos.push(`A ${rotuloPend(p)} é de outro cartório (CNS ${p.cns}) que a parcela SIGEF ${porNumero.parcelaId} (CNS ${porNumero.cns}); não foi ligada a ela.`)
+    if (porNumero && !s) { const v = mats.length > 1; avisos.push(`${v ? 'As' : 'A'} ${rotuloPend(p)} ${v ? 'são' : 'é'} de outro cartório (CNS ${cnsTexto(p.cns)}) que a parcela SIGEF ${porNumero.parcelaId} (CNS ${cnsTexto(porNumero.cns)}); não foi ligada a ela.`) }
     if (s) {
       if (mats.length === s.matriculas.length) {
         Object.assign(s, { cartorio: s.cartorio || p.cartorio, areaCertidaoHa: s.areaCertidaoHa ?? p.areaCertidaoHa })
@@ -523,9 +528,16 @@ function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos, erros })
   }
   for (const p of props) if (!tratados.has(p.id)) avisos.push(`A ${rotuloPend(p)} não coube em nenhum pedaço livre do CAR.`)
 
-  // 7. parcela SIGEF separada: as partes tomam o lugar dela; o que sobra vira uma peça SIGEF a conferir
-  const restos = new Map()
+  // 7. parcela SIGEF separada: as partes tomam o lugar dela; o que sobra vira uma peça SIGEF a conferir. Se nenhuma
+  // parte ficou com área, nada foi separado: a parcela fica inteira (certa) e os pedaços dela ficam sem corte
+  const restos = new Map(), naoSeparadas = new Set()
   for (const s of separar) {
+    if (!pecas.some(q => q.separadaDe === s.id)) {
+      naoSeparadas.add(s.id)
+      for (const fo of fragOut) if (fo.separadaDe === s.id) Object.assign(fo, { pecas: [], cortes: [] })
+      avisos.push(`Nenhuma matrícula separada da parcela SIGEF ${s.parcelaId} ficou com área; a parcela fica inteira, com o desenho certificado.`)
+      continue
+    }
     item(() => {
       const ja = pecas.filter(q => q.separadaDe === s.id).map(q => q.geomNoCar), resto = ja.length ? tirar(s.geomNoCar, ...ja) : s.geomNoCar
       if (!resto) return
@@ -535,7 +547,7 @@ function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos, erros })
       for (const fo of fragOut) if (fo.separadaDe === s.id && fo.pecas.length === fo.cortes.length) fo.pecas.push(`${s.id}:resto`)   // o resto do pedaço é dela
     }, `Não deu para recortar o que sobrou da parcela SIGEF ${s.parcelaId}; essa parte ficou sem matrícula.`, `resto ${s.id}`)
   }
-  const separados = new Set(separar.map(s => s.id)), final = []
+  const separados = new Set(separar.map(s => s.id).filter(id => !naoSeparadas.has(id))), final = []
   for (const q of pecas) {
     if (q.separadaDe) continue
     if (separados.has(q.id)) final.push(...pecas.filter(x => x.separadaDe === q.id), ...(restos.has(q.id) ? [restos.get(q.id)] : []))

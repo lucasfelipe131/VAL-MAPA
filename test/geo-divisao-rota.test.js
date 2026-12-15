@@ -36,7 +36,8 @@ function escreverBase(dir, { carA = CAR_A } = {}) {
     registro({ id: 'CAR:L', f: 'CAR', car: 'RS-4317509-L', nome: 'Fazenda Laço' }, LACO),
     // CAR S: a parcela S1 (metade oeste) traz duas matrículas no mesmo desenho, para Separar
     registro({ id: 'CAR:S', f: 'CAR', car: 'RS-4317509-S', nome: 'Fazenda Separar' }, q(-54.15, -28.31, 0.01)),
-    registro({ id: 'SIGEF:S1', f: 'SIGEF', parcela: 'S1', mat: '6001, 6002', cns: '1', nome: 'Duas matrículas', lk: 'CAR:S' }, ret(-54.15, -28.31, -54.145, -28.30)),
+    // CNS em lista, como a base guarda o de parcela com várias matrículas
+    registro({ id: 'SIGEF:S1', f: 'SIGEF', parcela: 'S1', mat: '6001, 6002', cns: '09.961-4;09.961-4', nome: 'Duas matrículas', lk: 'CAR:S' }, ret(-54.15, -28.31, -54.145, -28.30)),
     registro({ id: 'SIGEF:SOLTA', f: 'SIGEF', parcela: 'SOLTA', mat: '9001', cns: '1', nome: 'Sem CAR' }, q(-54.0, -28.0, 0.005))
   ].join('\n')))
 }
@@ -221,6 +222,33 @@ test('Separar: mover o corte dentro da parcela SIGEF; o resto dela segue SIGEF a
   conferirInvariantes(d2)
 })
 
+test('Separar com matrícula que ficou sem área: o corte arrastado dá a área ao resto da parcela (nunca à parte sem matrícula) e salva', async () => {
+  const { chamar } = await preparar()
+  // 6001 com 0,005 ha não ganha peça; 6002 fica com o resto da S1
+  const d = (await chamar('POST', '/api/geo/divisao/CAR%3AS/propor', { pendentes: [{ id: 'x', matricula: '6001', areaHa: 0.005, dentroDe: 'sigef:S1' }, { id: 'y', matricula: '6002', areaHa: 10, dentroDe: 'sigef:S1' }] })).body.divisao
+  const k = d.fragmentos.findIndex(f => f.separadaDe === 'sigef:S1'), f = d.fragmentos[k]
+  assert.deepEqual(f.pecas, ['mat:x', 'mat:y']); assert.equal(f.cortes.length, 1); assert.equal(f.eixo, 'norte-sul'); assert.equal(peca(d, 'mat:x'), undefined)
+  // o corte desce 55 m: a vaga da 6001 (ao norte) ganha ~2,7 ha
+  const desl = p => [p[0], p[1] - 0.0005], c0 = f.cortes[0]
+  const d2 = (await chamar('POST', '/api/geo/divisao/CAR%3AS/cortes', { divisao: d, cortes: [{ fragmento: k, k: 0, a: desl(c0.a), b: desl(c0.b) }] })).body.divisao
+  const resto = peca(d2, 'sigef:S1:resto')
+  assert.ok(resto, d2.pecas.map(p => p.id).join(' ')); assert.equal(resto.origem, 'sigef'); assert.equal(resto.conferir, true); assert.deepEqual(resto.matriculas, ['6001'])
+  assert.ok(resto.areaNoCarHa > 2 && resto.areaNoCarHa < 3.5, String(resto.areaNoCarHa))
+  const aS1 = peca((await chamar('GET', '/api/geo/divisao/CAR%3AS')).body.divisao, 'sigef:S1').areaNoCarHa
+  assert.ok(proximo(resto.areaNoCarHa + peca(d2, 'mat:y').areaNoCarHa, aS1, 0.02), 'nada da parcela ficou sem matrícula')
+  conferirInvariantes(d2)
+  // o corte volta: a área volta para a 6002 e sai do resto (o resto é refeito, não só cresce: nada se sobrepõe)
+  const c1 = d2.fragmentos[k].cortes[0], volta = p => [p[0], p[1] + 0.0005]
+  const d3 = (await chamar('POST', '/api/geo/divisao/CAR%3AS/cortes', { divisao: d2, cortes: [{ fragmento: k, k: 0, a: volta(c1.a), b: volta(c1.b) }] })).body.divisao
+  assert.ok(!peca(d3, 'sigef:S1:resto') || peca(d3, 'sigef:S1:resto').areaNoCarHa < 0.05, JSON.stringify(peca(d3, 'sigef:S1:resto')?.areaNoCarHa))
+  conferirInvariantes(d3)
+  assert.equal((await chamar('PUT', '/api/geo/divisao/CAR%3AS', { divisao: d2 })).body.salva, true)
+  // nenhuma matrícula com área (sonda K): a parcela F3 fica inteira e certa, e salva
+  const dF = (await chamar('POST', '/api/geo/divisao/CAR%3AF/propor', { pendentes: [{ id: 'x', matricula: '7001', areaHa: 0.006, dentroDe: 'sigef:F3' }, { id: 'y', matricula: '7002', areaHa: 0.006, dentroDe: 'sigef:F3' }] })).body.divisao
+  assert.equal(peca(dF, 'sigef:F3').conferir, false); assert.equal(peca(dF, 'sigef:F3:resto'), undefined)
+  assert.equal((await chamar('PUT', '/api/geo/divisao/CAR%3AF', { divisao: dF })).body.salva, true)
+})
+
 test('PUT salva (áreas e "a conferir" refeitos no servidor); GET traz salva; a base muda → baseMudou; DELETE apaga', async () => {
   const { chamar, store, ia } = await preparar()
   const d = (await chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS)).body.divisao
@@ -282,6 +310,13 @@ test('[foco] PUT com peça fora do CAR, peças sobrepostas, SIGEF ou certidão a
   const porCima = { ...d, pecas: [...d.pecas.filter(p => p.id !== 'sigef:P1'), { ...s, id: 'x', origem: 'desenhada', parcelaId: undefined, conferir: false, motivos: [] }] }
   await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: porCima }), erro422(/^As parcelas do SIGEF deste CAR não podem sair da divisão\.$/))
   await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: { ...d, pecas: d.pecas.filter(p => p.id !== 'sigef:P1') } }), erro422(/parcelas do SIGEF/))
+  // resto sem nenhuma parte separada (sonda I), com número inventado ou com o da parcela → 422
+  for (const matriculas of [['9999'], ['1001']]) {
+    const soResto = { ...d, pecas: [...d.pecas.filter(p => p.id !== 'sigef:P1'), { ...s, id: 'sigef:P1:resto', separadaDe: 'sigef:P1', matriculas }] }
+    await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: soResto }), erro422(/sobra da parcela SIGEF P1/))
+  }
+  // resto com uma matrícula que não é da parcela → 422
+  await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AS', { divisao: { ...ds, pecas: ds.pecas.map(p => (p.id === 'sigef:S1:resto' ? { ...p, matriculas: ['9999'] } : p)) } }), erro422(/sobra da parcela SIGEF S1/))
   // separada sem o resto: a parcela fica descoberta → 422
   await assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AS', { divisao: { ...ds, pecas: ds.pecas.filter(p => p.id !== 'sigef:S1:resto') } }), erro422(/parcelas do SIGEF/))
   assert.equal((await store.all('divisoes')).length, 0, 'nada salvo')
@@ -348,9 +383,19 @@ test('[foco] leitura ligada a peça SIGEF só com o mesmo cartório (CNS) e toda
   // na montagem também: a leitura de outro cartório não se liga à parcela; entra como matrícula a encaixar, com aviso
   const dp = (await chamar('POST', '/api/geo/divisao/CAR%3AA/propor', { pendentes: [{ id: 'o', leituraId: lidOutro }] })).body.divisao
   assert.ok(peca(dp, 'mat:o')); assert.equal(peca(dp, 'sigef:P1').proprietarios, undefined); assert.ok(dp.avisos.some(a => /outro cartório/.test(a)), dp.avisos.join(' | '))
-  // parcela com duas matrículas (S1: 6001 e 6002): a leitura de uma só não se liga à peça inteira
-  const s1 = peca(await ligar('CAR%3AS', await rascunho('CAR%3AS'), 'sigef:S1', await ler('6.001', '1', 'RI de Santo Ângelo', 'Dono Da 6001')), 'sigef:S1')
+  // parcela com duas matrículas (S1: 6001 e 6002, CNS "09.961-4;09.961-4" como na base): a leitura de uma só não se liga
+  const dS = await rascunho('CAR%3AS')
+  const s1 = peca(await ligar('CAR%3AS', dS, 'sigef:S1', await ler('6.001', '09.961-4', 'RI de Santo Ângelo', 'Dono Da 6001')), 'sigef:S1')
   assert.equal(s1.proprietarios, undefined); assert.equal(s1.cartorio, '')
+  // a das duas matrículas, do mesmo cartório, se liga (sonda H-b)
+  const duas = await ligar('CAR%3AS', dS, 'sigef:S1', await ler('6.001, 6.002', '09.961-4', 'RI de Santo Ângelo', 'Dona Das Duas'))
+  assert.deepEqual(peca(duas, 'sigef:S1').proprietarios.map(x => x.nome), ['Dona Das Duas']); assert.ok(!duas.avisos.some(a => /outro cartório/.test(a)), duas.avisos.join(' | '))
+  // de outro cartório: aviso no plural certo
+  const outra = await ligar('CAR%3AS', dS, 'sigef:S1', await ler('6.001, 6.002', '11.111-1', 'Outro', 'Fulano'))
+  assert.ok(outra.avisos.includes('A leitura das matrículas 6.001 e 6.002 é de outro cartório (CNS 11.111-1); não foi ligada à peça das matrículas 6001 e 6002 (CNS 09.961-4).'), outra.avisos.join(' | '))
+  // na proposta, a matrícula 6001 do mesmo cartório fica com a parcela (sonda H-a): não vira segunda peça
+  const dp6 = (await chamar('POST', '/api/geo/divisao/CAR%3AS/propor', { pendentes: [{ id: 's', matricula: '6001', cns: '09.961-4', areaHa: 10 }] })).body.divisao
+  assert.equal(peca(dp6, 'mat:s'), undefined); assert.ok(dp6.avisos.some(a => /já está na parcela SIGEF S1/.test(a)) && !dp6.avisos.some(a => /outro cartório/.test(a)), dp6.avisos.join(' | '))
 })
 
 test('[foco] CAR com laço (borda cruzada): GET 200 com aviso, propor e memorial sem erro', async () => {

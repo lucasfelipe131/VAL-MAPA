@@ -7,7 +7,7 @@
 // sobrepostas → 422, nada salvo). Mensagens técnicas (erros de recorte, falha da IA) vão para o log, nunca para a tela.
 import { createHash } from 'node:crypto'
 import Anthropic from '@anthropic-ai/sdk'
-import { montarDivisao, pedidoOrdem, validarOrdem, createOrdenadorIA, aplicarCortes, ajustarCorte, areaHaGeom, recortar, tirar, unir, confrontantesDaPeca, impressaoDivisao, coordenadasDaCertidao, outroCartorio } from './geo-divisao.js'
+import { montarDivisao, pedidoOrdem, validarOrdem, createOrdenadorIA, aplicarCortes, ajustarCorte, areaHaGeom, recortar, tirar, unir, confrontantesDaPeca, impressaoDivisao, coordenadasDaCertidao, outroCartorio, cnsTexto } from './geo-divisao.js'
 import { memoriaisCarHtml, memoriaisCarZip, memoriaisCarTxt } from './geo-memorial-car.js'
 import { usoMapBiomas, resumoAgricola, talhoesAgricultaveis, LAVOURA_MB, AGRICULTAVEL_MB } from './geo-mapbiomas.js'
 import { perimetro, listaMatriculas } from './geo-exportar.js'
@@ -30,6 +30,8 @@ const listaDe = v => (Array.isArray(v) ? v : typeof v === 'string' || typeof v =
 const fmtHa = v => `${(Math.round(v * 100) / 100).toLocaleString('pt-BR')} ha`
 const marca = s => createHash('sha1').update(s).digest('hex').slice(0, 12)
 const nomeDe = p => listaMatriculas(p.matriculas) || 'peça sem número'
+const daLista = mats => { const t = listaMatriculas(mats); return `${t.startsWith('matrículas') ? 'das' : 'da'} ${t}` }   // "da matrícula 1", "das matrículas 1 e 2"
+const MOTIVO_RESTO = id => `Parte da parcela SIGEF ${id} que sobrou depois de separar as matrículas; a divisa interna não é certificada.`
 const soDig = v => String(v ?? '').replace(/\D/g, '').replace(/^0+/, '')
 const ehResto = p => /:resto$/.test(p.id)
 const partes = g => (g?.type === 'Polygon' ? [g.coordinates] : g?.type === 'MultiPolygon' ? g.coordinates : [])
@@ -259,7 +261,7 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
       const im = m?.laudo.imovel || {}, lidos = listaDe(im.matricula).map(soDig).filter(Boolean), nossos = mats.map(soDig)
       if (!m || !lidos.length || !lidos.every(x => nossos.includes(x)) || (todas && lidos.length !== nossos.length)) return false
       if (!outroCartorio(im.cns, cns)) return true
-      avisos.add(`A leitura da ${listaMatriculas(listaDe(im.matricula))} é de outro cartório (CNS ${im.cns}); não foi ligada à peça da ${listaMatriculas(mats)} (CNS ${cns}).`)
+      avisos.add(`A leitura ${daLista(listaDe(im.matricula))} é de outro cartório (CNS ${cnsTexto(im.cns)}); não foi ligada à peça ${daLista(mats)} (CNS ${cnsTexto(cns)}).`)
       return false
     }
     const usadas = new Set(), certidoes = []
@@ -279,6 +281,10 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
         if (!s || (p.origem === 'sigef' && p.parcelaId !== s.id)) throw domainError(`A ${nomeDe(p)} diz ser parte de uma parcela SIGEF que não está neste CAR. Refaça a divisão.`, 422)
         // só o resto da parcela segue como SIGEF (e recortado: o desenho dele é a parte no CAR, em derivar)
         if (p.origem === 'sigef' && !ehResto(p)) throw domainError(`A ${nomeDe(p)} está marcada como SIGEF, mas é parte separada da parcela; só o que sobra dela segue como SIGEF. Refaça a divisão.`, 422)
+        // o resto só existe ao lado de alguma matrícula separada da parcela, e com números dela
+        const daParcela = (s.mats || []).map(soDig), seus = p.matriculas.map(soDig)
+        if (ehResto(p) && (!d.pecas.some(q => q !== p && q.separadaDe === p.separadaDe && !ehResto(q)) || !seus.length || !seus.every(m => daParcela.includes(m))))
+          throw domainError(`O que sobra da parcela SIGEF ${s.id} só fica como peça ao lado de matrículas separadas dela, e com os números dela. Refaça a divisão.`, 422)
         const fora = areaHaGeom(tirar(p.geomNoCar, consertado(s.geom)))
         if (fora > FORA_MAX * areaHaGeom(p.geomNoCar)) throw domainError(`A ${nomeDe(p)} passa ${fmtHa(fora)} para fora da parcela SIGEF de que foi separada. Refaça a divisão.`, 422)
       }
@@ -341,8 +347,9 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
   }
 
   // --- cortes: refaz as peças de um pedaço com os cortes novos; peça que mudou vira "desenhada" ----------------------
-  function refazerPedaco(d, fi, movidos, kAjuste, ctx) {
-    const f = d.fragmentos[fi], doPedaco = new Set(f.pecas), pecas = f.pecas.map(id => d.pecas.find(p => p.id === id) || null)
+  function refazerPedaco(d, fi, movidos, kAjuste, ctx, inteiras) {
+    // o resto da parcela separada é deste pedaço mesmo quando não está na lista (nasceu num corte, ou o último fecha o pedaço)
+    const f = d.fragmentos[fi], doPedaco = new Set([...f.pecas, ...(f.separadaDe ? [`${f.separadaDe}:resto`] : [])]), pecas = f.pecas.map(id => d.pecas.find(p => p.id === id) || null)
     if (pecas.some(p => p && !(p.origem === 'proposta' || p.origem === 'desenhada' || ehResto(p)))) throw domainError('A divisão enviada não bate com os pedaços do CAR. Refaça a proposta.', 422)
     // o pedaço preso ao contorno do CAR e sem as peças dos outros pedaços: nada passa a se sobrepor
     const outras = d.pecas.filter(p => !doPedaco.has(p.id)).map(p => p.geomNoCar)
@@ -357,19 +364,34 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
       const c = ajustarCorte(geom, novos, kAjuste, alvo)
       if (c) novos[kAjuste] = c
     }
-    // pecas[i] fica à esquerda do corte i; com tantas peças quanto cortes, o resto do pedaço fica livre
-    const gs = aplicarCortes(geom, novos), mexidos = new Set()
+    // pecas[i] fica à esquerda do corte i; com tantas peças quanto cortes, o resto do pedaço fica livre. Num pedaço
+    // separado de parcela SIGEF não há parte sem matrícula: a vaga sem peça e o resto do pedaço vão para o resto dela.
+    const gs = aplicarCortes(geom, novos), mexidos = new Set(), restoId = f.separadaDe ? `${f.separadaDe}:resto` : null, sobra = []
     novos.forEach((c, k) => { if (!mesmoCorte(c, antes[k])) { mexidos.add(k); mexidos.add(k + 1) } })
     Object.assign(f, { geom, areaHa: r4(areaHaGeom(geom)), cortes: novos })
+    if (restoId && pecas.length === novos.length && gs[novos.length]) sobra.push(gs[novos.length])
     pecas.forEach((p, i) => {
-      if (!p) return   // matrícula que não tinha ficado com área: a área dela continua sem matrícula
-      // o resto de uma parcela SIGEF separada pode estar em mais de um pedaço: só a parte deste muda
-      const noutros = ehResto(p) ? tirar(p.geomNoCar, geom) : null, g = noutros && gs[i] ? unir(noutros, gs[i]) : noutros || gs[i]
+      if (restoId && (!p || p.id === restoId)) { if (gs[i]) sobra.push(gs[i]); return }
+      if (!p) return   // matrícula que não tinha ficado com área: num pedaço da área livre, a área dela continua sem matrícula
+      const g = gs[i]
       if (!g) { d.pecas = d.pecas.filter(x => x !== p); d.avisos.push(`A ${nomeDe(p)} ficou sem área no pedaço ${fi + 1}.`); return }
       const mudou = mexidos.has(i) || Math.abs(areaHaGeom(g) - areaHaGeom(p.geomNoCar)) > 1e-4
       Object.assign(p, { geomNoCar: g, geomMatricula: g })
-      if (mudou && !ehResto(p)) Object.assign(p, { origem: 'desenhada', motivos: [MOTIVO_DESENHADA, ...p.motivos.filter(m => m !== MOTIVO_DESENHADA && !/^Divisa proposta pela VAL/.test(m))] })
+      if (mudou) Object.assign(p, { origem: 'desenhada', motivos: [MOTIVO_DESENHADA, ...p.motivos.filter(m => m !== MOTIVO_DESENHADA && !/^Divisa proposta pela VAL/.test(m))] })
     })
+    if (restoId) darAoResto(d, restoId, geom, sobra, inteiras)
+  }
+  // o resto da parcela separada: a parte dele noutros pedaços + o que sobra neste (refeito inteiro, nada se sobrepõe);
+  // sem resto ainda, nasce como na montagem (as matrículas da parcela que nenhuma parte separada leva)
+  function darAoResto(d, restoId, geomPedaco, sobra, inteiras) {
+    const atual = d.pecas.find(p => p.id === restoId), partes = [atual ? tirar(atual.geomNoCar, geomPedaco) : null, ...sobra].filter(Boolean)
+    const g = partes.length > 1 ? unir(...partes) : partes[0] || null
+    if (atual) { if (g) Object.assign(atual, { geomNoCar: g, geomMatricula: g }); else d.pecas = d.pecas.filter(x => x !== atual); return }
+    const s = g && inteiras.find(x => x.id === restoId.replace(/:resto$/, ''))
+    if (!s) return
+    const usadas = new Set(d.pecas.filter(p => p.separadaDe === s.id).flatMap(p => p.matriculas.map(soDig))), faltam = s.matriculas.filter(m => !usadas.has(soDig(m)))
+    d.pecas.push({ id: restoId, matriculas: faltam.length ? faltam : s.matriculas, cns: s.cns, cartorio: '', nome: s.nome, origem: 'sigef', conferir: true, motivos: [MOTIVO_RESTO(s.parcelaId)],
+      areaCertidaoHa: null, areaAlvoHa: null, geomMatricula: g, geomNoCar: g, areaMatriculaHa: 0, areaNoCarHa: 0, foraDoCarHa: 0, parcelaId: s.parcelaId, separadaDe: s.id })
   }
 
   // --- a divisão a salvar (já refeita): cada peça dentro do CAR (até 0,5% dela fora) e nenhuma sobreposição acima de
@@ -440,7 +462,8 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
       if (!movidos.length && !aj) throw domainError('Diga qual corte mudou.', 422)
       await seguro(`${ctx.r.id} (cortes)`, async () => {
         await reconstruir(d, ctx)
-        for (const fi of new Set([...movidos.map(c => c.fragmento), ...(aj ? [aj.fragmento] : [])])) refazerPedaco(d, fi, movidos.filter(c => c.fragmento === fi), aj?.fragmento === fi ? aj.k : null, ctx)
+        const inteiras = (await rascunho(ctx)).pecas.filter(p => p.origem === 'sigef' && !p.separadaDe)
+        for (const fi of new Set([...movidos.map(c => c.fragmento), ...(aj ? [aj.fragmento] : [])])) refazerPedaco(d, fi, movidos.filter(c => c.fragmento === fi), aj?.fragmento === fi ? aj.k : null, ctx, inteiras)
         derivar(d, ctx)
       })
       return estadoDe(ctx, d)
