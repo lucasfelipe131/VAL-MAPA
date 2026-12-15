@@ -14,7 +14,8 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.10.0",
-    "pg": "^8.22.0"
+    "pg": "^8.22.0",
+    "polygon-clipping": "^0.15.7"
   },
   "devDependencies": {
     "geotiff": "^2.1.3"
