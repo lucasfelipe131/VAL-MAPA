@@ -89,15 +89,20 @@ export function cortarPorArea(frag, alvosHa, eixo) {
   const pl = plano(frag); if (!pl) return { pecas: [], cortes: [] }
   const d = VETOR[eixo]
   if (!d) throw new Error(`eixo inválido: ${eixo}`)
-  const mp = pl.xy(frag), poli = partes(frag), R = raioGraus(frag)
+  const mp = pl.xy(frag), poli = partes(frag), R = raioGraus(frag), folga = diagonal(mp) || 1
   const proj = mp.flatMap(p => p[0]).map(([x, y]) => x * d[0] + y * d[1])
   const min = proj.reduce((m, v) => (v < m ? v : m), Infinity), max = proj.reduce((m, v) => (v > m ? v : m), -Infinity)
   const corteEm = t => { const r = retaEm(d, t, mp); return pontas(r.a, r.b, pl.fuso) }
   const areaAte = t => { const c = corteEm(t); return haMulti(polygonClipping.intersection(poli, semiplano(c.a, c.b, R)), pl.fuso) }
+  // O corte é reta em lng/lat e, em metros, encurva: flecha ≈ κ·diag²/2 (κ ≈ 8,5e-8/m a 28°S; ~8 m num fragmento de
+  // 10 km). Buscando só em [min, max], ainda sobrava uma faixa do outro lado da reta em t = max (ou em t = min), e o
+  // alvo que precisava dela era cortado sem aviso. Com folga de uma diagonal de cada lado, a peça vai de nada ao
+  // fragmento inteiro dentro do intervalo (a flecha só chega a uma diagonal com diag ≈ 2/κ, milhares de km). O
+  // intervalo fica até ~3 diagonais: 40 passos dão ~3e-12·diag (menos de 1 µm até ~300 km).
   const cortes = []; let acum = 0
   for (const alvo of alvosHa) {
     acum += alvo
-    let lo = min, hi = max
+    let lo = min - folga, hi = max + folga
     for (let i = 0; i < 40; i++) { const t = (lo + hi) / 2; if (areaAte(t) < acum) lo = t; else hi = t }
     cortes.push(corteEm((lo + hi) / 2))
   }

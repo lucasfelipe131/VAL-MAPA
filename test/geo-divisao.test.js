@@ -480,3 +480,37 @@ test('[foco] sem cabelo em borda comum longa: CAR − SIGEF que divide os cantos
     conferirInvariantes(d)
   }
 })
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 4: a busca do corte alcança as duas pontas de fragmento grande
+// ---------------------------------------------------------------------------------------------
+// quadrado de `km` de lado centrado em (lng, lat), desenhado em metros (fuso 21) e levado a lat/long
+function quadradoKm(km, lng, lat) {
+  const [e, n] = paraUTM(lng, lat, 21), h = km * 500
+  return doMetro([[e - h, n - h], [e - h, n + h], [e + h, n + h], [e + h, n - h]])
+}
+
+test('[foco] corte alcança 1 ha nas duas pontas de fragmento de 10 e 20 km (os dois eixos)', () => {
+  // a reta de corte é reta em lat/long e encurva em metros: perto das pontas sobrava uma faixa que a busca não alcançava.
+  // [A − 1]: o último alvo (1 ha) é o resto, na ponta final; [1]: o primeiro, na ponta inicial (a leste do meridiano central)
+  for (const [lng, lat] of [[-57, -28.3], [-55.2, -28.3], [-59.5, -13]]) for (const km of [10, 20]) for (const eixo of ['norte-sul', 'leste-oeste']) {
+    const g = quadradoKm(km, lng, lat), A = areaHaGeom(g)
+    for (const alvos of [[A - 1], [1]]) {
+      const areas = cortarPorArea(g, alvos, eixo).pecas.map(p => (p ? areaHaGeom(p) : 0)), esperado = [...alvos, A - alvos.reduce((s, v) => s + v, 0)]
+      esperado.forEach((v, i) => assert.ok(proximo(areas[i], v, 0.05), `${km} km em ${lng} ${lat}, ${eixo}, alvos ${alvos.map(Math.round)}: peça ${i} com ${areas[i].toFixed(3)} ha, esperado ${v.toFixed(3)}`))
+    }
+  }
+})
+
+test('[foco] ponta a ponta: CAR de 10 km com alvos 9998 + 2 ha e 9000 + 997 ha: as peças batem com os alvos', () => {
+  // o quadrado tem os dois lados iguais: o eixo vem na ordem, para não depender de qual lado sai maior por arredondamento
+  const car = quadradoKm(10, -57, -28.3)
+  for (const eixo of ['norte-sul', 'leste-oeste']) for (const alvos of [[9998, 2], [9000, 997]]) {
+    const ordem = { fragmentos: [{ fragmento: 0, eixo, ordem: ['p0', 'p1'] }], justificativa: 'teste', fonte: 'ia' }
+    const d = montarDivisao({ car: { ...CAR, geom: car }, sigef: [], pendentes: alvos.map((a, i) => pend(`p${i}`, String(i + 1), a)), ordem, achar: null }), rot = `${eixo}, alvos ${alvos}`
+    assert.equal(d.ordem.fonte, 'ia', rot)
+    alvos.forEach((a, i) => assert.ok(proximo(peca(d, `mat:p${i}`).areaNoCarHa, a, 0.05), `${rot}: p${i} com ${peca(d, `mat:p${i}`).areaNoCarHa} ha`))
+    assert.ok(proximo(d.livre.areaHa, d.car.areaHa - alvos[0] - alvos[1], 0.05), `${rot}: livre ${d.livre.areaHa} ha`)
+    conferirInvariantes(d)
+  }
+})
