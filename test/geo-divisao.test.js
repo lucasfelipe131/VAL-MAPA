@@ -404,3 +404,57 @@ test('Separar parcela SIGEF consertada (laço): a certidão entra como parte sep
   assert.ok(proximo(c.areaMatriculaHa, areaHaGeom(rect), 0.05)); assert.deepEqual(d.erros, [])
   conferirInvariantes(d)
 })
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 2: limite acumulado da limpeza; desenho da certidão como lido; entrada torta
+// ---------------------------------------------------------------------------------------------
+const ruido = (semente = 12345) => () => ((semente = (semente * 1103515245 + 12345) % 2147483648) / 2147483648) - 0.5
+// quadrado [1000, 2000] × [0, 1000] m com uma espora a oeste: ponta em (0, 0), braço sul com vértice a cada 1 m
+// (± 1 mm de ruído) e braço norte de um lado só, abrindo `graus`
+function espora(graus, rnd = ruido()) {
+  const t = Math.tan(graus * Math.PI / 180), sul = []
+  for (let x = 1; x < 1000; x++) sul.push([E0 + x, N0 + 0.002 * rnd()])
+  return doMetro([[E0, N0], ...sul, [E0 + 1000, N0], [E0 + 2000, N0], [E0 + 2000, N0 + 1000], [E0 + 1000, N0 + 1000], [E0 + 1000, N0 + 1000 * t]])
+}
+
+test('[foco] limpeza não roe espora fina de verdade: 0,3° com braço denso e ruidoso perde < 0,01 ha', () => {
+  const g = espora(0.3), a0 = areaHaGeom(g)
+  for (const [caminho, r] of [['fragmentos', fragmentos(g)[0]], ['recortar', recortar(g, GRANDE)]]) {
+    assert.ok(a0 - areaHaGeom(r) < 0.01, `${caminho}: perdeu ${(a0 - areaHaGeom(r)).toFixed(4)} ha`)
+    const oeste = Math.min(...partesDe(r).flatMap(p => p[0]).map(([x, y]) => paraUTM(x, y, 21)[0] - E0))
+    assert.ok(oeste < 25, `${caminho}: a ponta recuou ${oeste.toFixed(1)} m`)
+  }
+  assert.ok(proximo(areaHaGeom(g) - 100, 0.5 * 1000 * 1000 * Math.tan(0.3 * Math.PI / 180) / 1e4, 0.01), 'espora ≈ 0,262 ha')
+})
+
+test('[foco] ponta a ponta: CAR de borda densa e ruidosa, SIGEF que se afasta 0,3° dela: o livre não some', () => {
+  const rnd = ruido(777), leste = []
+  for (let y = 1; y < 2000; y++) leste.push([E0 + 2000 + 0.002 * rnd(), N0 + y])
+  const car = doMetro([[E0, N0], [E0 + 2000, N0], ...leste, [E0 + 2000, N0 + 2000], [E0, N0 + 2000]])
+  const t = Math.tan(0.3 * Math.PI / 180), xEm = y => E0 + 2000 - (y - 500) * t
+  const sig = doMetro([[E0 - 10, N0 - 10], [xEm(-10), N0 - 10], [xEm(2010), N0 + 2010], [E0 - 10, N0 + 2010]])
+  const d = montarDivisao({ car: { ...CAR, geom: car }, sigef: [{ id: 's', mats: ['5'], cns: '1', nome: 'S', geom: sig }], pendentes: [], ordem: null, achar: acharFalso })
+  const verdade = 0.5 * 1500 * 1500 * t / 1e4   // ≈ 0,589 ha entre a borda do CAR e a da parcela
+  assert.ok(Math.abs(d.livre.areaHa - verdade) < 0.01, `livre ${d.livre.areaHa} ha, esperado ≈ ${verdade.toFixed(4)} ha`)
+  conferirInvariantes(d)
+})
+
+test('certidão com desenho consertado: o desenho da matrícula é o lido; o consertado só serve ao recorte', () => {
+  // NE com uma ponta dobrada no lado norte: desce 55 m e volta pelo mesmo caminho
+  const NE = retangulo(-54.265, -28.305, -54.26, -28.30), [p0, p1, ...resto] = NE.coordinates[0]
+  const dobrada = { type: 'Polygon', coordinates: [[p0, p1, [-54.264, -28.30], [-54.264, -28.3005], [-54.264, -28.30], ...resto]] }
+  const lido = poligonoDoPerimetro(perimetroDe(dobrada)).geom
+  const d = montar({ pendentes: [pend('c', '3003', areaHaGeom(NE), { perimetro: perimetroDe(dobrada) })] }), p = peca(d, 'mat:c')
+  assert.equal(p.origem, 'certidao'); assert.equal(p.conferir, true); assert.ok(p.motivos.some(m => /corrigido/.test(m)), p.motivos.join(' | '))
+  assert.deepEqual(p.geomMatricula, lido, 'coordenadas como lidas da certidão')
+  assert.ok(proximo(p.areaMatriculaHa, areaHaGeom(NE), 0.05) && proximo(p.areaNoCarHa, areaHaGeom(NE), 0.05)); assert.ok(p.foraDoCarHa < 0.01)
+  conferirInvariantes(d)
+})
+
+test('entrada torta não escapa: confrontações em texto e área "1.234,5"', () => {
+  let d
+  assert.doesNotThrow(() => { d = montar({ pendentes: [pend('a', '1', 20, { perimetro: { confrontacoes: 'ao norte com X' } }), pend('b', '2', 20, { confrontacoes: 'ao sul com Y' })] }) })
+  assert.ok(peca(d, 'mat:a') && peca(d, 'mat:b')); assert.deepEqual(d.erros, [])
+  const d2 = montar({ sigef: [], pendentes: [{ id: 'c', matriculas: ['3'], areaAlvoHa: '1.234,5' }] })
+  assert.ok(d2.avisos.some(x => /1\.234,5 ha/.test(x) && /faltam/.test(x)), d2.avisos.join(' | '))
+})

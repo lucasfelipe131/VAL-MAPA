@@ -33,33 +33,45 @@ const aGeom = (mp, fuso) => {
 // com o quadrado do lado). Onde um desenho sai de um vértice do outro e corre quase junto da borda dele, a diferença
 // deixa uma cunha finíssima presa ao anel ("cabelo"), com a ponta naquele vértice comum, que viraria vértice falso no
 // memorial. A limpeza tira só isso: ponto repetido (< 1 mm) e ponta de cunha convexa — o anel volta quase sobre si
-// (ângulo < 1°) e a boca da cunha tem até max(1 cm, 1/10.000 do braço menor), no máximo 10 cm. A área tirada é a da
-// cunha. Nenhum outro vértice sai: curva densa e marco quase alinhado ficam como vieram.
+// (ângulo < 1°) — desde que TODO vértice original entre os vizinhos que ficam (os já tirados e a ponta) caia a até
+// max(1 cm, 1/10.000 do braço menor, no máximo 10 cm) da reta que os liga. O limite é acumulado: a cunha tirada tem
+// essa largura em todo o comprimento; uma ponta de verdade (espora fina com braço denso) não recua vértice a vértice.
+// Nenhum outro vértice sai: curva densa e marco quase alinhado ficam como vieram.
 const REPETIDO_M = 0.001, CUNHA_COS = Math.cos(Math.PI / 180), CUNHA_M = 0.01, CUNHA_REL = 1e-4, CUNHA_MAX_M = 0.1
 const areaAssinada = pts => { const [x0, y0] = pts[0]; let s = 0; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) s += (pts[j][0] - x0) * (pts[i][1] - y0) - (pts[i][0] - x0) * (pts[j][1] - y0); return s / 2 }
-// b é ponta de cunha entre a e c? `sinal` > 0 quando a região fica à esquerda de quem percorre o anel
+// b é ponta de cunha entre a e c? Devolve a tolerância da boca (0 = não é). `sinal` > 0: região à esquerda do anel
 function cunha(a, b, c, sinal) {
   const ax = a[0] - b[0], ay = a[1] - b[1], cx = c[0] - b[0], cy = c[1] - b[1], la = Math.hypot(ax, ay), lc = Math.hypot(cx, cy)
-  if (la < REPETIDO_M || lc < REPETIDO_M || ax * cx + ay * cy < CUNHA_COS * la * lc) return false   // não volta sobre si
-  const cruz = ax * cy - ay * cx
-  if (-cruz * sinal < 0) return false   // fenda para dentro da região: fica (tapar poderia invadir o vizinho)
-  return Math.abs(cruz) / Math.max(la, lc) <= Math.max(CUNHA_M, Math.min(CUNHA_REL * Math.min(la, lc), CUNHA_MAX_M))
+  if (la < REPETIDO_M || lc < REPETIDO_M || ax * cx + ay * cy < CUNHA_COS * la * lc) return 0   // não volta sobre si
+  if (-(ax * cy - ay * cx) * sinal < 0) return 0   // fenda para dentro da região: fica (tapar poderia invadir o vizinho)
+  return Math.max(CUNHA_M, Math.min(CUNHA_REL * Math.min(la, lc), CUNHA_MAX_M))
+}
+// todos os vértices originais entre ia e ic (sem eles) ficam a até `tol` da reta ia–ic?
+function rente(orig, ia, ic, tol) {
+  const a = orig[ia], c = orig[ic], dx = c[0] - a[0], dy = c[1] - a[1], L = Math.hypot(dx, dy), n = orig.length
+  for (let i = (ia + 1) % n; i !== ic; i = (i + 1) % n) {
+    const p = orig[i], d = L < REPETIDO_M ? Math.hypot(p[0] - a[0], p[1] - a[1]) : Math.abs(dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / L
+    if (d > tol) return false
+  }
+  return true
 }
 function limparAnel(r, furo) {
-  let pts = r.slice(0, -1)
-  if (pts.length < 3) return null
-  const sinal = Math.sign(areaAssinada(pts)) * (furo ? -1 : 1)
-  for (let mudou = true; mudou && pts.length >= 3;) {
+  const orig = r.slice(0, -1)
+  if (orig.length < 3) return null
+  const sinal = Math.sign(areaAssinada(orig)) * (furo ? -1 : 1)
+  let idx = orig.map((_, i) => i)   // vértices que ficam, pelo índice no anel original
+  for (let mudou = true; mudou && idx.length >= 3;) {
     mudou = false
     const out = []
-    for (let i = 0; i < pts.length; i++) {
-      const b = pts[i], a = out.length ? out[out.length - 1] : pts[pts.length - 1], c = pts[(i + 1) % pts.length]
-      if (Math.hypot(b[0] - a[0], b[1] - a[1]) < REPETIDO_M || cunha(a, b, c, sinal)) mudou = true
-      else out.push(b)
+    for (let k = 0; k < idx.length; k++) {
+      const ib = idx[k], ia = out.length ? out[out.length - 1] : idx[idx.length - 1], ic = k === idx.length - 1 && out.length ? out[0] : idx[(k + 1) % idx.length]
+      const a = orig[ia], b = orig[ib], tol = Math.hypot(b[0] - a[0], b[1] - a[1]) < REPETIDO_M ? -1 : cunha(a, b, orig[ic], sinal)
+      if (tol < 0 || (tol > 0 && rente(orig, ia, ic, tol))) mudou = true
+      else out.push(ib)
     }
-    pts = out
+    idx = out
   }
-  return pts.length >= 3 ? [...pts, pts[0]] : null
+  return idx.length >= 3 ? [...idx.map(i => orig[i]), orig[idx[0]]] : null
 }
 const limpar = mp => mp.map(p => { const [ext, ...furos] = p.map((r, k) => limparAnel(r, k > 0)); return ext ? [ext, ...furos.filter(Boolean)] : null })
   .filter(p => p && areaPoligonoM2(p) / 10000 >= LASCA_HA)
@@ -238,7 +250,7 @@ const SENTIDO = {
   'leste-oeste': { leste: 1, nordeste: 1, sudeste: 1, oeste: -1, noroeste: -1, sudoeste: -1 }
 }
 function confrontacoesDe(p) {
-  const cs = Array.isArray(p?.confrontacoes) && p.confrontacoes.length ? p.confrontacoes : p?.perimetro?.confrontacoes || []
+  const cs = Array.isArray(p?.confrontacoes) && p.confrontacoes.length ? p.confrontacoes : Array.isArray(p?.perimetro?.confrontacoes) ? p.perimetro.confrontacoes : []
   return cs.filter(c => c && typeof c === 'object').map(c => ({
     direcao: semAcento(c.direcao).replace(/[^a-z]/g, ''), confrontante: String(c.confrontante || '').trim(),
     mat: soDig(c.matricula) || soDig((String(c.confrontante || '').match(/matr[ií]cula\s*(?:n[º°o.]*\s*)?(\d[\d.]*)/i) || [])[1])
@@ -343,7 +355,7 @@ function lerCoordenadas(p, contorno, onde, fusoPadrao) {
   if (!r.sistemaInformado) motivos.push('A certidão não diz o sistema das coordenadas; foram lidas como SIRGAS 2000.')
   if (!ref) motivos.push('A certidão não diz a área, então o desenho das coordenadas não pôde ser conferido.')
   if (c.texto) motivos.push(`O desenho das coordenadas tinha ${c.texto} e foi corrigido.`)
-  return { geom: c.geom, area, motivos }
+  return { geom: c.geom, lido: r.geom, area, motivos }   // lido: como saiu das coordenadas (vai ao memorial)
 }
 
 // áreas-alvo de um fragmento: sem área → parte igual do que sobra; soma ≥ fragmento → reduz na proporção e a última
@@ -369,12 +381,13 @@ function alvosDoFragmento(ps, f, n, ultimaFechaSempre, avisos) {
 const cabecalho = (car, areaHa) => ({ id: car?.id ?? null, car: texto(car?.car), nome: texto(car?.nome), municipio: texto(car?.municipio), areaHa: r4(areaHa) })
 // entrada vinda da tela ou da base: só os campos conhecidos, cada um no tipo certo
 const texto = v => (v === undefined || v === null ? '' : String(v).trim())
-const numero = v => { const n = typeof v === 'number' ? v : Number(texto(v).replace(',', '.')); return Number.isFinite(n) && n > 0 ? n : null }
+const numero = v => { const t = texto(v), n = typeof v === 'number' ? v : Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t); return Number.isFinite(n) && n > 0 ? n : null }   // "1.234,5" → 1234,5
 const listaDe = v => (Array.isArray(v) ? v : typeof v === 'string' || typeof v === 'number' ? String(v).split(/\s*[;,]\s*/) : []).map(texto).filter(Boolean)
 const normalizarSigef = s => ({ id: texto(s.id), mats: listaDe(s.mats), cns: texto(s.cns), nome: texto(s.nome), geom: s.geom })
 function normalizarPendente(p) {
   const out = { id: texto(p.id), matriculas: listaDe(p.matriculas), cns: texto(p.cns), cartorio: texto(p.cartorio), areaCertidaoHa: numero(p.areaCertidaoHa), areaAlvoHa: numero(p.areaAlvoHa),
-    confrontacoes: Array.isArray(p.confrontacoes) ? p.confrontacoes : [], perimetro: p.perimetro && typeof p.perimetro === 'object' ? p.perimetro : null, dentroDe: texto(p.dentroDe) || null }
+    confrontacoes: Array.isArray(p.confrontacoes) ? p.confrontacoes : [], dentroDe: texto(p.dentroDe) || null,
+    perimetro: p.perimetro && typeof p.perimetro === 'object' ? { ...p.perimetro, confrontacoes: Array.isArray(p.perimetro.confrontacoes) ? p.perimetro.confrontacoes : [] } : null }
   if (p.leituraId !== undefined && p.leituraId !== null && p.leituraId !== '') out.leituraId = p.leituraId
   if (Array.isArray(p.proprietarios)) out.proprietarios = p.proprietarios
   return out
@@ -470,7 +483,7 @@ function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos, erros })
       const perdeu = areaHaGeom(dentro) - areaHaGeom(noCar)
       const motivos = c.dono ? [motivoSeparada(c.dono.id), ...c.motivos] : c.motivos
       const peca = novaPeca({ ...dadosPend(c.p), id: `mat:${c.p.id}`, origem: 'certidao', conferir: motivos.length > 0, motivos, separadaDe: c.dono?.id,
-        geomMatricula: c.dono ? recortar(c.geom, consertado.get(c.dono.id) || c.dono.geomMatricula) || noCar : c.geom, geomNoCar: noCar }, carGeom)
+        geomMatricula: c.dono ? recortar(c.geom, consertado.get(c.dono.id) || c.dono.geomMatricula) || noCar : c.lido, geomCalculo: c.dono ? undefined : c.geom, geomNoCar: noCar }, carGeom)
       if (perdeu >= LASCA_HA) avisos.push(`O desenho da ${rotuloPend(c.p)} passa ${fmtHa(perdeu)} por cima de matrículas já encaixadas; essa parte ficou com elas.`)
       pecas.push(peca)
       return true
