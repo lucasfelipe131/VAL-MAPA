@@ -44,7 +44,8 @@ const outraAberta = () => OUTRAS.some(id => { const x = document.getElementById(
 // pend = matrículas a encaixar ({ id, matriculas, cns, cartorio, areaHa, areaAlvoHa, leituraId, dentroDe, status })
 const D = { id: null, carId: null, seq: 0, dados: null, pend: [], sujo: false, pendMudou: false, baseMudou: false, ocupado: '', nota: '', erro: '',
   corte: null, estilo: 'simples', snap: 'meio', form: false, abertos: new Set(), camada: null, rend: null, carGeo: null, carGeoId: null,
-  cortesL: [], alcas: [], pecasL: [], baseAntes: null, encoberta: false, timer: null, foco: null, cont: 0 }
+  cortesL: [], alcas: [], pecasL: [], baseAntes: null, encoberta: false, timer: null, foco: null, cont: 0,
+  conhecidas: new Set(), mexeu: false, tEnq: null, dedo: false, renderDepois: false }
 const enc = () => encodeURIComponent(D.carId || D.id)
 const urlMemorial = formato => `/api/geo/divisao/${enc()}/memorial?formato=${formato}&estilo=${D.estilo}`
 const pecas = () => D.dados?.divisao?.pecas || []
@@ -64,6 +65,13 @@ function gaveta() {
   arrastar(el)
   vigiarOutras()
   padroes()
+  // dedo (ou mouse) apertado na gaveta: redesenhos de fundo esperam o clique terminar
+  el.addEventListener('pointerdown', () => { D.dedo = true }, true)
+  const soltou = () => { D.dedo = false; if (D.renderDepois) { D.renderDepois = false; setTimeout(render, 0) } }
+  addEventListener('pointerup', soltou, true); addEventListener('pointercancel', soltou, true)
+  // a pessoa mexeu no mapa: a divisão que chega depois não reenquadra
+  const c = V.state.map.getContainer(), mexeu = () => { D.mexeu = true }
+  c.addEventListener('pointerdown', mexeu, true); c.addEventListener('wheel', mexeu, { capture: true, passive: true })
   return el
 }
 // a ficha do município, a VAL, o cartão do produtor e o raio ficam do mesmo lado: quando um deles abre, a gaveta sai
@@ -106,7 +114,8 @@ async function abrir(imovelId) {
   if (jaAberta) tirarDoMapa(); else D.foco = document.activeElement
   clearTimeout(D.timer)
   Object.assign(D, { id, carId: null, dados: null, pend: [], sujo: false, pendMudou: false, baseMudou: false, ocupado: 'Calculando as matrículas do CAR…',
-    nota: 'Na primeira vez, um CAR grande pode levar até meio minuto.', erro: '', corte: null, form: false, abertos: new Set(), carGeo: null, carGeoId: null, encoberta: false })
+    nota: 'Na primeira vez, um CAR grande pode levar até meio minuto.', erro: '', corte: null, form: false, abertos: new Set(), carGeo: null, carGeoId: null, encoberta: false,
+    conhecidas: new Set(), mexeu: false })
   const seq = ++D.seq
   fecharOutras()
   if (!jaAberta) satelite()
@@ -124,9 +133,13 @@ async function abrir(imovelId) {
   } catch (e) { if (seq === D.seq) { D.ocupado = ''; D.erro = e.message; render() } }
 }
 function fecharOutras() {
+  const map = V.state.map
   window.valImersivo?.fecharFichaMun?.(); window.valPesquisa?.fecharIA?.(); window.valRaio?.fechar?.()
   const det = document.getElementById('detail'); if (det && !det.hidden) det.hidden = true
-  V.state.map.closePopup()
+  map.closePopup()
+  // a dica do imóvel embaixo do cartão (CAR, riscos) ficava aberta: as peças cobrem o polígono e o mouseout não chega
+  const dicas = []; map.eachLayer(l => { if (l instanceof L.Tooltip) dicas.push(l) })
+  for (const t of dicas) map.removeLayer(t)
 }
 function mostrarDeNovo() {
   const el = gaveta()
@@ -140,7 +153,7 @@ function fechar() {
   const el = document.getElementById('im-div')
   if (!D.id && (!el || el.hidden)) return
   const tinhaFoco = !el || el.contains(document.activeElement) || document.activeElement === document.body
-  D.seq++; clearTimeout(D.timer)
+  D.seq++; clearTimeout(D.timer); clearTimeout(D.tEnq)
   tirarDoMapa(); voltarBase()
   if (el) { el.hidden = true; el.innerHTML = '' }
   Object.assign(D, { id: null, carId: null, dados: null, pend: [], sujo: false, pendMudou: false, baseMudou: false, ocupado: '', erro: '', corte: null, form: false, carGeo: null, carGeoId: null, encoberta: false })
@@ -179,7 +192,7 @@ async function contorno(id, seq) {
     const f = (fc.features || []).find(x => x.properties?.fonte === 'CAR' && x.geometry && (!D.carId || x.id === D.carId))
     if (!f) return
     D.carGeo = f.geometry; D.carGeoId = f.id
-    desenhar(); enquadrar()
+    desenhar(); enquadrarLogo()
   } catch { /* sem o contorno: o mapa fica com as peças e a parte sem matrícula */ }
 }
 
@@ -189,11 +202,12 @@ function receber(d, { inicial = false, sujo = false } = {}) {
   if (inicial) {
     D.pend = pendentesIniciais(d); D.sujo = false; D.baseMudou = Boolean(d.baseMudou)
     D.pendMudou = D.pend.some(p => p.status === 'pronto' && !pecaPorId(`mat:${p.id}`))   // certidão lida que ainda não foi proposta
-  } else { D.sujo = sujo; atualizarLeituras(d.leituras || []) }
+    D.conhecidas = new Set((d.leituras || []).map(l => l.id))
+  } else { D.sujo = sujo; atualizarLeituras(d.leituras || []); novasLeituras(d.leituras || []) }
   if (D.corte && !d.divisao?.fragmentos?.[D.corte.f]?.cortes?.[D.corte.k]) D.corte = null
   if (D.carGeoId && D.carId && D.carGeoId !== D.carId) { D.carGeoId = D.carId; contorno(D.carId, D.seq) }
   desenhar(); render()
-  if (inicial && !D.carGeo) enquadrar()
+  if (inicial && (!D.carGeo || !D.mexeu)) enquadrarLogo()   // com a gaveta já no tamanho dela; não puxa o mapa de quem já mexeu
   vigiar()
 }
 // pedido ao servidor com a gaveta travada ("calculando…"); resposta de outro CAR ou com a gaveta fechada é ignorada.
@@ -253,6 +267,41 @@ function atualizarLeituras(ls) {
     if (p.status === 'pronto') D.pendMudou = true
   }
 }
+// leitura pronta na lista: na linha dela; a mesma matrícula já na lista (sem certidão ou com outra leitura) fica com esta
+// (guarda a área neste CAR e a parcela a separar) e a linha da leitura sai
+function encaixarLeitura(m) {
+  let p = D.pend.find(x => x.leituraId === m.id) || null
+  const novo = aplicarLeitura({ id: `l-${m.id}`, matriculas: [], cns: '', cartorio: '', areaHa: null, areaAlvoHa: null, leituraId: null, dentroDe: null, status: 'pronto' }, m)
+  const igual = novo.matriculas.length ? D.pend.find(x => x !== p && mesmaMat(x, novo)) : null
+  if (igual) { aplicarLeitura(igual, m); if (p) D.pend = D.pend.filter(x => x !== p); p = igual } else if (p) aplicarLeitura(p, m); else { p = novo; D.pend.push(p) }
+  const im = m.laudo?.imovel || {}
+  if (D.dados && !(D.dados.leituras || []).some(l => l.id === m.id)) D.dados.leituras = [{ id: m.id, status: 'pronto', matricula: im.matricula || '', cns: im.cns || '', cartorio: im.cartorio || '', areaHa: p.areaHa, lidaEm: m.createdAt || '' }, ...(D.dados.leituras || [])]
+  D.conhecidas.add(m.id); D.pendMudou = true
+  return p
+}
+// certidão mandada pela gaveta ("Ler certidão"): entra na lista já no envio, como "lendo…", mesmo que a pessoa feche a
+// janela da leitura; a volta de 6 s a vira em pronta
+function leituraEnviada(carId, id) {
+  if (!id || !D.id || D.carId !== carId) return
+  D.conhecidas.add(id)
+  if (!D.pend.some(p => p.leituraId === id)) D.pend.push({ id: `l-${id}`, matriculas: [], cns: '', cartorio: '', areaHa: null, areaAlvoHa: null, leituraId: id, dentroDe: null, status: 'lendo' })
+  render(); vigiar()
+}
+// leituras deste CAR que apareceram depois de a gaveta abrir (lidas por outra tela, por exemplo): entram na lista
+function novasLeituras(ls) {
+  for (const l of ls) {
+    if (D.conhecidas.has(l.id)) continue
+    D.conhecidas.add(l.id)
+    if ((l.status !== 'pronto' && l.status !== 'lendo') || pecas().some(p => p.leituraId === l.id) || D.pend.some(p => p.leituraId === l.id)) continue
+    const n = pendDeLeitura(l), igual = n.matriculas.length ? D.pend.find(p => mesmaMat(p, n)) : null
+    if (igual && igual.leituraId) continue
+    if (igual) Object.assign(igual, { leituraId: l.id, status: n.status, cns: n.cns || igual.cns, cartorio: n.cartorio || igual.cartorio, areaHa: n.areaHa || igual.areaHa })
+    else D.pend.push(n)
+    if (n.status === 'pronto') D.pendMudou = true
+  }
+}
+// redesenha a gaveta, mas não com o dedo (ou o mouse) apertado nela: trocar os botões no meio perderia o clique
+function renderLivre() { if (D.dedo) D.renderDepois = true; else render() }
 // certidões ainda em leitura: confere a cada 6 s enquanto a gaveta está aberta
 function vigiar() {
   clearTimeout(D.timer)
@@ -264,11 +313,11 @@ function vigiar() {
       try {
         const m = await V.api(`/api/geo/matriculas/${encodeURIComponent(p.leituraId)}`)
         if (seq !== D.seq) return
-        if (m.status === 'pronto' || m.status === 'erro') { aplicarLeitura(p, m); mudou = true; if (p.status === 'pronto') D.pendMudou = true }
+        if (m.status === 'pronto') { encaixarLeitura(m); mudou = true } else if (m.status === 'erro') { aplicarLeitura(p, m); mudou = true }
       } catch { /* tenta de novo na próxima volta */ }
     }
     if (seq !== D.seq) return
-    if (mudou) render()
+    if (mudou) renderLivre()
     vigiar()
   }, 6000)
 }
@@ -284,16 +333,11 @@ function estadoPend(p) {
 function leituraPronta(carId, m) {
   if (!m || m.status !== 'pronto') return
   if (!D.id || D.carId !== carId) { abrir(carId); return }   // a gaveta fechou ou mudou de CAR: abre o deste (a leitura vem junto)
-  const novo = aplicarLeitura({ id: `l-${m.id}`, matriculas: [], cns: '', cartorio: '', areaHa: null, areaAlvoHa: null, leituraId: null, dentroDe: null, status: 'pronto' }, m)
-  const ja = D.pend.find(p => p.leituraId === m.id) || (novo.matriculas.length ? D.pend.find(p => mesmaMat(p, novo)) : null)
-  if (ja) aplicarLeitura(ja, m); else D.pend.push(novo)
-  const im = m.laudo?.imovel || {}
-  if (D.dados && !(D.dados.leituras || []).some(l => l.id === m.id)) D.dados.leituras = [{ id: m.id, status: 'pronto', matricula: im.matricula || '', cns: im.cns || '', cartorio: im.cartorio || '', areaHa: novo.areaHa, lidaEm: m.createdAt || '' }, ...(D.dados.leituras || [])]
-  D.pendMudou = true
+  const p = encaixarLeitura(m)
   const el = document.getElementById('im-div'); if (el?.hidden && !outraAberta()) { el.hidden = false; D.encoberta = false }
   render(); vigiar()
   document.getElementById('im-div-pend')?.scrollIntoView({ block: 'start' })
-  V.toast(`${nomePend(ja || novo)} entrou na lista. Toque em Propor divisão para encaixar.`)
+  V.toast(`${nomePend(p)} entrou na lista. Toque em Propor divisão para encaixar.`)
 }
 
 // ---- ações ----------------------------------------------------------------------------------------------------------
@@ -309,6 +353,9 @@ async function propor({ refazer = false } = {}) {
 }
 async function moverCorte(fi, k, a, b) {
   if (a.equals(b)) { desenhar(); return }
+  // a peça k fica à esquerda de a→b: alça arrastada para além da outra vira a reta; o sentido antigo fica
+  const c = D.dados?.divisao?.fragmentos?.[fi]?.cortes?.[k]
+  if (c) { const kx = Math.cos(a.lat * Math.PI / 180); if (((b.lng - a.lng) * (c.b[0] - c.a[0]) * kx * kx + (b.lat - a.lat) * (c.b[1] - c.a[1])) < 0) [a, b] = [b, a] }
   const r = await pedir('Recalculando as áreas…', 'Num CAR grande leva alguns segundos.',
     () => V.api(`/api/geo/divisao/${enc()}/cortes`, { method: 'POST', body: { divisao: paraEnviar(), cortes: [{ fragmento: fi, k, a: [a.lng, a.lat], b: [b.lng, b.lat] }] } }))
   if (r) receber(r, { sujo: true }); else if (D.id) desenhar()   // não deu: a linha volta para onde estava
@@ -355,7 +402,7 @@ async function baixarZip(e) {
 function lerCertidao() {
   const car = D.dados?.divisao?.car; if (!car?.id || !window.valMatricula) return
   const carId = car.id
-  window.valMatricula.abrir({ imovel: { id: car.id, fonte: 'CAR', car: car.car, nome: car.nome, municipio: car.municipio }, divisao: true, aoTerminar: m => leituraPronta(carId, m) })
+  window.valMatricula.abrir({ imovel: { id: car.id, fonte: 'CAR', car: car.car, nome: car.nome, municipio: car.municipio }, divisao: true, aoEnviar: id => leituraEnviada(carId, id), aoTerminar: m => leituraPronta(carId, m) })
 }
 // parcela SIGEF com várias matrículas no mesmo desenho: as matrículas dela entram na lista para separar (com a certidão
 // lida, quando houver) e a proposta divide a parcela entre elas
@@ -401,12 +448,24 @@ function mudou(e) {
   p.areaAlvoHa = v; D.pendMudou = true
   // a peça desta matrícula já no mapa passa a usar a área nova em "Ajustar pela área"
   const peca = pecaPorId(`mat:${p.id}`); if (peca) { peca.areaAlvoHa = v; D.sujo = true }
-  render()
+  // sem redesenhar: o change vem do mousedown num botão, e trocar a gaveta ali perderia o clique; muda só o que depende
+  marcarMudancas()
+}
+// Propor e Salvar em destaque, o estado "não salvo" e o texto da linha de corte, nos próprios elementos
+function marcarMudancas() {
+  const el = document.getElementById('im-div'); if (!el || !D.dados) return
+  el.querySelector('[data-div-propor]')?.classList.toggle('primary', D.pendMudou)
+  const sv = el.querySelector('[data-div-salvar]')
+  if (sv) { sv.classList.toggle('primary', D.sujo || !D.dados.salva); sv.disabled = Boolean(D.ocupado) || (D.dados.salva && !D.sujo) }
+  const est = el.querySelector('.im-div-estado'); if (est && D.sujo) { est.textContent = 'Mudanças ainda não salvas.'; est.classList.add('sujo') }
+  const info = infoCorte(D.dados.divisao), tit = el.querySelector('[data-div-corte-tit]'), nota = el.querySelector('[data-div-corte-nota]'), aj = el.querySelector('[data-div-ajustar]')
+  if (info && tit && nota) { tit.textContent = info.titulo; nota.textContent = info.nota; if (aj) aj.disabled = Boolean(D.ocupado) || !info.alvo }
+  medir()
 }
 function clique(e) {
   const t = e.target, el = document.getElementById('im-div')
   if (t.closest('[data-div-fechar]')) return pedirFechar()
-  if (t.closest('[data-div-alternar]')) { if (!celular() || Date.now() - (D.semClique || 0) < 350) return; return altura(D.snap === 'peek' ? 'meio' : 'peek') }
+  if (t.closest('[data-div-alternar]')) { if (!celular() || Date.now() - (D.semClique || 0) < 350) return; return altura(D.snap === 'peek' ? 'meio' : 'peek', { enquadrar: true }) }
   if (t.closest('[data-div-zip]')) return baixarZip(e)
   const mo = t.closest('[data-div-motivos]'); if (mo) { const id = mo.dataset.divMotivos; D.abertos.has(id) ? D.abertos.delete(id) : D.abertos.add(id); return render() }
   const ver = t.closest('[data-div-ver]'); if (ver) return verPeca(Number(ver.dataset.divVer))
@@ -426,7 +485,8 @@ function clique(e) {
 
 // ---- gaveta ---------------------------------------------------------------------------------------------------------
 const acao = (travado = false) => (D.ocupado || travado ? 'disabled' : '')
-const contarMatriculas = d => d.pecas.reduce((n, p) => n + Math.max(1, (p.matriculas || []).length), 0)
+// números distintos (o resto de uma parcela separada repete números dela); peça sem número conta uma
+const contarMatriculas = d => { const ns = new Set(); let sem = 0; for (const p of d.pecas) { const ms = (p.matriculas || []).map(soDig).filter(Boolean); if (ms.length) ms.forEach(m => ns.add(m)); else sem++ } return ns.size + sem }
 const temCortes = d => (d.fragmentos || []).some(f => f.cortes?.length)
 // redesenha a gaveta guardando o que está sendo digitado, o foco e a rolagem
 function render() {
@@ -465,15 +525,21 @@ function htmlTopo() {
       ${d && temCortes(d) ? htmlCorte(d) : ''}
     </div>`
 }
-// a linha de corte escolhida no mapa e o "Ajustar pela área" dela
-function htmlCorte(d) {
-  const c = D.corte, f = c && d.fragmentos[c.f]
-  if (!f?.cortes?.[c.k]) return `<div class="im-div-corte"><span><b>Linhas de corte</b><small>Arraste as alças brancas para mudar a divisa. Toque numa linha para escolher e ajustar pela área.</small></span><button type="button" class="btn small" disabled>Ajustar pela área</button></div>`
+// a linha de corte escolhida no mapa: entre quais matrículas fica e quanto a da esquerda deve ter (null: nenhuma escolhida)
+function infoCorte(d) {
+  const c = D.corte, f = c && d.fragmentos?.[c.f]
+  if (!f?.cortes?.[c.k]) return null
   const vaga = j => { const id = f.pecas?.[j]; if (id) { const p = pecaPorId(id); return p ? rotulo(p, pecas().indexOf(p)) : 'matrícula que ficou sem área' } return f.separadaDe ? 'o resto da parcela SIGEF' : 'a parte sem matrícula' }
   const p = pecaPorId(f.pecas?.[c.k]), alvo = p && (p.areaAlvoHa || p.areaCertidaoHa)
-  return `<div class="im-div-corte on"><span><b>Corte entre ${esc(vaga(c.k))} e ${esc(vaga(c.k + 1))}</b>
-      <small>${alvo ? `${esc(vaga(c.k))} deve ter ${ha(alvo)} e tem ${ha(p.areaNoCarHa)}. "Ajustar pela área" mantém o ângulo da linha e corre a linha até a área bater.` : 'Esta matrícula não tem área da certidão nem área neste CAR para ajustar o corte.'}</small></span>
-    <button type="button" class="btn small primary" data-div-ajustar ${acao(!alvo)}>Ajustar pela área</button>
+  return { titulo: `Corte entre ${vaga(c.k)} e ${vaga(c.k + 1)}`, alvo: Boolean(alvo),
+    nota: alvo ? `${vaga(c.k)} deve ter ${ha(alvo)} e tem ${ha(p.areaNoCarHa)}. "Ajustar pela área" mantém o ângulo da linha e corre a linha até a área bater.` : 'Esta matrícula não tem área da certidão nem área neste CAR para ajustar o corte.' }
+}
+// a linha de corte escolhida e o "Ajustar pela área" dela
+function htmlCorte(d) {
+  const info = infoCorte(d)
+  if (!info) return `<div class="im-div-corte"><span><b>Linhas de corte</b><small>Arraste as alças brancas para mudar a divisa. Toque numa linha para escolher e ajustar pela área.</small></span><button type="button" class="btn small" disabled>Ajustar pela área</button></div>`
+  return `<div class="im-div-corte on"><span><b data-div-corte-tit>${esc(info.titulo)}</b><small data-div-corte-nota>${esc(info.nota)}</small></span>
+    <button type="button" class="btn small primary" data-div-ajustar ${acao(!info.alvo)}>Ajustar pela área</button>
     <button type="button" class="im-div-corte-x" data-div-soltar aria-label="Soltar a linha escolhida" title="Soltar a linha">${ico('fechar') || '×'}</button></div>`
 }
 function htmlCorpo() {
@@ -593,7 +659,10 @@ function desenhar() {
   D.cortesL = []; D.alcas = []; D.pecasL = []
   const op = { pane: 'imDivisao', renderer: D.rend }, cam = D.camada, d = D.dados?.divisao
   if (d) {
-    if (d.livre?.geom) L.geoJSON(d.livre.geom, { ...op, interactive: false, style: { color: '#e6e6e6', weight: 1, opacity: 0.8, dashArray: '2 4', fillColor: 'url(#im-div-livre)', fillOpacity: 1 } }).addTo(cam)
+    // a parte sem matrícula também segura o mouse: dentro do CAR nada de baixo (o polígono do imóvel) abre dica que fica presa
+    if (d.livre?.geom) L.geoJSON(d.livre.geom, { ...op, style: { color: '#e6e6e6', weight: 1, opacity: 0.8, dashArray: '2 4', fillColor: 'url(#im-div-livre)', fillOpacity: 1 } })
+      .bindTooltip(`<b>Parte sem matrícula</b><span>${ha(d.livre.areaHa)}</span>`, { sticky: true, className: 'im-tip', direction: 'top', offset: [0, -8] })
+      .on('click', e => L.DomEvent.stopPropagation(e)).addTo(cam)
     d.pecas.forEach((p, i) => {
       const cor = corDe(i)
       // a matrícula SIGEF ou da certidão que passa do contorno do CAR: o desenho inteiro em traço fino
@@ -653,9 +722,11 @@ function escolherCorte(c) {
   render()
 }
 function travarAlcas(travar) { for (const m of D.alcas) { if (travar) m.dragging?.disable(); else m.dragging?.enable() } }
-// a gaveta cobre a direita (no celular, a parte de baixo): o CAR fica no resto do mapa
+// O CAR inteiro na parte do mapa que se vê: a gaveta cobre a direita (no celular, a parte de baixo, na altura em que
+// ela vai ficar), a busca cobre o alto e o painel, quando aberto, a esquerda. As bordas saem de offset*, que não sofre
+// a animação de entrada da gaveta (o mapa ocupa o #view-map inteiro).
 function enquadrar(limites) {
-  const map = V.state.map, el = document.getElementById('im-div'); if (!map) return
+  const map = V.state.map, el = document.getElementById('im-div'), vista = document.getElementById('view-map'); if (!map || !D.id || !vista) return
   let b = limites
   if (!b) {
     const gs = D.carGeo ? [D.carGeo] : [D.dados?.divisao?.livre?.geom, ...pecas().map(p => p.geomNoCar)].filter(Boolean)
@@ -663,11 +734,26 @@ function enquadrar(limites) {
     b = L.geoJSON({ type: 'GeometryCollection', geometries: gs }).getBounds()
   }
   if (!b?.isValid()) return
-  const aberta = el && !el.hidden, painel = !celular() && document.querySelector('#view-map.imersivo:not(.painel-fechado) .map-panel')
-  const pad = celular()
-    ? { paddingTopLeft: [16, 70], paddingBottomRight: [16, (aberta ? alturaPx() : 0) + 16] }
-    : { paddingTopLeft: [painel ? painel.offsetWidth + 40 : 30, 80], paddingBottomRight: [(aberta ? el.offsetWidth + 24 : 0) + 30, 30] }
-  map.fitBounds(b, { ...pad, maxZoom: 17 })
+  const tam = map.getSize(), aberta = Boolean(el) && !el.hidden, busca = vista.querySelector('.im-busca')
+  let topo = Math.max(16, busca ? busca.offsetTop + busca.offsetHeight + 12 : 70), esq = 16, dir = 16, baixo = 16
+  if (celular()) baixo = (aberta ? alturaPx() : 0) + 16
+  else {
+    const painel = vista.querySelector('.map-panel'), comPainel = painel && vista.classList.contains('imersivo') && !vista.classList.contains('painel-fechado')
+    esq = comPainel ? painel.offsetLeft + painel.offsetWidth + 20 : 30
+    dir = aberta && el.offsetParent === vista ? Math.max(30, tam.x - el.offsetLeft + 20) : aberta ? el.offsetWidth + 50 : 30
+    baixo = 30
+  }
+  // janela pequena demais para tudo: a folga não passa do mapa (o Leaflet erraria o zoom)
+  if (tam.x - esq - dir < 160) { esq = 16; dir = Math.max(16, Math.min(dir, tam.x - 176)) }
+  if (tam.y - topo - baixo < 120) { baixo = Math.max(16, tam.y - topo - 120); if (tam.y - topo - baixo < 120) topo = 16 }
+  map.fitBounds(b, { paddingTopLeft: [esq, topo], paddingBottomRight: [dir, baixo], maxZoom: 17 })
+}
+// enquadra depois que a tela assenta: a gaveta no tamanho dela, o painel que recolhe sozinho em tela média e o Leaflet
+// que remede o mapa quando as classes do #view-map mudam
+function enquadrarLogo() {
+  clearTimeout(D.tEnq)
+  const seq = D.seq
+  D.tEnq = setTimeout(() => requestAnimationFrame(() => { if (seq === D.seq) enquadrar() }), 150)
 }
 
 // ---- geometria só para desenhar (as contas são do servidor) ---------------------------------------------------------
@@ -719,12 +805,14 @@ function alturaPx(snap = D.snap) {
   if (snap === 'peek') return Math.min(parseFloat(el?.style.getPropertyValue('--div-peek')) || 172, total * 0.6)
   return Math.round(total * (snap === 'cheio' ? 0.92 : 0.52))
 }
-function altura(snap) {
+function altura(snap, { enquadrar: reenquadrar = false } = {}) {
   const el = document.getElementById('im-div'); if (!el) return
   D.snap = SNAPS.includes(snap) ? snap : 'meio'
   el.dataset.snap = D.snap
   if (D.snap === 'peek') el.scrollTop = 0
   for (const b of el.querySelectorAll('[data-div-alternar]')) b.setAttribute('aria-expanded', String(D.snap !== 'peek'))
+  // no celular, a gaveta mudou de altura pela mão da pessoa: o CAR volta inteiro para a parte do mapa que ficou à vista
+  if (reenquadrar && celular() && D.snap !== 'cheio') enquadrarLogo()
 }
 // arrastar o cabeçalho muda a altura; ao soltar, encaixa na mais próxima
 function arrastar(el) {
@@ -747,8 +835,8 @@ function arrastar(el) {
     el.classList.remove('arrastando'); el.style.removeProperty('--div-arrasto')
     D.semClique = Date.now()
     const alvo = h - dy, rapido = Date.now() - t < 350 && Math.abs(dy) > 40, i = SNAPS.indexOf(D.snap)
-    if (rapido) return altura(SNAPS[Math.max(0, Math.min(2, i + (dy < 0 ? 1 : -1)))])
-    altura(SNAPS.reduce((m, s) => (Math.abs(alturaPx(s) - alvo) < Math.abs(alturaPx(m) - alvo) ? s : m), 'peek'))
+    if (rapido) return altura(SNAPS[Math.max(0, Math.min(2, i + (dy < 0 ? 1 : -1)))], { enquadrar: true })
+    altura(SNAPS.reduce((m, s) => (Math.abs(alturaPx(s) - alvo) < Math.abs(alturaPx(m) - alvo) ? s : m), 'peek'), { enquadrar: true })
   }
   el.addEventListener('pointerup', soltar); el.addEventListener('pointercancel', soltar)
 }
@@ -756,7 +844,8 @@ addEventListener('resize', () => { const el = document.getElementById('im-div');
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return
   const el = document.getElementById('im-div')
-  if (!el || el.hidden || document.querySelector('.modal:not([hidden]), .mt-dialogo') || V?.state?.map?._popup) return
+  // o Leaflet 1.9 não limpa map._popup ao fechar: só conta o cartão que está aberto mesmo
+  if (!el || el.hidden || document.querySelector('.modal:not([hidden]), .mt-dialogo') || V?.state?.map?._popup?.isOpen?.()) return
   pedirFechar()
 })
 

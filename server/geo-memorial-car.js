@@ -18,7 +18,7 @@ import {
 // Cores das matrículas, na ordem das peças. A tela do mapa usa a mesma paleta (mesma ordem).
 export const CORES_MATRICULAS = ['#1e88e5', '#e53935', '#8e24aa', '#00897b', '#fb8c00', '#6d4c41', '#3949ab', '#c0ca33', '#d81b60', '#00acc1']
 const COR_CAR = '#ffd54a', COR_LIVRE = '#9e9e9e', COR_TALHAO = '#ff6d00', COR_VERTICE = '#e53935'
-const ORIGENS = { sigef: 'SIGEF (parcela certificada)', certidao: 'Certidão com coordenadas', proposta: 'Proposta do VAL', desenhada: 'Desenhada na tela' }
+const ORIGENS = { sigef: 'SIGEF (parcela certificada)', certidao: 'Certidão com coordenadas', proposta: 'Proposta da VAL', desenhada: 'Desenhada na tela' }
 
 const ha = v => `${num(v, 2)} ha`
 const juntar = l => (l.length > 1 ? `${l.slice(0, -1).join(', ')} e ${l[l.length - 1]}` : l[0] || '')
@@ -54,7 +54,7 @@ function origemTexto(peca) {
   if (restoSigef(peca)) return 'O contorno é a parte da parcela SIGEF que sobrou depois de separar as outras matrículas: o lado de fora vem do SIGEF, mas a divisa com as matrículas separadas não é certificada (a conferir).'
   if (peca.origem === 'sigef') return 'O contorno vem do SIGEF: parcela georreferenciada e certificada pelo INCRA, desenho inteiro e sem alteração.'
   if (peca.origem === 'certidao') return 'O contorno vem das coordenadas escritas na certidão desta matrícula, desenhadas como estão.'
-  if (peca.origem === 'proposta') return 'O contorno é uma proposta do VAL: a divisão deste CAR entre as matrículas foi calculada a partir das áreas das certidões e não é o desenho do registro.'
+  if (peca.origem === 'proposta') return 'O contorno é uma proposta da VAL: a divisão deste CAR entre as matrículas foi calculada a partir das áreas das certidões e não é o desenho do registro.'
   return 'O contorno foi desenhado à mão na tela, a partir da divisão do CAR entre as matrículas; não é o desenho do registro.'
 }
 

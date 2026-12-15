@@ -52,8 +52,9 @@ function fechar() {
 }
 const corpo = () => document.querySelector('.mt-dialogo .mt-corpo')
 
-// abrir({ imovel, producerId, documentoId, nome, leituraId, divisao, aoTerminar }): divisao = leitura pedida pela gaveta
-// Matrículas do CAR (lê também o perímetro); aoTerminar(m) = o laudo pronto mostra "Voltar às matrículas do CAR"
+// abrir({ imovel, producerId, documentoId, nome, leituraId, divisao, aoEnviar, aoTerminar }): divisao = leitura pedida pela
+// gaveta Matrículas do CAR (lê também o perímetro); aoEnviar(id) = a leitura foi aceita (a gaveta já a põe na lista, mesmo
+// que a janela feche no meio); aoTerminar(m) = o laudo pronto mostra "Voltar às matrículas do CAR"
 async function abrir(ctx = {}) {
   const el = janela()
   if (ctx.leituraId) return mostrarLeitura(ctx.leituraId, ctx)
@@ -138,6 +139,7 @@ async function enviar(ctx, arquivos, salvar) {
     if (ctx.documentoId) body.documentoId = ctx.documentoId
     else body.arquivos = await Promise.all(arquivos.map(async f => ({ nome: f.name, dados: await base64(f) })))
     const r = await V.api('/api/geo/matriculas', { method: 'POST', body })
+    ctx.aoEnviar?.(r.id)
     acompanhar(r.id, ctx)
   } catch (e) { V.toast(e.message, true); btn.disabled = false; btn.textContent = 'Ler matrícula' }
 }
@@ -315,11 +317,11 @@ function ligarAcoes(m, ctx) {
     }
     if (m && e.target.closest('[data-mt-planilha]')) return baixarPlanilha(m)
     if (m && ctx.aoTerminar && e.target.closest('[data-mt-voltar]')) { fechar(); ctx.aoTerminar(m); return }
-    if (e.target.closest('[data-mt-nova]')) return abrir({ imovel: ctx.imovel, producerId: ctx.producerId || m?.producerId || '', divisao: ctx.divisao, aoTerminar: ctx.aoTerminar })
+    if (e.target.closest('[data-mt-nova]')) return abrir({ imovel: ctx.imovel, producerId: ctx.producerId || m?.producerId || '', divisao: ctx.divisao, aoEnviar: ctx.aoEnviar, aoTerminar: ctx.aoTerminar })
     if (m && e.target.closest('[data-mt-imprimir]')) return imprimir(m)
     if (m && e.target.closest('[data-mt-apagar]')) {
       if (!confirm('Apagar esta leitura? O laudo some da lista (o arquivo nos documentos do produtor fica).')) return
-      try { await V.api(`/api/geo/matriculas/${encodeURIComponent(m.id)}`, { method: 'DELETE' }); V.toast('Leitura apagada.'); abrir({ imovel: ctx.imovel, producerId: ctx.producerId, divisao: ctx.divisao, aoTerminar: ctx.aoTerminar }) } catch (er) { V.toast(er.message, true) }
+      try { await V.api(`/api/geo/matriculas/${encodeURIComponent(m.id)}`, { method: 'DELETE' }); V.toast('Leitura apagada.'); abrir({ imovel: ctx.imovel, producerId: ctx.producerId, divisao: ctx.divisao, aoEnviar: ctx.aoEnviar, aoTerminar: ctx.aoTerminar }) } catch (er) { V.toast(er.message, true) }
       return
     }
     const mapa = e.target.closest('[data-mt-mapa]')

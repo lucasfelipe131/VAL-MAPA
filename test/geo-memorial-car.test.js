@@ -104,6 +104,8 @@ test('memoriaisCarHtml: capa com quadro que fecha com o CAR e um memorial por ma
   // "a conferir" só onde pede; aviso de ART em todas
   assert.doesNotMatch(sec[0], /\ba conferir/i); assert.match(sec[1], /\ba conferir/i); assert.match(sec[2], /\ba conferir/i)
   assert.match(sec[1], /O desenho foi feito à mão na tela\./); assert.match(sec[2], /A divisa entre as matrículas é uma proposta do VAL\./)
+  // origem da proposta com o mesmo texto da tela ("Proposta da VAL")
+  assert.match(capa, /Proposta da VAL/); assert.doesNotMatch(html, /Proposta do VAL|uma proposta do VAL:/)
   for (const s of sec) assert.match(s, /ART ou TRT/)
   assert.doesNotMatch(html, /erro técnico/)
   // talhões e área agricultável da matrícula 1
