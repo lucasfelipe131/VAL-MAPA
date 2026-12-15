@@ -481,6 +481,27 @@ test('[foco] Separar parcela SIGEF que passa para fora do CAR: resto e parte sep
   for (const p of [peca(d2, 'sigef:p1:resto'), peca(d2, 'mat:x')]) { assert.ok(!p.motivos.some(m => /para fora deste CAR/.test(m)), p.motivos.join(' | ')); assert.equal('parcelaForaDoCarHa' in p, false) }
 })
 
+test('[foco] a mesma matrícula duas vezes na lista (ids diferentes): fica uma só peça, a com leitura, com aviso', () => {
+  // sonda dup.mjs: a 6919 digitada (com área-alvo) e a mesma 6919 lida da certidão
+  const d = montar({ sigef: [], pendentes: [pend('n1', '6919', 30, { cns: '', areaAlvoHa: 25 }), pend('l-abc', '6.919', 30, { cns: '09.961-4', leituraId: 'abc', areaAlvoHa: null })] })
+  assert.deepEqual(d.pecas.map(p => p.id), ['mat:l-abc'], d.avisos.join(' | '))
+  const p = peca(d, 'mat:l-abc')
+  assert.equal(p.leituraId, 'abc'); assert.ok(proximo(p.areaNoCarHa, 25, 0.1), `herda a área-alvo da outra linha: ${p.areaNoCarHa}`)
+  assert.ok(d.avisos.includes('A matrícula 6.919 apareceu duas vezes; ficou uma só.'), d.avisos.join(' | '))
+  conferirInvariantes(d)
+  // a com perímetro ganha da digitada, na posição da primeira; três vezes dão um aviso só
+  const NE = retangulo(-54.265, -28.305, -54.26, -28.30)
+  const d2 = montar({ sigef: [], pendentes: [pend('a', '6919', 20), pend('b', '7000', 10), pend('c', '06919', areaHaGeom(NE), { perimetro: perimetroDe(NE) }), pend('e', '6919', 5)] })
+  assert.deepEqual(d2.pecas.map(p => p.id).sort(), ['mat:b', 'mat:c']); assert.equal(peca(d2, 'mat:c').origem, 'certidao')
+  assert.equal(d2.avisos.filter(a => /apareceu duas vezes/.test(a)).length, 1, d2.avisos.join(' | '))
+  // outro cartório é outra matrícula: as duas ficam
+  const d3 = montar({ sigef: [], pendentes: [pend('x', '6919', 20, { cns: '11.111-1' }), pend('y', '6919', 20, { cns: '09.961-4' })] })
+  assert.deepEqual(d3.pecas.map(p => p.id).sort(), ['mat:x', 'mat:y']); assert.ok(!d3.avisos.some(a => /duas vezes/.test(a)))
+  // várias matrículas na mesma linha: o mesmo conjunto, no plural
+  const d4 = montar({ sigef: [], pendentes: [pend('m', '1', 20, { matriculas: ['6001', '6002'] }), pend('n', '1', 20, { matriculas: ['6.002', '6.001'], leituraId: 'L' })] })
+  assert.deepEqual(d4.pecas.map(p => p.id), ['mat:n']); assert.ok(d4.avisos.includes('As matrículas 6.001 e 6.002 apareceram duas vezes; ficou uma só.'), d4.avisos.join(' | '))
+})
+
 // ---------------------------------------------------------------------------------------------
 // Fix round 2: limite acumulado da limpeza; desenho da certidão como lido; entrada torta
 // ---------------------------------------------------------------------------------------------

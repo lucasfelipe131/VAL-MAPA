@@ -5,7 +5,7 @@
 // puras: a base, as rotas e o cliente da IA ficam no motor (geo-inteligencia.js), que injeta `achar` e o cliente.
 import { createHash } from 'node:crypto'
 import polygonClipping from 'polygon-clipping'
-import { paraUTM, deUTM, fusoUTM, perimetro, listaMatriculas, textoConfrontante } from './geo-exportar.js'
+import { paraUTM, deUTM, fusoUTM, perimetro, listaMatriculas, textoConfrontante, milharMatricula } from './geo-exportar.js'
 import { repararPoligono } from './geo-qualidade.js'
 import { poligonoDoPerimetro } from './geo-perimetro.js'
 import { MODELO_MATRICULA, limparDocumentos } from './geo-matricula.js'
@@ -413,6 +413,25 @@ function normalizarPendente(p) {
   return out
 }
 const ehObjeto = x => x && typeof x === 'object'
+// A mesma matrícula duas vezes na lista, com ids diferentes (a digitada e a lida da certidão, se a tela não juntou):
+// mesmo conjunto de números (só dígitos, sem zeros à esquerda) e cartório compatível (a regra de outroCartorio). Fica
+// uma só, no lugar da primeira: a que tem leitura (ou perímetro); ela herda a parcela a separar e a área-alvo da outra.
+// Ids repetidos seguem para a conferência por id (fica a primeira).
+const digitos = p => [...new Set(p.matriculas.map(m => soDig(m).replace(/^0+/, '')).filter(Boolean))].sort((a, b) => Number(a) - Number(b))
+const pesoPend = p => (p.leituraId !== undefined ? 2 : 0) + (p.perimetro?.vertices?.length ? 1 : 0)
+function semRepetidas(pendentes, avisos) {
+  const out = []
+  for (const p of pendentes) {
+    const k = digitos(p).join(','), i = k ? out.findIndex(q => q.id !== p.id && digitos(q).join(',') === k && !outroCartorio(q.cns, p.cns)) : -1
+    if (i < 0) { out.push(p); continue }
+    const [fica, sai] = pesoPend(p) > pesoPend(out[i]) ? [p, out[i]] : [out[i], p]
+    for (const c of ['dentroDe', 'areaAlvoHa']) if (!fica[c] && sai[c]) fica[c] = sai[c]
+    out[i] = fica
+    const ds = digitos(fica), v = ds.length > 1, aviso = `${v ? 'As' : 'A'} ${listaMatriculas(ds.map(milharMatricula))} ${v ? 'apareceram' : 'apareceu'} duas vezes; ficou uma só.`
+    if (!avisos.includes(aviso)) avisos.push(aviso)
+  }
+  return out
+}
 // falha de geometria do próprio contorno do CAR (área livre): só ela derruba a divisão inteira
 class FalhaNoCar extends Error {}
 const doCar = fn => { try { return fn() } catch (e) { throw new FalhaNoCar(e?.message || String(e)) } }
@@ -470,7 +489,7 @@ function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos, erros })
 
   // 2. pendentes: matrícula que já está numa parcela SIGEF fica com o desenho certificado
   const ativos = []
-  for (const p of pendentes) {
+  for (const p of semRepetidas(pendentes, avisos)) {
     if (ativos.some(q => q.id === p.id)) { avisos.push(`A ${rotuloPend(p)} apareceu duas vezes; ficou a primeira.`); continue }
     if (p.dentroDe && !sigefPorId(p.dentroDe)) { avisos.push(`A ${rotuloPend(p)} era para separar uma parcela SIGEF que não está neste CAR; entrou na área livre.`); p.dentroDe = null }
     const mats = p.matriculas.map(soDig).filter(Boolean)
