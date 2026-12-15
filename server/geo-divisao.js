@@ -156,6 +156,8 @@ const EIXOS = ['norte-sul', 'leste-oeste']
 const r4 = v => Math.round(v * 1e4) / 1e4
 const num = v => (Number(v) > 0 ? Number(v) : null)
 const soDig = s => String(s ?? '').replace(/\D/g, '')
+// CNS do cartório dos dois lados e diferentes (sem um deles, vale só o número da matrícula)
+export const outroCartorio = (a, b) => { const x = soDig(a).replace(/^0+/, ''), y = soDig(b).replace(/^0+/, ''); return Boolean(x && y && x !== y) }
 const semAcento = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
 const fmtHa = v => `${(Math.round(v * 10) / 10).toLocaleString('pt-BR')} ha`
 const fmtM = v => `${Math.round(v).toLocaleString('pt-BR')} m`
@@ -441,7 +443,10 @@ function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos, erros })
     if (ativos.some(q => q.id === p.id)) { avisos.push(`A ${rotuloPend(p)} apareceu duas vezes; ficou a primeira.`); continue }
     if (p.dentroDe && !sigefPorId(p.dentroDe)) { avisos.push(`A ${rotuloPend(p)} era para separar uma parcela SIGEF que não está neste CAR; entrou na área livre.`); p.dentroDe = null }
     const mats = p.matriculas.map(soDig).filter(Boolean)
-    const s = !p.dentroDe && mats.length && pecas.find(q => q.origem === 'sigef' && mats.every(m => q.matriculas.some(x => soDig(x) === m)))
+    const porNumero = !p.dentroDe && mats.length && pecas.find(q => q.origem === 'sigef' && mats.every(m => q.matriculas.some(x => soDig(x) === m)))
+    // mesmo número em outro cartório é outra matrícula: com o CNS dos dois lados, ele tem de bater
+    const s = porNumero && !outroCartorio(p.cns, porNumero.cns) ? porNumero : null
+    if (porNumero && !s) avisos.push(`A ${rotuloPend(p)} é de outro cartório (CNS ${p.cns}) que a parcela SIGEF ${porNumero.parcelaId} (CNS ${porNumero.cns}); não foi ligada a ela.`)
     if (s) {
       if (mats.length === s.matriculas.length) {
         Object.assign(s, { cartorio: s.cartorio || p.cartorio, areaCertidaoHa: s.areaCertidaoHa ?? p.areaCertidaoHa })

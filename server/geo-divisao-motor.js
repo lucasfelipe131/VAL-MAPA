@@ -7,7 +7,7 @@
 // sobrepostas → 422, nada salvo). Mensagens técnicas (erros de recorte, falha da IA) vão para o log, nunca para a tela.
 import { createHash } from 'node:crypto'
 import Anthropic from '@anthropic-ai/sdk'
-import { montarDivisao, pedidoOrdem, validarOrdem, createOrdenadorIA, aplicarCortes, ajustarCorte, areaHaGeom, recortar, tirar, unir, confrontantesDaPeca, impressaoDivisao, coordenadasDaCertidao } from './geo-divisao.js'
+import { montarDivisao, pedidoOrdem, validarOrdem, createOrdenadorIA, aplicarCortes, ajustarCorte, areaHaGeom, recortar, tirar, unir, confrontantesDaPeca, impressaoDivisao, coordenadasDaCertidao, outroCartorio } from './geo-divisao.js'
 import { memoriaisCarHtml, memoriaisCarZip, memoriaisCarTxt } from './geo-memorial-car.js'
 import { usoMapBiomas, resumoAgricola, talhoesAgricultaveis, LAVOURA_MB, AGRICULTAVEL_MB } from './geo-mapbiomas.js'
 import { perimetro, listaMatriculas } from './geo-exportar.js'
@@ -248,11 +248,20 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
   // Uma peça só sai certa se o servidor a refez agora: a SIGEF inteira a partir do rascunho (a base), a certidão a partir
   // da leitura guardada, com a mesma conferência da montagem (coordenadasDaCertidao). Parte separada de parcela SIGEF
   // tem de caber nela e sai a conferir; o resto que veio da tela é proposta ou desenhada, a conferir. Donos só da
-  // leitura guardada, quando o número da matrícula bate.
+  // leitura guardada que se liga à peça (veja `liga`).
   async function reconstruir(d, ctx) {
     const inteiras = (await rascunho(ctx)).pecas.filter(p => p.origem === 'sigef' && !p.separadaDe)
     const lidas = new Map(), lida = async id => { if (!lidas.has(id)) lidas.set(id, pronta(await leitura(id))); return lidas.get(id) }
-    const daMesma = (m, mats) => Boolean(m) && mats.map(soDig).includes(soDig(m.laudo.imovel?.matricula))
+    const avisos = new Set(d.avisos)
+    // a leitura se liga à peça quando o número bate (na SIGEF inteira, todas as matrículas da parcela, como na montagem)
+    // e, com o CNS dos dois lados, o cartório também: mesmo número em outro cartório é outra matrícula, não se liga e avisa
+    const liga = (m, mats, cns, todas = false) => {
+      const im = m?.laudo.imovel || {}, lidos = listaDe(im.matricula).map(soDig).filter(Boolean), nossos = mats.map(soDig)
+      if (!m || !lidos.length || !lidos.every(x => nossos.includes(x)) || (todas && lidos.length !== nossos.length)) return false
+      if (!outroCartorio(im.cns, cns)) return true
+      avisos.add(`A leitura da ${listaMatriculas(listaDe(im.matricula))} é de outro cartório (CNS ${im.cns}); não foi ligada à peça da ${listaMatriculas(mats)} (CNS ${cns}).`)
+      return false
+    }
     const usadas = new Set(), certidoes = []
     for (const [i, p] of d.pecas.entries()) {
       const m = p.leituraId ? await lida(p.leituraId) : null
@@ -261,13 +270,15 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
         if (!s) throw domainError(`A ${nomeDe(p)} diz vir de uma parcela SIGEF que não está neste CAR. Refaça a divisão.`, 422)
         if (usadas.has(s.parcelaId)) throw domainError(`A parcela SIGEF ${s.parcelaId} aparece em mais de uma peça. Refaça a divisão.`, 422)
         usadas.add(s.parcelaId)
-        const l = daMesma(m, s.matriculas) ? dadosDaLeitura(m, p) : null   // leitura da mesma matrícula: cartório, área e donos dela
+        const l = liga(m, s.matriculas, s.cns, true) ? dadosDaLeitura(m, p) : null   // leitura da mesma matrícula: cartório, área e donos dela
         d.pecas[i] = { ...s, cartorio: l?.cartorio || p.cartorio, areaCertidaoHa: l?.areaCertidaoHa || p.areaCertidaoHa, areaAlvoHa: p.areaAlvoHa, ...(l ? { leituraId: l.leituraId, proprietarios: l.proprietarios } : {}) }
         continue
       }
       if (p.separadaDe || ehResto(p)) {   // parte separada (e o resto) de uma parcela SIGEF: dentro dela
         const s = ctx.sigef.find(x => `sigef:${x.id}` === p.separadaDe)
         if (!s || (p.origem === 'sigef' && p.parcelaId !== s.id)) throw domainError(`A ${nomeDe(p)} diz ser parte de uma parcela SIGEF que não está neste CAR. Refaça a divisão.`, 422)
+        // só o resto da parcela segue como SIGEF (e recortado: o desenho dele é a parte no CAR, em derivar)
+        if (p.origem === 'sigef' && !ehResto(p)) throw domainError(`A ${nomeDe(p)} está marcada como SIGEF, mas é parte separada da parcela; só o que sobra dela segue como SIGEF. Refaça a divisão.`, 422)
         const fora = areaHaGeom(tirar(p.geomNoCar, consertado(s.geom)))
         if (fora > FORA_MAX * areaHaGeom(p.geomNoCar)) throw domainError(`A ${nomeDe(p)} passa ${fmtHa(fora)} para fora da parcela SIGEF de que foi separada. Refaça a divisão.`, 422)
       }
@@ -276,7 +287,7 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
         certidoes.push({ i, p, m, dono: p.separadaDe ? inteiras.find(x => x.id === p.separadaDe) : null })
         continue
       }
-      Object.assign(p, { conferir: true }, daMesma(m, p.matriculas) ? { proprietarios: donosDe(m) } : {})   // proposta, desenhada, partes separadas
+      Object.assign(p, { conferir: true }, liga(m, p.matriculas, p.cns) ? { proprietarios: donosDe(m) } : {})   // proposta, desenhada, partes separadas
     }
     // certidões: o desenho refeito pela leitura e conferido como na montagem (maior primeiro, sem as SIGEF inteiras e as
     // certidões já postas); a parte no CAR é a do servidor. Não passa (ou sem leitura com coordenadas): vira proposta.
@@ -301,6 +312,16 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
         motivos: [c.r?.recusa || (c.m ? 'A leitura desta certidão não tem coordenadas que deem para usar.' : 'A leitura desta certidão não está mais guardada.'), 'A divisa entra como proposta; confira no satélite.'] }
     }
     if (new Set(d.pecas.map(p => p.id)).size !== d.pecas.length) throw domainError('A divisão enviada repete uma peça.', 422)
+    d.avisos = [...avisos]
+  }
+  // nenhuma parcela SIGEF do CAR sai da divisão salva: fica inteira, ou separada em partes (com o resto) que a cobrem
+  async function conferirParcelas(d, ctx) {
+    for (const s of (await rascunho(ctx)).pecas.filter(p => p.origem === 'sigef' && !p.separadaDe)) {
+      if (d.pecas.some(p => p.origem === 'sigef' && !p.separadaDe && p.parcelaId === s.parcelaId)) continue
+      const partes = d.pecas.filter(p => p.separadaDe === s.id).map(p => p.geomNoCar)
+      const falta = partes.length ? areaHaGeom(tirar(s.geomNoCar, ...partes)) : s.areaNoCarHa
+      if (falta > Math.max(LASCA_HA, FORA_MAX * s.areaNoCarHa)) throw domainError('As parcelas do SIGEF deste CAR não podem sair da divisão.', 422)
+    }
   }
   // refaz no servidor as contas: áreas, desenho da matrícula das partes recortadas, área livre e cabeçalho do CAR
   function derivar(d, ctx) {
@@ -427,7 +448,7 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
     // salva a divisão conferida no servidor (uma por CAR), com a impressão da base usada
     async salvar(id, body) {
       const ctx = contexto(carDe(id)), d = divisaoDoCliente(body?.divisao, ctx)
-      await seguro(`${ctx.r.id} (salvar)`, async () => { await reconstruir(d, ctx); conferirDesenhos(d, ctx); derivar(d, ctx) })
+      await seguro(`${ctx.r.id} (salvar)`, async () => { await reconstruir(d, ctx); await conferirParcelas(d, ctx); conferirDesenhos(d, ctx); derivar(d, ctx) })
       const atual = await salvaDe(ctx.r.id)
       const registro = { carId: ctx.r.id, car: texto(ctx.r.car), divisao: { car: d.car, pecas: d.pecas, fragmentos: d.fragmentos, livre: d.livre, avisos: d.avisos, ordem: d.ordem }, impressao: ctx.impressao, salvoPor: '', salvoEm: new Date().toISOString() }
       const salvo = atual ? await store.update('divisoes', atual.id, registro) : await store.insert('divisoes', registro)

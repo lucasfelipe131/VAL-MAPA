@@ -4,7 +4,7 @@ import zlib from 'node:zlib'
 import { perimetro, textoConfrontante, memorialSimples, memorialTecnico, memorial, corpoMemorialSimples, ESTILO_MEMORIAL } from '../server/geo-exportar.js'
 import { areaHaGeom, confrontantesDaPeca } from '../server/geo-divisao.js'
 import { resumoAgricola } from '../server/geo-mapbiomas.js'
-import { memoriaisCarHtml, memoriaisCarZip, CORES_MATRICULAS } from '../server/geo-memorial-car.js'
+import { memoriaisCarHtml, memoriaisCarZip, memoriaisCarTxt, CORES_MATRICULAS } from '../server/geo-memorial-car.js'
 
 const ret = (x0, y0, x1, y1) => ({ type: 'Polygon', coordinates: [[[x0, y0], [x0, y1], [x1, y1], [x1, y0], [x0, y0]]] })
 const S = -28.31, N = -28.30
@@ -206,4 +206,18 @@ test('[fix] a capa usa agricNoCar (mesma área da coluna "Área no CAR") e o mem
   const capa = html.split('<section class="mat"')[0], sec = secoes(html)[0]
   assert.match(capa, /<td>7,77<\/td><td>5,55<\/td>/); assert.equal(capa.split('<td>13,00</td>').length - 1, 2, 'só as outras duas peças mostram 13,00')
   assert.match(sec, /<td>13,00<\/td>/)
+})
+
+test('o resto de uma parcela SIGEF separada diz que é a parte que sobrou, a conferir, e não "sem alteração"', () => {
+  const { divisao, itens } = montar()
+  const resto = { ...divisao.pecas[0], id: 'sigef:9:resto', separadaDe: 'sigef:9', conferir: true, motivos: ['Parte da parcela SIGEF 9 que sobrou depois de separar as matrículas; a divisa interna não é certificada.'] }
+  const d2 = { ...divisao, pecas: [resto, ...divisao.pecas.slice(1)] }, i2 = [{ ...itens[0], peca: resto }, ...itens.slice(1)]
+  const html = memoriaisCarHtml({ divisao: d2, itens: i2, geradoEm: new Date('2026-12-15T12:00:00Z') }), sec = secoes(html)[0]
+  const linha = html.split('<section class="mat"')[0].match(/<tr class="peca">.*?<\/tr>/)[0]
+  assert.match(linha, /SIGEF, parte que sobrou \(a conferir\)/); assert.doesNotMatch(linha, /parcela certificada/)
+  assert.doesNotMatch(sec, /sem alteração/); assert.match(sec, /sobrou depois de separar as outras matrículas/); assert.match(sec, /a conferir/)
+  const txt = memoriaisCarTxt({ divisao: d2, itens: i2, estilo: 'tecnico', geradoEm: new Date('2026-12-15T12:00:00Z') })[0].dados
+  assert.doesNotMatch(txt, /sem alteração/); assert.match(txt, /sobrou depois de separar as outras matrículas/)
+  // a parcela SIGEF inteira continua "desenho inteiro e sem alteração"
+  assert.match(secoes(memoriaisCarHtml({ divisao, itens, geradoEm: new Date('2026-12-15T12:00:00Z') }))[0], /desenho inteiro e sem alteração/)
 })

@@ -46,8 +46,12 @@ function pontoInterno(geom) {
   return [(Math.min(...lng) + Math.max(...lng)) / 2, (Math.min(...lat) + Math.max(...lat)) / 2]
 }
 
+// o resto de uma parcela SIGEF separada: o lado de fora é do SIGEF, a divisa com as matrículas separadas não
+const restoSigef = peca => peca.origem === 'sigef' && Boolean(peca.separadaDe || /:resto$/.test(peca.id || ''))
+const origemCurta = peca => (restoSigef(peca) ? 'SIGEF, parte que sobrou (a conferir)' : ORIGENS[peca.origem] || peca.origem || '—')
 // o que cada peça diz sobre a origem do desenho (sem termos técnicos nem nome de fornecedor de IA)
 function origemTexto(peca) {
+  if (restoSigef(peca)) return 'O contorno é a parte da parcela SIGEF que sobrou depois de separar as outras matrículas: o lado de fora vem do SIGEF, mas a divisa com as matrículas separadas não é certificada (a conferir).'
   if (peca.origem === 'sigef') return 'O contorno vem do SIGEF: parcela georreferenciada e certificada pelo INCRA, desenho inteiro e sem alteração.'
   if (peca.origem === 'certidao') return 'O contorno vem das coordenadas escritas na certidão desta matrícula, desenhadas como estão.'
   if (peca.origem === 'proposta') return 'O contorno é uma proposta do VAL: a divisão deste CAR entre as matrículas foi calculada a partir das áreas das certidões e não é o desenho do registro.'
@@ -123,7 +127,7 @@ function quadroCapa(divisao, itens, cores, rotulos) {
   const porId = new Map(itens.map(it => [it.peca.id, it]))
   const linhas = divisao.pecas.map((p, i) => {
     const it = porId.get(p.id), sem = Boolean(it) && !temDesenho(it), a = it && !sem ? agricCapa(it) : null
-    return `<tr class="peca"><td class="t"><i class="cor" style="background:${cores[i]}"></i>${esc(rotulos[i])}</td><td class="t">${esc(p.cartorio || (p.cns ? `CNS ${p.cns}` : '—'))}</td><td class="t">${esc(ORIGENS[p.origem] || p.origem || '—')}</td>`
+    return `<tr class="peca"><td class="t"><i class="cor" style="background:${cores[i]}"></i>${esc(rotulos[i])}</td><td class="t">${esc(p.cartorio || (p.cns ? `CNS ${p.cns}` : '—'))}</td><td class="t">${esc(origemCurta(p))}</td>`
       + `<td>${num(p.areaNoCarHa)}${p.foraDoCarHa > 0 ? `<small>${num(p.foraDoCarHa)} ha fora deste CAR</small>` : ''}</td><td>${p.areaCertidaoHa ? num(p.areaCertidaoHa) : '—'}</td>`
       + `<td>${sem ? 'sem desenho' : a ? num(a.agricultavelHa) : '—'}</td><td>${sem ? 'sem desenho' : a ? num(a.lavouraHa) : '—'}</td><td class="t">${p.conferir ? 'a conferir' : '—'}</td></tr>`
   })
@@ -188,7 +192,7 @@ const kmlCar = (divisao, itens, rotulos) => {
     const agric = it.agric?.geom ? `<Placemark><name>Agricultável · ${num(a.agricultavelHa)} ha</name><styleUrl>#agricultavel</styleUrl>${multi(it.agric.geom)}</Placemark>` : ''
     const talhoes = (it.talhoes || []).map(t => `<Placemark><name>T${t.n} · ${num(t.areaHa)} ha</name><styleUrl>#talhao</styleUrl>${multi(t.geom)}</Placemark>`).join('')
     const vertices = per.glebas.flatMap(g => g.vertices).map(v => `<Placemark><name>${v.nome}</name><visibility>0</visibility><styleUrl>#vertice</styleUrl><description>N ${num(v.u[1])} m · E ${num(v.u[0])} m (UTM ${per.fuso}S)</description><Point><coordinates>${v.lng},${v.lat},0</coordinates></Point></Placemark>`).join('')
-    return `<Folder><name>${esc(rot)} · ${num(peca.areaMatriculaHa)} ha</name><open>0</open><description>${esc(`${ORIGENS[peca.origem] || ''}${peca.conferir ? ' · a conferir' : ''}`)}</description>`
+    return `<Folder><name>${esc(rot)} · ${num(peca.areaMatriculaHa)} ha</name><open>0</open><description>${esc(`${origemCurta(peca)}${peca.conferir && !restoSigef(peca) ? ' · a conferir' : ''}`)}</description>`
       + `<Placemark><name>Perímetro · ${esc(rot)}</name><styleUrl>#perimetro</styleUrl>${multi(peca.geomMatricula)}</Placemark>`
       + `${agric ? `<Folder><name>Agricultável</name>${agric}</Folder>` : ''}${talhoes ? `<Folder><name>Talhões</name>${talhoes}</Folder>` : ''}`
       + `<Folder><name>Vértices (${per.vertices})</name><visibility>0</visibility>${vertices}</Folder></Folder>`

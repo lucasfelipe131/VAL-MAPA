@@ -197,8 +197,20 @@ test('alvos que somam mais que o livre: reduzidos na proporção, aviso com quan
   conferirInvariantes(d)
 })
 
+test('[foco] matrícula de mesmo número e outro cartório (CNS) não se liga à parcela SIGEF: entra na proposta, com aviso', () => {
+  const d = montar({ pendentes: [pend('o', '1001', 20, { cns: '11.111-1', leituraId: 'L8', proprietarios: ['Dono de Outro Cartório'] })] })
+  assert.equal(peca(d, 'mat:o').origem, 'proposta')
+  const s = peca(d, 'sigef:p1')
+  assert.equal(s.leituraId, undefined); assert.equal(s.proprietarios, undefined); assert.equal(s.cartorio, '')
+  assert.ok(d.avisos.some(x => /outro cartório/.test(x) && /11\.111-1/.test(x) && /012345/.test(x)), d.avisos.join(' | '))
+  conferirInvariantes(d)
+  // sem CNS de um dos lados, vale o número
+  const d2 = montar({ pendentes: [pend('o', '1001', 20, { cns: '', leituraId: 'L8' })] })
+  assert.equal(peca(d2, 'mat:o'), undefined); assert.equal(peca(d2, 'sigef:p1').leituraId, 'L8')
+})
+
 test('pendente sem área divide o que sobra em partes iguais; matrícula já no SIGEF não vira outra peça', () => {
-  const d = montar({ pendentes: [pend('a', '1', 20), pend('b', '2', null), pend('c', '3', null), pend('s', '1001', 54, { leituraId: 'L9' })] })
+  const d = montar({ pendentes: [pend('a', '1', 20), pend('b', '2', null), pend('c', '3', null), pend('s', '1001', 54, { leituraId: 'L9', cns: '012345' })] })
   const sobra = d.fragmentos[0].areaHa - 20
   assert.ok(proximo(peca(d, 'mat:b').areaNoCarHa, sobra / 2, 0.1) && proximo(peca(d, 'mat:c').areaNoCarHa, sobra / 2, 0.1))
   assert.ok(d.avisos.some(x => /sem área/i.test(x)), d.avisos.join(' | '))
