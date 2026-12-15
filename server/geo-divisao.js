@@ -14,7 +14,6 @@ const LASCA_HA = 0.01
 const partes = g => (!g ? [] : g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [])
 const areaAnel = r => { let s = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) s += (r[j][0] + r[i][0]) * (r[j][1] - r[i][1]); return Math.abs(s) / 2 }
 const areaPoligonoM2 = p => areaAnel(p[0]) - p.slice(1).reduce((s, r) => s + areaAnel(r), 0)
-const areaMultiHa = mp => mp.reduce((s, p) => s + areaPoligonoM2(p), 0) / 10000
 
 // fuso e plano de metros a partir do centro da caixa das coordenadas
 function plano(...geoms) {
@@ -28,7 +27,21 @@ function plano(...geoms) {
 // dois desenhos dividem continua a mesma e o resultado guarda os vértices como vieram. Recortar em UTM entortaria as
 // bordas (um paralelo vira curva) e deixaria lascas finíssimas ao longo delas. Metros (UTM) só para medir área,
 // projetar vértices no eixo e posicionar as retas de corte.
-const haPoligono = (p, fuso) => areaPoligonoM2(p.map(r => r.map(([x, y]) => paraUTM(x, y, fuso)))) / 10000
+// Área: os lados são retos em lng/lat e encurvam em UTM (a corda de um lado de 30 km sobre o paralelo, a 28°S, passa
+// ~10 m dele), então vértice novo num lado longo (fim de corte, canto de parcela) mudava a área medida e as partes não
+// fechavam com o todo. Só para medir (a geometria fica como está), lado com mais de PASSO_M ganha pontos na reta
+// lng/lat: a área é a do polígono de bordas retas em lng/lat (flecha < 1 cm por trecho no Brasil).
+const PASSO_M = 500
+function anelM(r, fuso) {
+  const m = r.map(([x, y]) => paraUTM(x, y, fuso)), out = []
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+    const L = Math.hypot(m[i][0] - m[j][0], m[i][1] - m[j][1]), n = L > PASSO_M && L < 5e6 ? Math.ceil(L / PASSO_M) : 1
+    for (let k = 1; k < n; k++) out.push(paraUTM(r[j][0] + (r[i][0] - r[j][0]) * k / n, r[j][1] + (r[i][1] - r[j][1]) * k / n, fuso))
+    out.push(m[i])
+  }
+  return out
+}
+const haPoligono = (p, fuso) => areaPoligonoM2(p.map(r => anelM(r, fuso))) / 10000
 const haMulti = (mp, fuso) => mp.reduce((s, p) => s + haPoligono(p, fuso), 0)
 // resultado do recorte sem as lascas (polígono < 0,01 ha); nada sobrou → null
 function final(mp, fuso) {
@@ -37,7 +50,7 @@ function final(mp, fuso) {
 }
 
 export function areaHaGeom(geom) {
-  const pl = plano(geom); return pl ? areaMultiHa(pl.xy(geom)) : 0
+  const pl = plano(geom); return pl ? haMulti(partes(geom), pl.fuso) : 0
 }
 export function recortar(a, b) {
   const pl = plano(a, b); if (!pl) return null

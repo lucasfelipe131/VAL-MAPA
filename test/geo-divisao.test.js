@@ -514,3 +514,35 @@ test('[foco] ponta a ponta: CAR de 10 km com alvos 9998 + 2 ha e 9000 + 997 ha: 
     conferirInvariantes(d)
   }
 })
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 5: área medida com os lados longos subdivididos em lat/long (as partes fecham com o todo)
+// ---------------------------------------------------------------------------------------------
+// faixa de `km` × `wKm`: lado norte de um segmento só, sobre o paralelo `lat`; lado sul denso (um vértice a cada 50 m)
+function faixa(lng0, lat, km, wKm) {
+  const dL = km / (111.32 * Math.cos(lat * Math.PI / 180)), dW = wKm / 110.6, n = Math.ceil(km * 20)
+  const sul = Array.from({ length: n + 1 }, (_, i) => [lng0 + dL * (n - i) / n, lat - dW])
+  return { type: 'Polygon', coordinates: [[[lng0, lat], [lng0 + dL, lat], ...sul, [lng0, lat]]] }
+}
+const somaPartes = d => d.pecas.reduce((s, p) => s + p.areaNoCarHa, 0) + d.livre.areaHa
+
+test('[foco] partes + livre = CAR (0,05%) com lado longo de um segmento só: 4 propostas e cantos SIGEF sobre ele', () => {
+  // a corda em UTM de um lado de 30 km sobre o paralelo passa metros longe dele: vértice novo nesse lado (fim de corte,
+  // canto de parcela) mudava a área medida das partes, que deixavam de fechar com o CAR
+  const lat = -28.3, km = 30, lng0 = -57.2, car = faixa(lng0, lat, km, 1), A = areaHaGeom(car)
+  const dL = km / (111.32 * Math.cos(lat * Math.PI / 180)), sig = { id: 's', mats: ['9'], cns: '', nome: 'S', geom: retangulo(lng0 + dL / 3, lat - 0.5 / 110.6, lng0 + 2 * dL / 3, lat) }
+  const casos = [['4 propostas', montarDivisao({ car: { ...CAR, geom: car }, sigef: [], pendentes: [1, 2, 3, 4].map(i => pend(`p${i}`, String(i), A / 4)), ordem: null, achar: null })],
+    ['cantos SIGEF no lado longo', montarDivisao({ car: { ...CAR, geom: car }, sigef: [sig], pendentes: [], ordem: null, achar: null })]]
+  const fora = casos.filter(([, d]) => !proximo(somaPartes(d) / d.car.areaHa, 1, 0.0005))
+    .map(([rot, d]) => `${rot}: partes + livre − CAR = ${(somaPartes(d) - d.car.areaHa).toFixed(3)} ha (${((somaPartes(d) / d.car.areaHa - 1) * 100).toFixed(3)}%)`)
+  assert.deepEqual(fora, [])
+  assert.equal(casos[0][1].pecas.length, 4); assert.ok(peca(casos[1][1], 'sigef:s'))
+  for (const [, d] of casos) conferirInvariantes(d)
+})
+
+test('área de quadrado comum fica a mesma (1e-6) com os lados subdivididos', () => {
+  const pelasCordas = g => { const m = g.coordinates[0].map(([x, y]) => paraUTM(x, y, 21)); let s = 0; for (let i = 0, j = m.length - 1; i < m.length; j = i++) s += (m[j][0] + m[i][0]) * (m[j][1] - m[i][1]); return Math.abs(s) / 2 / 1e4 }
+  for (const g of [QUADRADO, quadradoKm(10, -57, -28.3), quadradoKm(20, -55.2, -13)]) {
+    assert.ok(proximo(areaHaGeom(g) / pelasCordas(g), 1, 1e-6), `${areaHaGeom(g)} vs ${pelasCordas(g)}`)
+  }
+})
