@@ -241,3 +241,16 @@ test('certidão em SAD 69 ou Córrego Alegre: o memorial (HTML e TXT) diz que as
   const sirgas = { ...cert, datumCertidao: undefined }, prop = { ...divisao.pecas[2], datumCertidao: 'sad69' }
   for (const p of [sirgas, prop]) assert.ok(!memoriaisCarTxt({ divisao: { ...d2, pecas: [p] }, itens: [{ ...itens[2], peca: p }] })[0].dados.includes('convertidas para SIRGAS'), p.origem)
 })
+
+test('resto de parcela SIGEF que passa para fora do CAR: a origem não diz que todo o lado de fora é SIGEF', () => {
+  const { divisao, itens } = montar()
+  const motivo = 'A parcela SIGEF passa 43,53 ha para fora deste CAR; este memorial descreve só a parte dentro dele, e a borda do CAR não é certificada.'
+  const resto = { ...divisao.pecas[0], id: 'sigef:9:resto', separadaDe: 'sigef:9', conferir: true, parcelaForaDoCarHa: 43.53, motivos: ['Parte da parcela SIGEF 9 que sobrou depois de separar as matrículas; a divisa interna não é certificada.', motivo] }
+  const d2 = { ...divisao, pecas: [resto, ...divisao.pecas.slice(1)] }, i2 = [{ ...itens[0], peca: resto }, ...itens.slice(1)]
+  const sec = secoes(memoriaisCarHtml({ divisao: d2, itens: i2, geradoEm: new Date('2026-12-15T12:00:00Z') }))[0]
+  const txt = memoriaisCarTxt({ divisao: d2, itens: i2, estilo: 'tecnico', geradoEm: new Date('2026-12-15T12:00:00Z') })[0].dados
+  for (const t of [sec, txt]) {
+    assert.doesNotMatch(t, /o lado de fora vem do SIGEF, mas/); assert.match(t, /borda do CAR/); assert.match(t, /sobrou depois de separar as outras matrículas/)
+    assert.ok(t.includes(motivo), 'o motivo sai no memorial')
+  }
+})

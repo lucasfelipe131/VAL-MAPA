@@ -189,6 +189,14 @@ const rotuloPend = p => listaMatriculas((p.matriculas || []).map(soDig).filter(B
 const rotuloSigef = s => `parcela SIGEF ${s?.nome ? `“${s.nome}”` : s?.id ?? ''}${s?.mats?.length ? ` (${listaMatriculas(s.mats)})` : ''}`
 const MOTIVO_PROPOSTA = 'Divisa proposta pela VAL pela área e pelas confrontações; confira no satélite.'
 const motivoSeparada = id => `Parte separada da parcela SIGEF ${String(id).replace(/^sigef:/, '')}: a divisa entre as matrículas não é certificada.`
+// Parcela SIGEF separada que passa mais de 0,01 ha para fora do CAR: o resto e as partes recortadas dela ficam só com a
+// parte no CAR, e onde a parcela sai do CAR a borda delas é a do CAR (declarada, não certificada). A parte que vem das
+// coordenadas da certidão não leva: o desenho dela é o da certidão dentro da parcela (pode sair do CAR, com a nota de
+// fora do CAR). O motor refaz o motivo ao salvar (MOTIVO_PARCELA_FORA acha o antigo).
+export const motivoParcelaFora = ha => `A parcela SIGEF passa ${Number(ha).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ha para fora deste CAR; este memorial descreve só a parte dentro dele, e a borda do CAR não é certificada.`
+export const MOTIVO_PARCELA_FORA = /^A parcela SIGEF passa .+ para fora deste CAR;/
+const foraDaParcela = dono => (dono && dono.foraDoCarHa > LASCA_HA ? dono.foraDoCarHa : 0)
+const comParcelaFora = (motivos, dono) => (foraDaParcela(dono) ? [...motivos, motivoParcelaFora(foraDaParcela(dono))] : motivos)
 
 // conserta o desenho (bordas que se cruzam, pontas dobradas) antes de recortar: polygon-clipping lança com anel
 // que se cruza. Sem conserto possível (ou sem anel de verdade) → null.
@@ -336,7 +344,7 @@ function novaPeca(o, carGeom) {
     conferir: Boolean(o.conferir), motivos: o.motivos || [], areaCertidaoHa: num(o.areaCertidaoHa), areaAlvoHa: num(o.areaAlvoHa), geomMatricula, geomNoCar,
     areaMatriculaHa: r4(areaHaGeom(calculo)), areaNoCarHa: r4(areaHaGeom(geomNoCar)), foraDoCarHa: geomMatricula === geomNoCar ? 0 : r4(areaHaGeom(tirar(calculo, carGeom)))
   }
-  for (const k of ['parcelaId', 'leituraId', 'separadaDe', 'proprietarios', 'datumCertidao']) if (o[k] !== undefined && o[k] !== null) p[k] = o[k]
+  for (const k of ['parcelaId', 'leituraId', 'separadaDe', 'proprietarios', 'datumCertidao', 'parcelaForaDoCarHa']) if (o[k] !== undefined && o[k] !== null) p[k] = o[k]
   return p
 }
 const dadosPend = p => ({ matriculas: p.matriculas, cns: p.cns, cartorio: p.cartorio, areaCertidaoHa: p.areaCertidaoHa, areaAlvoHa: p.areaAlvoHa, leituraId: p.leituraId, proprietarios: p.proprietarios })
@@ -538,8 +546,8 @@ function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos, erros })
       const usadasNoDono = dono ? new Set(ativos.filter(p => p.dentroDe === dono.id).flatMap(p => p.matriculas.map(soDig))) : null
       const fechaSempre = Boolean(dono) && dono.matriculas.every(m => usadasNoDono.has(soDig(m)))
       const { pecas: gs, cortes } = cortarPorArea(f.geom, alvosDoFragmento(ps, f, e.fragmento + 1, fechaSempre, avisos), e.eixo)
-      const novas = ps.map((p, i) => (gs[i] ? novaPeca({ ...dadosPend(p), id: `mat:${p.id}`, origem: 'proposta', conferir: true, separadaDe: dono?.id, geomNoCar: gs[i],
-        motivos: [MOTIVO_PROPOSTA, ...(dono ? [motivoSeparada(dono.id)] : []), ...(motivoDe.get(p.id) ? [motivoDe.get(p.id)] : [])] }, carGeom) : null))
+      const novas = ps.map((p, i) => (gs[i] ? novaPeca({ ...dadosPend(p), id: `mat:${p.id}`, origem: 'proposta', conferir: true, separadaDe: dono?.id, geomNoCar: gs[i], parcelaForaDoCarHa: foraDaParcela(dono) || undefined,
+        motivos: comParcelaFora([MOTIVO_PROPOSTA, ...(dono ? [motivoSeparada(dono.id)] : []), ...(motivoDe.get(p.id) ? [motivoDe.get(p.id)] : [])], dono) }, carGeom) : null))
       Object.assign(out, { eixo: e.eixo, cortes, pecas: ps.map(p => `mat:${p.id}`) })   // pecas[k] fica à esquerda do corte k (mesmo sem área)
       ps.forEach((p, i) => { if (novas[i]) pecas.push(novas[i]); else avisos.push(`A ${rotuloPend(p)} ficou sem área no pedaço ${e.fragmento + 1}.`) })
     }, `Não deu para dividir o pedaço ${e.fragmento + 1}; ${ps.map(rotuloPend).join(', ')} ficou de fora.`, `pedaço ${e.fragmento + 1}`)
@@ -561,7 +569,7 @@ function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos, erros })
       if (!resto) return
       const usadas = new Set(ativos.filter(p => p.dentroDe === s.id).flatMap(p => p.matriculas.map(soDig))), faltam = s.matriculas.filter(m => !usadas.has(soDig(m)))
       restos.set(s.id, novaPeca({ id: `${s.id}:resto`, matriculas: faltam.length ? faltam : s.matriculas, cns: s.cns, nome: s.nome, origem: 'sigef', conferir: true, parcelaId: s.parcelaId, separadaDe: s.id,
-        motivos: [`Parte da parcela SIGEF ${s.parcelaId} que sobrou depois de separar as matrículas; a divisa interna não é certificada.`], geomNoCar: resto }, carGeom))
+        motivos: comParcelaFora([`Parte da parcela SIGEF ${s.parcelaId} que sobrou depois de separar as matrículas; a divisa interna não é certificada.`], s), parcelaForaDoCarHa: foraDaParcela(s) || undefined, geomNoCar: resto }, carGeom))
       for (const fo of fragOut) if (fo.separadaDe === s.id && fo.pecas.length === fo.cortes.length) fo.pecas.push(`${s.id}:resto`)   // o resto do pedaço é dela
     }, `Não deu para recortar o que sobrou da parcela SIGEF ${s.parcelaId}; essa parte ficou sem matrícula.`, `resto ${s.id}`)
   }

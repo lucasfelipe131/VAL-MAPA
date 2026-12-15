@@ -462,6 +462,25 @@ test('Separar parcela SIGEF consertada (laço): a certidão entra como parte sep
   conferirInvariantes(d)
 })
 
+test('[foco] Separar parcela SIGEF que passa para fora do CAR: resto e parte separada dizem quanto e que a borda do CAR não é certificada', () => {
+  // parcela de ~98 ha com as matrículas 1001 e 1002, ~44% dela a oeste, fora do CAR (sonda resto.mjs)
+  const parcela = retangulo(-54.274, -28.31, -54.265, -28.30), fora = Math.round(areaHaGeom(tirar(parcela, QUADRADO)) * 1e4) / 1e4
+  const d = montar({ sigef: [{ id: 'p1', mats: ['1001', '1002'], cns: '', nome: 'Faz', geom: parcela }], pendentes: [pend('x', '1001', 20, { dentroDe: 'sigef:p1' })] })
+  const resto = peca(d, 'sigef:p1:resto'), x = peca(d, 'mat:x')
+  const motivo = `A parcela SIGEF passa ${fora.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ha para fora deste CAR; este memorial descreve só a parte dentro dele, e a borda do CAR não é certificada.`
+  assert.ok(fora > 40, String(fora))
+  for (const p of [resto, x]) {
+    assert.ok(p, d.pecas.map(q => q.id).join(' ')); assert.equal(p.conferir, true)
+    assert.ok(p.motivos.includes(motivo), `${p.id}: ${p.motivos.join(' | ')}`); assert.equal(p.parcelaForaDoCarHa, fora)
+  }
+  // o resto continua recortado ao CAR (a matrícula dele é a parte no CAR)
+  assert.equal(resto.foraDoCarHa, 0); assert.deepEqual(resto.geomMatricula, resto.geomNoCar)
+  conferirInvariantes(d)
+  // parcela toda dentro do CAR: nada muda
+  const d2 = montar({ sigef: [{ ...SIGEF_OESTE, mats: ['1001', '1002'] }], pendentes: [pend('x', '1001', 20, { dentroDe: 'sigef:p1' })] })
+  for (const p of [peca(d2, 'sigef:p1:resto'), peca(d2, 'mat:x')]) { assert.ok(!p.motivos.some(m => /para fora deste CAR/.test(m)), p.motivos.join(' | ')); assert.equal('parcelaForaDoCarHa' in p, false) }
+})
+
 // ---------------------------------------------------------------------------------------------
 // Fix round 2: limite acumulado da limpeza; desenho da certidão como lido; entrada torta
 // ---------------------------------------------------------------------------------------------

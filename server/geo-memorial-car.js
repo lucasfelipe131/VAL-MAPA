@@ -52,6 +52,8 @@ const restoSigef = peca => peca.origem === 'sigef' && Boolean(peca.separadaDe ||
 const origemCurta = peca => (restoSigef(peca) ? 'SIGEF, parte que sobrou (a conferir)' : ORIGENS[peca.origem] || peca.origem || '—')
 // o que cada peça diz sobre a origem do desenho (sem termos técnicos nem nome de fornecedor de IA)
 function origemTexto(peca) {
+  // parcela que passa para fora do CAR: onde ela sai, o lado de fora do resto é a borda do CAR, não o SIGEF
+  if (restoSigef(peca) && peca.parcelaForaDoCarHa > 0) return 'O contorno é a parte da parcela SIGEF, dentro deste CAR, que sobrou depois de separar as outras matrículas: o lado de fora vem do SIGEF onde a parcela fica dentro do CAR e da borda do CAR onde ela passa para fora; nem a borda do CAR nem a divisa com as matrículas separadas são certificadas (a conferir).'
   if (restoSigef(peca)) return 'O contorno é a parte da parcela SIGEF que sobrou depois de separar as outras matrículas: o lado de fora vem do SIGEF, mas a divisa com as matrículas separadas não é certificada (a conferir).'
   if (peca.origem === 'sigef') return 'O contorno vem do SIGEF: parcela georreferenciada e certificada pelo INCRA, desenho inteiro e sem alteração.'
   if (peca.origem === 'certidao') return 'O contorno vem das coordenadas escritas na certidão desta matrícula, desenhadas como estão.'
