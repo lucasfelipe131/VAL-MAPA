@@ -309,7 +309,7 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
       postas.push(noCar)
       const { perimetro: _p, confrontacoes: _c, ...dl } = dadosDaLeitura(c.m)
       d.pecas[c.i] = { ...c.p, ...dl, nome: '', origem: 'certidao', geomNoCar: noCar, geomMatricula: c.dono ? recortar(c.r.geom, consertado(c.dono.geomMatricula)) || noCar : c.r.lido,
-        motivos: c.r.motivos, conferir: Boolean(c.dono) || c.r.motivos.length > 0 }
+        motivos: c.r.motivos, conferir: Boolean(c.dono) || c.r.motivos.length > 0, ...(c.r.convertidoDe ? { datumCertidao: c.r.convertidoDe } : {}) }
     }
     for (const c of certidoes) {
       if (c.r?.geom) continue

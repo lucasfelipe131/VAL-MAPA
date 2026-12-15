@@ -336,13 +336,14 @@ function novaPeca(o, carGeom) {
     conferir: Boolean(o.conferir), motivos: o.motivos || [], areaCertidaoHa: num(o.areaCertidaoHa), areaAlvoHa: num(o.areaAlvoHa), geomMatricula, geomNoCar,
     areaMatriculaHa: r4(areaHaGeom(calculo)), areaNoCarHa: r4(areaHaGeom(geomNoCar)), foraDoCarHa: geomMatricula === geomNoCar ? 0 : r4(areaHaGeom(tirar(calculo, carGeom)))
   }
-  for (const k of ['parcelaId', 'leituraId', 'separadaDe', 'proprietarios']) if (o[k] !== undefined && o[k] !== null) p[k] = o[k]
+  for (const k of ['parcelaId', 'leituraId', 'separadaDe', 'proprietarios', 'datumCertidao']) if (o[k] !== undefined && o[k] !== null) p[k] = o[k]
   return p
 }
 const dadosPend = p => ({ matriculas: p.matriculas, cns: p.cns, cartorio: p.cartorio, areaCertidaoHa: p.areaCertidaoHa, areaAlvoHa: p.areaAlvoHa, leituraId: p.leituraId, proprietarios: p.proprietarios })
 
 // polígono das coordenadas da certidão, aceito se a área bate com a da certidão (10%) e ≥ 50% cai sobre o contorno;
-// sem vértices → null (proposta normal); recusado → { recusa }
+// sem vértices → null (proposta normal); recusado → { recusa }. convertidoDe: o datum (sad69, corrego) de onde as
+// coordenadas vieram para SIRGAS 2000, ou '' (vai para a peça, como datumCertidao, e para a nota do memorial)
 function lerCoordenadas(p, contorno, onde, fusoPadrao) {
   const per = p.perimetro
   if (!Array.isArray(per?.vertices) || !per.vertices.length) return null
@@ -358,11 +359,11 @@ function lerCoordenadas(p, contorno, onde, fusoPadrao) {
   if (!r.sistemaInformado) motivos.push('A certidão não diz o sistema das coordenadas; foram lidas como SIRGAS 2000.')
   if (!ref) motivos.push('A certidão não diz a área, então o desenho das coordenadas não pôde ser conferido.')
   if (c.texto) motivos.push(`O desenho das coordenadas tinha ${c.texto} e foi corrigido.`)
-  return { geom: c.geom, lido: r.geom, area, motivos }   // lido: como saiu das coordenadas (vai ao memorial)
+  return { geom: c.geom, lido: r.geom, area, motivos, convertidoDe: r.convertidoDe || '' }   // lido: como saiu das coordenadas (vai ao memorial)
 }
 
 // a mesma conferência das coordenadas que a montagem faz, para o motor refazer a peça de certidão ao salvar: null sem
-// vértices, { recusa } quando não passa, ou { geom, lido, area, motivos }. carGeom = contorno do CAR já consertado;
+// vértices, { recusa } quando não passa, ou { geom, lido, area, motivos, convertidoDe }. carGeom = contorno do CAR já consertado;
 // dono = peça SIGEF inteira da qual a certidão é parte separada
 export function coordenadasDaCertidao(p, carGeom, dono = null) {
   const r = lerCoordenadas(normalizarPendente({ ...p, id: texto(p?.id) || 'certidao' }), dono ? dono.geomNoCar : carGeom, dono ? 'a parcela SIGEF' : 'o CAR', fusoUTM(centroLng(carGeom)))
@@ -496,7 +497,7 @@ function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos, erros })
       if (!noCar) { paraPropor.push({ p: c.p, motivo: 'O desenho das coordenadas cai sobre matrículas já encaixadas.' }); return true }
       const perdeu = areaHaGeom(dentro) - areaHaGeom(noCar)
       const motivos = c.dono ? [motivoSeparada(c.dono.id), ...c.motivos] : c.motivos
-      const peca = novaPeca({ ...dadosPend(c.p), id: `mat:${c.p.id}`, origem: 'certidao', conferir: motivos.length > 0, motivos, separadaDe: c.dono?.id,
+      const peca = novaPeca({ ...dadosPend(c.p), id: `mat:${c.p.id}`, origem: 'certidao', conferir: motivos.length > 0, motivos, separadaDe: c.dono?.id, datumCertidao: c.convertidoDe || undefined,
         geomMatricula: c.dono ? recortar(c.geom, consertado.get(c.dono.id) || c.dono.geomMatricula) || noCar : c.lido, geomCalculo: c.dono ? undefined : c.geom, geomNoCar: noCar }, carGeom)
       if (perdeu >= LASCA_HA) avisos.push(`O desenho da ${rotuloPend(c.p)} passa ${fmtHa(perdeu)} por cima de matrículas já encaixadas; essa parte ficou com elas.`)
       pecas.push(peca)

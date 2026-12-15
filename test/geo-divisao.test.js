@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { paraUTM, deUTM, perimetro, divisas } from '../server/geo-exportar.js'
-import { poligonoDoPerimetro } from '../server/geo-perimetro.js'
+import { poligonoDoPerimetro, paraSirgas, normalizarPerimetro } from '../server/geo-perimetro.js'
 import polygonClipping from 'polygon-clipping'
 import { areaHaGeom, recortar, tirar, unir, fragmentos, cortarPorArea, aplicarCortes, ajustarCorte, montarDivisao, pedidoOrdem, vizinhosPorLado, ordemPorRegras, validarOrdem, createOrdenadorIA, confrontantesDaPeca, impressaoDivisao, ESQUEMA_ORDEM } from '../server/geo-divisao.js'
 
@@ -150,6 +150,24 @@ test('certidão com coordenadas: aceita, recusada pela área (vira proposta) e s
   // coordenadas sem sistema geodésico: usadas como SIRGAS 2000, mas a conferir
   const d3 = montar({ pendentes: [pend('c3', '3003', aNE, { perimetro: perimetroDe(NE, '') })] }), p3 = peca(d3, 'mat:c3')
   assert.equal(p3.origem, 'certidao'); assert.equal(p3.conferir, true); assert.ok(p3.motivos.some(m => /sistema/.test(m)))
+})
+
+test('[foco] certidão em UTM SAD 69: o desenho cai no lugar (< 0,5 m), sai certo e a peça guarda o datum convertido', () => {
+  const NE = retangulo(-54.265, -28.305, -54.26, -28.30), aNE = areaHaGeom(NE)
+  // ponto no datum antigo que vira `pt` em SIRGAS (inverso de paraSirgas por ponto fixo) e o UTM no elipsoide dele
+  const noDatum = (pt, s) => { let x = pt; for (let i = 0; i < 4; i++) { const y = paraSirgas(x, s); x = [x[0] + pt[0] - y[0], x[1] + pt[1] - y[1]] } return x }
+  for (const [sistema, elipsoide] of [['SAD 69', { a: 6378160, f: 1 / 298.25 }], ['Córrego Alegre', { a: 6378388, f: 1 / 297 }]]) {
+    const s = normalizarPerimetro({ sistema }).sistema
+    const vertices = NE.coordinates[0].slice(0, -1).map(([lng, lat], i) => { const [e, n] = paraUTM(...noDatum([lng, lat], s), 21, elipsoide); return { nome: `P${i + 1}`, n, e, lat: null, lng: null } })
+    const d = montar({ pendentes: [pend('c1', '3003', aNE, { leituraId: 'L1', perimetro: { temPerimetro: true, sistema: s, projecao: 'utm', fuso: 21, lados: [], confrontacoes: [], areaHa: null, pontoInicial: '', vertices } })] }), p = peca(d, 'mat:c1')
+    assert.equal(p.origem, 'certidao', d.avisos.join(' | ')); assert.equal(p.conferir, false, p.motivos.join(' | ')); assert.deepEqual(p.motivos, [])
+    assert.equal(p.datumCertidao, s)
+    p.geomMatricula.coordinates[0].slice(0, -1).forEach((c, i) => { const [x, y] = paraUTM(...c, 21), [x0, y0] = paraUTM(...NE.coordinates[0][i], 21); assert.ok(Math.hypot(x - x0, y - y0) < 0.5, `${sistema} vértice ${i}: ${Math.hypot(x - x0, y - y0).toFixed(2)} m`) })
+    conferirInvariantes(d)
+  }
+  // SIRGAS: nada convertido, sem o campo
+  const d = montar({ pendentes: [pend('c2', '3003', aNE, { perimetro: perimetroDe(NE), leituraId: 'L2' })] })
+  assert.equal(peca(d, 'mat:c2').origem, 'certidao'); assert.equal('datumCertidao' in peca(d, 'mat:c2'), false)
 })
 
 test('proposta: regras ordenam pelas confrontações; a ordem da IA, quando vale, manda', () => {

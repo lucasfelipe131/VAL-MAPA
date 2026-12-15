@@ -11,7 +11,8 @@ import { domainError } from '../server/rules.js'
 import { CLASSES_MB } from '../server/geo-mapbiomas.js'
 import { areaHaGeom, recortar, unir, SISTEMA_ORDEM } from '../server/geo-divisao.js'
 import { SISTEMA_MATRICULA } from '../server/geo-matricula.js'
-import { SISTEMA_PERIMETRO } from '../server/geo-perimetro.js'
+import { SISTEMA_PERIMETRO, paraSirgas } from '../server/geo-perimetro.js'
+import { paraUTM } from '../server/geo-exportar.js'
 
 // Base falsa em Santo Ângelo: CAR A quadrado (~108,9 ha) com a parcela SIGEF P1 na metade oeste (ligada a ele), o CAR B
 // vizinho a leste, o CAR F (filtro das parcelas que cruzam), o CAR L com laço e uma parcela SIGEF solta, sem CAR.
@@ -62,6 +63,11 @@ const LAUDO = { ehMatricula: true, legibilidade: 'boa', imovel: { matricula: '2.
 const PERIMETRO = { temPerimetro: true, sistema: 'SIRGAS 2000', projecao: 'geográficas', fuso: 0, meridianoCentral: 0,
   vertices: [['P1', -28.306, -54.265], ['P2', -28.306, -54.26], ['P3', -28.31, -54.26], ['P4', -28.31, -54.265]].map(([nome, lat, lng]) => ({ nome, norte: 0, leste: 0, latitude: String(lat), longitude: String(lng) })),
   lados: [], confrontacoes: [{ direcao: 'norte', confrontante: 'Matrícula 2.002', matricula: '2002', extensaoM: 490 }], areaHa: 0, pontoInicial: 'P1' }
+// a mesma certidão escrita em UTM SAD 69 (fuso 21): o ponto no datum antigo (inverso de paraSirgas por ponto fixo),
+// projetado no elipsoide UGGI-67
+const noSad69 = pt => { let x = pt; for (let i = 0; i < 4; i++) { const y = paraSirgas(x, 'sad69'); x = [x[0] + pt[0] - y[0], x[1] + pt[1] - y[1]] } return x }
+const PERIMETRO_SAD69 = { ...PERIMETRO, sistema: 'SAD-69', projecao: 'UTM', fuso: 21, meridianoCentral: -57,
+  vertices: PERIMETRO.vertices.map(v => { const [e, n] = paraUTM(...noSad69([Number(v.longitude), Number(v.latitude)]), 21, { a: 6378160, f: 1 / 298.25 }); return { nome: v.nome, norte: n, leste: e, latitude: '', longitude: '' } }) }
 
 // cliente falso da API (como em geo-matricula.test.js): responde pela instrução do pedido; `modo` muda o que dá errado
 const clienteFalso = (resposta, pedidos = []) => ({ beta: { messages: { stream: params => { pedidos.push(params); return { finalMessage: async () => (typeof resposta === 'function' ? resposta(params) : resposta) } } } } })
@@ -70,7 +76,7 @@ function iaFalsa() {
   const modo = { ordem: 'ok', perimetro: 'ok', laudo: null }, pedidos = []
   const cliente = clienteFalso(params => {
     if (params.system === SISTEMA_MATRICULA) return ok(modo.laudo || LAUDO)
-    if (params.system === SISTEMA_PERIMETRO) { if (modo.perimetro === 'erro') throw new Error('caiu a conexão (perímetro)'); return ok(modo.perimetro === 'semDatum' ? { ...PERIMETRO, sistema: '' } : PERIMETRO) }
+    if (params.system === SISTEMA_PERIMETRO) { if (modo.perimetro === 'erro') throw new Error('caiu a conexão (perímetro)'); return ok(modo.perimetro === 'semDatum' ? { ...PERIMETRO, sistema: '' } : modo.perimetro === 'sad69' ? PERIMETRO_SAD69 : PERIMETRO) }
     if (params.system === SISTEMA_ORDEM) {
       if (modo.ordem === 'erro') throw new Error('caiu a conexão (ordem)')
       // a "IA" inverte a ordem da lista que recebeu; inválida = cita uma matrícula que não existe
@@ -459,4 +465,26 @@ test('POST matrículas com divisao: true lê o laudo e o perímetro juntos (uma 
   const m2 = (await chamar('GET', `/api/geo/matriculas/${env2.body.id}`)).body
   assert.equal(m2.status, 'pronto'); assert.equal(m2.perimetro, null); assert.match(m2.perimetroErro, /perímetro/); assert.doesNotMatch(m2.perimetroErro, /caiu|Anthropic|API/)
   assert.equal((await chamar('GET', '/api/geo/matriculas/status')).body.usadasHoje, antes + 2)
+})
+
+test('[foco] certidão em UTM SAD 69: cai no lugar, sai certa; PUT refaz o datum pela leitura e o memorial traz a nota', async () => {
+  const { chamar, geo, ia } = await preparar()
+  ia.modo.perimetro = 'sad69'
+  const env = await chamar('POST', '/api/geo/matriculas', { imovelId: 'CAR:A', divisao: true, arquivos: [{ nome: 'sad69.pdf', dados: Buffer.from('%PDF-1.4 sad69').toString('base64') }] })
+  await geo.aguardarMatricula(env.body.id)
+  const d = (await chamar('POST', '/api/geo/divisao/CAR%3AA/propor', { pendentes: [{ id: 'c', leituraId: env.body.id }, { id: 'b', matricula: '2002', areaHa: 15 }] })).body.divisao
+  const c = peca(d, 'mat:c')
+  assert.equal(c.origem, 'certidao', d.avisos.join(' | ')); assert.equal(c.conferir, false, c.motivos.join(' | ')); assert.equal(c.datumCertidao, 'sad69')
+  c.geomMatricula.coordinates[0].slice(0, -1).forEach((q, i) => {
+    const v = PERIMETRO.vertices[i], [x, y] = paraUTM(...q, 21), [x0, y0] = paraUTM(Number(v.longitude), Number(v.latitude), 21)
+    assert.ok(Math.hypot(x - x0, y - y0) < 0.5, `vértice ${v.nome} a ${Math.hypot(x - x0, y - y0).toFixed(2)} m`)
+  })
+  conferirInvariantes(d)
+  // o campo não vem da tela: tirado da certidão e posto numa proposta, o servidor refaz pela leitura guardada
+  const troca = { ...d, pecas: d.pecas.map(p => (p.id === 'mat:c' ? { ...p, datumCertidao: undefined } : p.id === 'mat:b' ? { ...p, datumCertidao: 'corrego' } : p)) }
+  const s = (await chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: troca })).body.divisao
+  assert.equal(peca(s, 'mat:c').datumCertidao, 'sad69'); assert.equal('datumCertidao' in peca(s, 'mat:b'), false)
+  const nota = 'Coordenadas da certidão em SAD 69 convertidas para SIRGAS 2000 (IBGE, R.PR 1/2005).'
+  const html = String((await chamar('GET', '/api/geo/divisao/CAR%3AA/memorial?formato=html')).raw), txt = String((await chamar('GET', '/api/geo/divisao/CAR%3AA/memorial?formato=txt')).raw)
+  assert.equal(html.split(nota).length - 1, 1, 'só no memorial da certidão'); assert.equal(txt.split(nota).length - 1, 1)
 })

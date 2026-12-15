@@ -223,3 +223,21 @@ test('o resto de uma parcela SIGEF separada diz que é a parte que sobrou, a con
   // a parcela SIGEF inteira continua "desenho inteiro e sem alteração"
   assert.match(secoes(memoriaisCarHtml({ divisao, itens, geradoEm: new Date('2026-12-15T12:00:00Z') }))[0], /desenho inteiro e sem alteração/)
 })
+
+test('certidão em SAD 69 ou Córrego Alegre: o memorial (HTML e TXT) diz que as coordenadas foram convertidas', () => {
+  const { divisao, itens } = montar()
+  const cert = { ...divisao.pecas[2], id: 'mat:c', origem: 'certidao', conferir: false, motivos: [], datumCertidao: 'sad69' }
+  const d2 = { ...divisao, pecas: [divisao.pecas[0], divisao.pecas[1], cert] }, i2 = [itens[0], itens[1], { ...itens[2], peca: cert }]
+  const nota = 'Coordenadas da certidão em SAD 69 convertidas para SIRGAS 2000 (IBGE, R.PR 1/2005).'
+  for (const estilo of ['simples', 'tecnico']) {
+    const sec = secoes(memoriaisCarHtml({ divisao: d2, itens: i2, estilo, geradoEm: new Date('2026-12-15T12:00:00Z') }))
+    assert.ok(sec[2].includes(nota), estilo); assert.ok(!sec[0].includes('convertidas para SIRGAS') && !sec[1].includes('convertidas para SIRGAS'), estilo)
+    const txt = memoriaisCarTxt({ divisao: d2, itens: i2, estilo, geradoEm: new Date('2026-12-15T12:00:00Z') })
+    assert.ok(txt[2].dados.includes(nota), `TXT ${estilo}`); assert.ok(!txt[0].dados.includes('convertidas para SIRGAS'))
+  }
+  const corrego = { ...cert, datumCertidao: 'corrego' }
+  assert.ok(memoriaisCarTxt({ divisao: { ...d2, pecas: [corrego] }, itens: [{ ...itens[2], peca: corrego }] })[0].dados.includes('Coordenadas da certidão em Córrego Alegre convertidas para SIRGAS 2000 (IBGE, R.PR 1/2005).'))
+  // sem conversão (SIRGAS) ou peça que não é certidão: sem a nota
+  const sirgas = { ...cert, datumCertidao: undefined }, prop = { ...divisao.pecas[2], datumCertidao: 'sad69' }
+  for (const p of [sirgas, prop]) assert.ok(!memoriaisCarTxt({ divisao: { ...d2, pecas: [p] }, itens: [{ ...itens[2], peca: p }] })[0].dados.includes('convertidas para SIRGAS'), p.origem)
+})

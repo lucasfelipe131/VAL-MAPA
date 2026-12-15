@@ -10,6 +10,7 @@ import { esc } from './geo-texto.js'
 import { croquiSatelite } from './geo-croqui.js'
 import { unir } from './geo-divisao.js'
 import { resumoAgricola } from './geo-mapbiomas.js'
+import { notaConversao } from './geo-perimetro.js'
 import {
   memorialSimples, memorialTecnico, memorial, corpoMemorialSimples, corpoMemorialTecnico, ESTILO_MEMORIAL, ASSINATURAS,
   milharMatricula, num, deUTM, poligonoKml, corKml, zip, shapefileCamadasZip
@@ -62,6 +63,8 @@ function origemTexto(peca) {
 function imDaPeca({ peca, im = {}, uso }, rotulo) {
   const ms = mats(peca), nome = peca.nome || im.nome || '', notas = [...(im.notas || [])]
   const area = Number.isFinite(im.areaHa) ? im.areaHa : peca.areaMatriculaHa
+  // coordenadas da certidão em SAD 69 ou Córrego Alegre: os números do memorial (SIRGAS 2000) não são os da certidão
+  if (peca.origem === 'certidao' && notaConversao(peca.datumCertidao)) notas.push(notaConversao(peca.datumCertidao))
   if (peca.foraDoCarHa > 0) notas.push(`${ha(peca.foraDoCarHa)} desta matrícula ficam fora deste CAR. Este memorial descreve a matrícula inteira (${ha(area)}); dentro do CAR ficam ${ha(peca.areaNoCarHa)}.`)
   if (peca.conferir) notas.push(`A conferir: ${(peca.motivos || []).filter(Boolean).join(' ') || 'esta divisão precisa ser conferida com a matrícula e com o levantamento do local.'}`)
   return {
