@@ -24,15 +24,9 @@ function plano(...geoms) {
   const fuso = fusoUTM(lng)
   return { fuso, xy: g => partes(g).map(p => p.map(r => r.map(([x, y]) => paraUTM(x, y, fuso)))) }
 }
-// inverso exato de paraUTM: a série de deUTM erra até ~1 cm em relação a paraUTM, e cada recorte vai e volta de
-// UTM (o erro se acumularia e deixaria lascas nas bordas que coincidem); duas correções levam a volta a < 1 µm
-function deUTMexato(e, n, fuso) {
-  const alvo = deUTM(e, n, fuso); let [lng, lat] = alvo
-  for (let i = 0; i < 2; i++) { const [e1, n1] = paraUTM(lng, lat, fuso), [l1, t1] = deUTM(e1, n1, fuso); lng += alvo[0] - l1; lat += alvo[1] - t1 }
-  return [lng, lat]
-}
+// deUTM é o inverso exato de paraUTM: cada recorte vai e volta de UTM sem acumular erro
 const aGeom = (mp, fuso) => {
-  const ps = mp.map(p => p.map(r => r.map(([e, n]) => deUTMexato(e, n, fuso))))
+  const ps = mp.map(p => p.map(r => r.map(([e, n]) => deUTM(e, n, fuso))))
   return ps.length === 1 ? { type: 'Polygon', coordinates: ps[0] } : { type: 'MultiPolygon', coordinates: ps }
 }
 // Bordas que "coincidem" em lat/long não coincidem em UTM (um paralelo vira curva: ~1 cm de flecha em 1 km, e cresce
@@ -78,7 +72,7 @@ export function unir(...gs) {
 export function fragmentos(geom) {
   const pl = plano(geom); if (!pl) return []
   return limpar(pl.xy(geom)).map(p => ({ p, ha: areaPoligonoM2(p) / 10000 }))
-    .sort((x, y) => y.ha - x.ha).map(x => ({ type: 'Polygon', coordinates: x.p.map(r => r.map(([e, n]) => deUTMexato(e, n, pl.fuso))) }))
+    .sort((x, y) => y.ha - x.ha).map(x => ({ type: 'Polygon', coordinates: x.p.map(r => r.map(([e, n]) => deUTM(e, n, pl.fuso))) }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -104,7 +98,7 @@ function retaEm(d, t, mp) {
   return { a: [px - tx * diag, py - ty * diag], b: [px + tx * diag, py + ty * diag] }
 }
 const xyCorte = (c, fuso) => ({ a: paraUTM(c.a[0], c.a[1], fuso), b: paraUTM(c.b[0], c.b[1], fuso) })
-const lngLat = (p, fuso) => deUTMexato(p[0], p[1], fuso)
+const lngLat = (p, fuso) => deUTM(p[0], p[1], fuso)
 
 export function cortarPorArea(frag, alvosHa, eixo) {
   const pl = plano(frag); if (!pl) return { pecas: [], cortes: [] }

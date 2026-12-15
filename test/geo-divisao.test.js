@@ -11,10 +11,13 @@ const centroLat = g => { const pts = (g.type === 'Polygon' ? g.coordinates : g.c
 const proximo = (a, b, tol) => Math.abs(a - b) <= tol
 const anguloM = c => { const [x1, y1] = paraUTM(...c.a, 21), [x2, y2] = paraUTM(...c.b, 21); return Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI }
 
-test('deUTM desfaz paraUTM', () => {
-  for (const [lng, lat] of [[-54.26, -28.30], [-51.2, -30.0]]) {
-    const [e, n] = paraUTM(lng, lat), [lng2, lat2] = deUTM(e, n, Math.floor((lng + 180) / 6) + 1)
-    assert.ok(Math.abs(lng2 - lng) < 1e-7 && Math.abs(lat2 - lat) < 1e-7, `${lng2} ${lat2}`)
+test('deUTM desfaz paraUTM (inverso exato: ida e volta abaixo de 1 µm)', () => {
+  // inclui pontos a quase 3° do meridiano central, onde a série sozinha errava ~1 cm
+  for (const [lng, lat] of [[-54.26, -28.30], [-51.2, -30.0], [-54.01, -27.1], [-59.99, -33.7]]) {
+    const fuso = Math.floor((lng + 180) / 6) + 1, [e, n] = paraUTM(lng, lat), [lng2, lat2] = deUTM(e, n, fuso)
+    assert.ok(Math.abs(lng2 - lng) < 1e-11 && Math.abs(lat2 - lat) < 1e-11, `${lng2 - lng} ${lat2 - lat}`)
+    const [e2, n2] = paraUTM(lng2, lat2, fuso)
+    assert.ok(Math.abs(e2 - e) < 1e-6 && Math.abs(n2 - n) < 1e-6, `${e2 - e} ${n2 - n}`)
   }
 })
 

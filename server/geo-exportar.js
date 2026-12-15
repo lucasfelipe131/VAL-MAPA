@@ -19,8 +19,17 @@ export function paraUTM(lng, lat, fuso = fusoUTM(lng)) {
   const y = K0 * (M + N * tan * (Aa * Aa / 2 + (5 - T + 9 * C + 4 * C * C) * Aa ** 4 / 24 + (61 - 58 * T + T * T + 600 * C - 330 * EP2) * Aa ** 6 / 720)) + (lat < 0 ? 10000000 : 0)
   return [x, y]
 }
-// Inverso de paraUTM (hemisfério sul): E, N em metros -> [lng, lat]
+// Inverso de paraUTM (hemisfério sul): E, N em metros -> [lng, lat]. A série (Snyder) sozinha erra até ~1 cm em
+// relação a paraUTM perto da borda do fuso; duas correções de ponto fixo (x += série(E,N) − série(paraUTM(x))) fazem
+// a ida e volta fechar abaixo de 1 µm. Assim, coordenada UTM lida (certidão) sai igual no memorial, e recortes que
+// vão e voltam de UTM não acumulam erro.
 export function deUTM(e, n, fuso) {
+  const alvo = deUTMserie(e, n, fuso)
+  let [lng, lat] = alvo
+  for (let i = 0; i < 2; i++) { const [e1, n1] = paraUTM(lng, lat, fuso), [l1, t1] = deUTMserie(e1, n1, fuso); lng += alvo[0] - l1; lat += alvo[1] - t1 }
+  return [lng, lat]
+}
+function deUTMserie(e, n, fuso) {
   const rad = Math.PI / 180, lam0 = (fuso * 6 - 183) * rad, e4 = E2 * E2, e6 = e4 * E2
   const M = (n - 10000000) / K0, mu = M / (A * (1 - E2 / 4 - 3 * e4 / 64 - 5 * e6 / 256))
   const e1 = (1 - Math.sqrt(1 - E2)) / (1 + Math.sqrt(1 - E2))
