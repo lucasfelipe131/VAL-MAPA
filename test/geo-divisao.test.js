@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { paraUTM, deUTM } from '../server/geo-exportar.js'
-import { areaHaGeom, recortar, tirar, unir, fragmentos, cortarPorArea, aplicarCortes, ajustarCorte } from '../server/geo-divisao.js'
+import { paraUTM, deUTM, perimetro, divisas } from '../server/geo-exportar.js'
+import { poligonoDoPerimetro } from '../server/geo-perimetro.js'
+import { areaHaGeom, recortar, tirar, unir, fragmentos, cortarPorArea, aplicarCortes, ajustarCorte, montarDivisao, pedidoOrdem, vizinhosPorLado, ordemPorRegras, validarOrdem, createOrdenadorIA, confrontantesDaPeca, impressaoDivisao, ESQUEMA_ORDEM } from '../server/geo-divisao.js'
 
 const q = (x, y, d) => ({ type: 'Polygon', coordinates: [[[x, y], [x, y + d], [x + d, y + d], [x + d, y], [x, y]]] })
 const retangulo = (x0, y0, x1, y1) => ({ type: 'Polygon', coordinates: [[[x0, y0], [x0, y1], [x1, y1], [x1, y0], [x0, y0]]] })
@@ -77,4 +78,238 @@ test('geometria vazia ou corte inexistente não lança', () => {
   assert.equal(ajustarCorte(QUADRADO, cortes, 5, 30), null)
   assert.equal(ajustarCorte(QUADRADO, cortes, -1, 30), null)
   assert.equal(ajustarCorte(QUADRADO, [], 0, 30), null)
+})
+
+// ---------------------------------------------------------------------------------------------
+// Montagem da divisão (Task 3)
+// ---------------------------------------------------------------------------------------------
+const CAR = { id: 'car1', car: 'RS-4300000-ABCD', nome: 'Fazenda Teste', municipio: 'Ijuí', geom: QUADRADO }
+const OESTE = retangulo(-54.27, -28.31, -54.265, -28.30)
+const SIGEF_OESTE = { id: 'p1', mats: ['1001'], cns: '012345', nome: 'Gleba Oeste', geom: OESTE }
+// vizinhos fora do CAR: um CAR a oeste e uma parcela SIGEF ao norte
+const acharFalso = (lng, lat) => (lng < -54.27 ? { f: 'CAR', id: 'C2', nome: 'Vizinho Oeste', car: 'RS-0002', mat: '', mats: [] }
+  : lat > -28.30 ? { f: 'SIGEF', id: 'S9', nome: 'Fazenda Norte', car: '', mat: '999', mats: ['999'] } : null)
+const pend = (id, mat, areaHa, extra = {}) => ({ id, matriculas: [mat], cns: '099', cartorio: 'RI de Ijuí', areaCertidaoHa: areaHa, areaAlvoHa: areaHa, confrontacoes: [], ...extra })
+const perimetroDe = (g, sistema = 'SIRGAS 2000') => ({ temPerimetro: true, sistema, projecao: 'geo', fuso: null, lados: [], confrontacoes: [], areaHa: null, pontoInicial: '',
+  vertices: g.coordinates[0].slice(0, -1).map(([lng, lat], i) => ({ nome: `P${i + 1}`, n: null, e: null, lat, lng })) })
+const montar = (o = {}) => montarDivisao({ car: CAR, sigef: [SIGEF_OESTE], pendentes: [], ordem: null, achar: acharFalso, ...o })
+const peca = (d, id) => d.pecas.find(p => p.id === id)
+// as partes dentro do CAR + a área livre fecham com a área do CAR (± 0,5%) e nada se sobrepõe (0,01 ha)
+function conferirInvariantes(d) {
+  const soma = d.pecas.reduce((s, p) => s + p.areaNoCarHa, 0) + d.livre.areaHa
+  assert.ok(proximo(soma / d.car.areaHa, 1, 0.005), `${soma} vs ${d.car.areaHa}`)
+  for (let i = 0; i < d.pecas.length; i++) for (let j = i + 1; j < d.pecas.length; j++) assert.equal(recortar(d.pecas[i].geomNoCar, d.pecas[j].geomNoCar), null, `${d.pecas[i].id} × ${d.pecas[j].id}`)
+}
+
+test('SIGEF metade oeste: peça certa e livre ≈ metade; parcela que sai do CAR guarda o desenho inteiro', () => {
+  const d = montar()
+  assert.equal(d.pecas.length, 1)
+  const p = d.pecas[0]
+  assert.equal(p.id, 'sigef:p1'); assert.equal(p.origem, 'sigef'); assert.equal(p.conferir, false); assert.equal(p.parcelaId, 'p1')
+  assert.deepEqual(p.matriculas, ['1001']); assert.equal(p.cns, '012345'); assert.equal(p.foraDoCarHa, 0)
+  assert.deepEqual(d.car, { id: 'car1', car: 'RS-4300000-ABCD', nome: 'Fazenda Teste', municipio: 'Ijuí', areaHa: d.car.areaHa })
+  assert.ok(proximo(d.livre.areaHa / d.car.areaHa, 0.5, 0.005), String(d.livre.areaHa))
+  assert.equal(d.fragmentos.length, 1); assert.deepEqual(d.fragmentos[0].pecas, []); assert.equal(d.ordem.fonte, 'regras')
+  conferirInvariantes(d)
+  // parcela que passa 20% para fora do CAR: o desenho da matrícula fica inteiro, a parte no CAR é recortada
+  const sai = retangulo(-54.27125, -28.31, -54.265, -28.30)
+  const d2 = montar({ sigef: [{ ...SIGEF_OESTE, geom: sai }] }), q = d2.pecas[0]
+  assert.deepEqual(q.geomMatricula, sai)
+  assert.ok(q.foraDoCarHa > 0 && proximo(q.foraDoCarHa / q.areaMatriculaHa, 0.2, 0.01), String(q.foraDoCarHa))
+  assert.ok(proximo(q.areaNoCarHa, areaHaGeom(OESTE), 0.05)); assert.equal(q.conferir, false)
+  conferirInvariantes(d2)
+})
+
+test('[foco] duas parcelas SIGEF sobrepostas: a menor perde a sobreposição e nada se sobrepõe', () => {
+  const A = retangulo(-54.27, -28.31, -54.264, -28.30), B = retangulo(-54.266, -28.31, -54.262, -28.30)
+  // a menor vem primeiro na lista: a ordem é pela área
+  const d = montar({ sigef: [{ id: 'pB', mats: ['2'], cns: '1', nome: 'Menor', geom: B }, { id: 'pA', mats: ['1'], cns: '1', nome: 'Maior', geom: A }] })
+  const a = peca(d, 'sigef:pA'), b = peca(d, 'sigef:pB')
+  assert.ok(proximo(a.areaNoCarHa, areaHaGeom(A), 0.05)); assert.ok(proximo(b.areaNoCarHa, areaHaGeom(B) / 2, 0.05), String(b.areaNoCarHa))
+  assert.deepEqual(b.geomMatricula, B, 'o desenho SIGEF não muda'); assert.equal(b.conferir, false)
+  assert.ok(d.avisos.some(x => /sobrepõe/.test(x)), d.avisos.join(' | '))
+  conferirInvariantes(d)
+})
+
+test('certidão com coordenadas: aceita, recusada pela área (vira proposta) e sem sistema (a conferir)', () => {
+  const NE = retangulo(-54.265, -28.305, -54.26, -28.30), aNE = areaHaGeom(NE)
+  const d = montar({ pendentes: [pend('c1', '3003', aNE, { perimetro: perimetroDe(NE), leituraId: 'L1' })] }), p = peca(d, 'mat:c1')
+  assert.equal(p.origem, 'certidao'); assert.equal(p.conferir, false); assert.deepEqual(p.motivos, []); assert.equal(p.leituraId, 'L1')
+  assert.deepEqual(p.geomMatricula, poligonoDoPerimetro(perimetroDe(NE)).geom)
+  assert.ok(proximo(p.areaNoCarHa, aNE, 0.05)); assert.ok(proximo(d.livre.areaHa, d.car.areaHa / 2 - aNE, 0.1))
+  conferirInvariantes(d)
+  // área da certidão 30% maior que o desenho: não passa no teste de 10% e vai para a proposta, com o motivo
+  const d2 = montar({ pendentes: [pend('c2', '3003', aNE * 1.3, { perimetro: perimetroDe(NE) })] }), p2 = peca(d2, 'mat:c2')
+  assert.equal(p2.origem, 'proposta'); assert.equal(p2.conferir, true)
+  assert.ok(p2.motivos.some(m => /10%/.test(m)), p2.motivos.join(' | ')); assert.ok(proximo(p2.areaNoCarHa, aNE * 1.3, 0.1))
+  conferirInvariantes(d2)
+  // coordenadas sem sistema geodésico: usadas como SIRGAS 2000, mas a conferir
+  const d3 = montar({ pendentes: [pend('c3', '3003', aNE, { perimetro: perimetroDe(NE, '') })] }), p3 = peca(d3, 'mat:c3')
+  assert.equal(p3.origem, 'certidao'); assert.equal(p3.conferir, true); assert.ok(p3.motivos.some(m => /sistema/.test(m)))
+})
+
+test('proposta: regras ordenam pelas confrontações; a ordem da IA, quando vale, manda', () => {
+  const a = pend('a', '2001', 30, { confrontacoes: [{ direcao: 'sul', confrontante: 'Matrícula 2002', matricula: '2002', extensaoM: null }] })
+  const b = pend('b', '2002', 20)
+  const livre = montar().livre.areaHa
+  const d = montar({ pendentes: [b, a] })   // b vem antes na lista, mas a diz que b fica ao sul dela
+  const pa = peca(d, 'mat:a'), pb = peca(d, 'mat:b')
+  assert.equal(d.ordem.fonte, 'regras'); assert.deepEqual(d.ordem.fragmentos, [{ fragmento: 0, eixo: 'norte-sul', ordem: ['a', 'b'] }])
+  assert.ok(centroLat(pa.geomNoCar) > centroLat(pb.geomNoCar), 'a fica ao norte de b')
+  for (const p of [pa, pb]) { assert.equal(p.origem, 'proposta'); assert.equal(p.conferir, true); assert.ok(p.motivos.length); assert.deepEqual(p.geomMatricula, p.geomNoCar) }
+  assert.ok(proximo(pa.areaNoCarHa, 30, 0.1) && proximo(pb.areaNoCarHa, 20, 0.1), `${pa.areaNoCarHa} ${pb.areaNoCarHa}`)
+  assert.ok(proximo(d.livre.areaHa, livre - 50, 0.1), 'o que sobra fica sem matrícula')
+  assert.deepEqual(d.fragmentos[0].pecas, ['mat:a', 'mat:b']); assert.equal(d.fragmentos[0].cortes.length, 2)
+  conferirInvariantes(d)
+  // a IA inverte: vale a dela
+  const ia = { fragmentos: [{ fragmento: 0, eixo: 'norte-sul', ordem: ['b', 'a'] }], justificativa: 'A 2002 encosta na estrada do norte.', fonte: 'ia' }
+  const d2 = montar({ pendentes: [b, a], ordem: ia })
+  assert.equal(d2.ordem.fonte, 'ia'); assert.equal(d2.ordem.justificativa, ia.justificativa)
+  assert.ok(centroLat(peca(d2, 'mat:b').geomNoCar) > centroLat(peca(d2, 'mat:a').geomNoCar), 'b fica ao norte de a')
+  conferirInvariantes(d2)
+  // ordem da IA que não fecha: volta às regras, com aviso
+  const d3 = montar({ pendentes: [b, a], ordem: { ...ia, fragmentos: [{ fragmento: 0, eixo: 'norte-sul', ordem: ['b'] }] } })
+  assert.equal(d3.ordem.fonte, 'regras'); assert.ok(d3.avisos.some(x => /regras/.test(x)))
+})
+
+test('validarOrdem recusa id repetido, faltando ou desconhecido, pedaço inexistente e eixo inválido', () => {
+  const frs = [{ geom: QUADRADO, areaHa: 108 }], ps = [pend('a', '1', 10), pend('b', '2', 10)]
+  const com = (ordem, eixo = 'norte-sul', fragmento = 0) => ({ fragmentos: [{ fragmento, eixo, ordem }], justificativa: 'ok' })
+  assert.deepEqual(validarOrdem(com(['a', 'b']), frs, ps), { fragmentos: [{ fragmento: 0, eixo: 'norte-sul', ordem: ['a', 'b'] }], justificativa: 'ok', fonte: 'ia' })
+  assert.equal(validarOrdem(com(['a', 'a', 'b']), frs, ps), null, 'repetido')
+  assert.equal(validarOrdem(com(['a']), frs, ps), null, 'faltando')
+  assert.equal(validarOrdem(com(['a', 'b', 'z']), frs, ps), null, 'desconhecido')
+  assert.equal(validarOrdem(com(['a', 'b'], 'norte-sul', 3), frs, ps), null, 'pedaço')
+  assert.equal(validarOrdem(com(['a', 'b'], 'diagonal'), frs, ps), null, 'eixo')
+  assert.equal(validarOrdem(null, frs, ps), null)
+})
+
+test('alvos que somam mais que o livre: reduzidos na proporção, aviso com quanto falta', () => {
+  const d = montar({ pendentes: [pend('a', '1', 50), pend('b', '2', 30)] })   // 80 ha num livre de ~54 ha
+  const pa = peca(d, 'mat:a'), pb = peca(d, 'mat:b'), livre = d.fragmentos[0].areaHa
+  assert.ok(d.avisos.some(x => /faltam/.test(x)), d.avisos.join(' | '))
+  assert.ok(proximo(pa.areaNoCarHa / pb.areaNoCarHa, 50 / 30, 0.03), `${pa.areaNoCarHa} ${pb.areaNoCarHa}`)
+  assert.ok(proximo(pa.areaNoCarHa + pb.areaNoCarHa, livre, 0.1)); assert.ok(d.livre.areaHa < 0.05)
+  assert.equal(d.fragmentos[0].cortes.length, 1, 'a última fica com o resto')
+  conferirInvariantes(d)
+})
+
+test('pendente sem área divide o que sobra em partes iguais; matrícula já no SIGEF não vira outra peça', () => {
+  const d = montar({ pendentes: [pend('a', '1', 20), pend('b', '2', null), pend('c', '3', null), pend('s', '1001', 54, { leituraId: 'L9' })] })
+  const sobra = d.fragmentos[0].areaHa - 20
+  assert.ok(proximo(peca(d, 'mat:b').areaNoCarHa, sobra / 2, 0.1) && proximo(peca(d, 'mat:c').areaNoCarHa, sobra / 2, 0.1))
+  assert.ok(d.avisos.some(x => /sem área/i.test(x)), d.avisos.join(' | '))
+  assert.equal(peca(d, 'mat:s'), undefined); assert.equal(peca(d, 'sigef:p1').leituraId, 'L9'); assert.equal(peca(d, 'sigef:p1').areaCertidaoHa, 54)
+  assert.ok(d.avisos.some(x => /1001/.test(x) && /SIGEF/.test(x)))
+  conferirInvariantes(d)
+})
+
+test('Separar: pendentes dentro de uma parcela SIGEF com várias matrículas substituem a peça', () => {
+  const s = { ...SIGEF_OESTE, mats: ['1001', '1002'] }, aS = areaHaGeom(OESTE)
+  const d = montar({ sigef: [s], pendentes: [pend('x', '1001', 30, { dentroDe: 'sigef:p1' }), pend('y', '1002', 20, { dentroDe: 'sigef:p1' }), pend('z', '5005', 10)] })
+  assert.equal(peca(d, 'sigef:p1'), undefined, 'a peça SIGEF foi substituída')
+  const x = peca(d, 'mat:x'), y = peca(d, 'mat:y'), z = peca(d, 'mat:z')
+  for (const p of [x, y]) { assert.equal(p.separadaDe, 'sigef:p1'); assert.equal(p.conferir, true) }
+  assert.ok(proximo(x.areaNoCarHa, 30, 0.1)); assert.ok(proximo(x.areaNoCarHa + y.areaNoCarHa, aS, 0.1), 'a última fecha a parcela')
+  assert.ok(z.separadaDe === undefined && proximo(z.areaNoCarHa, 10, 0.1), 'z vai para a área livre')
+  assert.deepEqual(d.fragmentos.map(f => f.separadaDe || null).sort(), [null, 'sigef:p1'])
+  conferirInvariantes(d)
+})
+
+test('[foco] CAR com laço (bordas que se cruzam): não lança e avisa; sem conserto, divisão vazia', () => {
+  const laco = { type: 'Polygon', coordinates: [[[-54.27, -28.31], [-54.26, -28.30], [-54.26, -28.31], [-54.27, -28.30], [-54.27, -28.31]]] }
+  let d
+  assert.doesNotThrow(() => { d = montar({ car: { ...CAR, geom: laco }, pendentes: [pend('a', '1', 10)] }) })
+  assert.ok(d.avisos.some(x => /cruzam/.test(x)), d.avisos.join(' | '))
+  assert.ok(d.pecas.length >= 1); conferirInvariantes(d)
+  for (const geom of [null, { type: 'Polygon', coordinates: [] }, { type: 'Polygon', coordinates: [[[0, 0], [0, 0], [0, 0], [0, 0]]] }]) {
+    const v = montar({ car: { ...CAR, geom } })
+    assert.deepEqual(v.pecas, []); assert.ok(v.avisos.length); assert.equal(v.livre.areaHa, 0)
+  }
+})
+
+test('vizinhosPorLado e pedidoOrdem: lados com nomes e matrículas, sem documento de ninguém', () => {
+  const a = pend('a', '2001', 30, { confrontacoes: [{ direcao: 'sul', confrontante: 'Matrícula 2002', matricula: '2002' }], proprietarios: [{ nome: 'Fulano de Tal', documento: '123.456.789-09' }] })
+  const b = pend('b', '2002', 20)
+  const d = montar({ pendentes: [b, a] }), v = vizinhosPorLado(d.fragmentos[0].geom, acharFalso, d.pecas.filter(p => p.origem === 'sigef'))
+  assert.ok(v.oeste.some(n => /1001/.test(n)), JSON.stringify(v)); assert.ok(v.norte.some(n => /Fazenda Norte/.test(n)))
+  assert.deepEqual(v.leste, []); assert.ok(Object.values(v).every(l => l.length <= 4))
+  const txt = pedidoOrdem(d, [b, a], [v])
+  for (const s of [/"a"/, /"b"/, /2001/, /2002/, /Fazenda Norte/, /1001/, /ao sul/]) assert.match(txt, s)
+  assert.doesNotMatch(txt, /Fulano|123\.456/)
+})
+
+test('confrontantesDaPeca: o lado leste da peça oeste aponta a peça leste do mesmo CAR', () => {
+  const d = montar({ pendentes: [pend('l', '4004', 60)] })   // a única pendente fica com todo o livre
+  const oeste = peca(d, 'sigef:p1'), per = perimetro(oeste.geomMatricula, { tolerancia: 0 })
+  const conf = confrontantesDaPeca(per, oeste, d.pecas, acharFalso)
+  assert.equal(conf.length, per.glebas.length); assert.equal(conf[0].length, per.glebas[0].lados.length)
+  const lado = az => per.glebas[0].lados.findIndex(l => Math.abs(((l.az - az + 540) % 360) - 180) < 5)   // UTM: ~1,3° de convergência
+  assert.deepEqual(conf[0][lado(180)], { f: 'MAT', id: 'MAT:mat:l', mats: ['4004'], cns: '099', mesmoCar: true })
+  assert.equal(conf[0][lado(0)].id, 'C2', 'lado oeste: vizinho de fora do CAR')
+  assert.ok(divisas(per, conf)[0].some(t => t.vizinho?.f === 'MAT'), 'serve para divisas()')
+})
+
+// cliente falso da API (mesmo de test/geo-matricula.test.js)
+const clienteFalso = (resposta, pedidos = []) => ({ beta: { messages: { stream: params => { pedidos.push(params); return { finalMessage: async () => (typeof resposta === 'function' ? resposta(params) : resposta) } } } } })
+const ok = x => ({ stop_reason: 'end_turn', model: 'claude-opus-5-5', usage: { input_tokens: 900, output_tokens: 300 }, content: [{ type: 'text', text: JSON.stringify(x) }] })
+
+test('createOrdenadorIA: pede com esquema e devolve a ordem; sem cliente fica indisponível', async () => {
+  const resposta = { fragmentos: [{ fragmento: 0, eixo: 'norte-sul', ordem: ['b', 'a'] }], justificativa: 'A 2002 encosta na estrada.' }, pedidos = []
+  const ord = createOrdenadorIA({ cliente: clienteFalso(ok(resposta), pedidos) })
+  assert.equal(ord.disponivel, true)
+  assert.deepEqual(await ord.ordenar('Pedaço 0: 54 ha'), { ...resposta, fonte: 'ia' })
+  const p = pedidos[0]
+  assert.equal(p.model, 'claude-opus-5-5'); assert.deepEqual(p.output_config.format, { type: 'json_schema', schema: ESQUEMA_ORDEM })
+  assert.deepEqual(p.betas, ['server-side-fallback-2026-07-01']); assert.equal(p.fallbacks, 'default')
+  assert.match(p.messages[0].content.at(-1).text, /Pedaço 0: 54 ha/)
+  const fechado = s => (s.type === 'object' ? s.additionalProperties === false && Object.keys(s.properties).every(k => s.required.includes(k)) && Object.values(s.properties).every(fechado) : s.type === 'array' ? fechado(s.items) : true)
+  assert.ok(fechado(ESQUEMA_ORDEM))
+  // a API recusa o esquema: segunda tentativa com o JSON no texto
+  let n = 0
+  const erro = Object.assign(new Error('400 The compiled grammar is too large'), { status: 400 })
+  const r = await createOrdenadorIA({ cliente: clienteFalso(() => { if (++n === 1) throw erro; return { stop_reason: 'end_turn', content: [{ type: 'text', text: `Segue: ${JSON.stringify(resposta)}` }] } }) }).ordenar('x')
+  assert.equal(n, 2); assert.deepEqual(r.fragmentos, resposta.fragmentos)
+  await assert.rejects(createOrdenadorIA({ cliente: clienteFalso({ stop_reason: 'refusal', content: [] }) }).ordenar('x'), /recusa/)
+  const sem = createOrdenadorIA({})
+  assert.equal(sem.disponivel, false); await assert.rejects(sem.ordenar('x'))
+})
+
+test('impressaoDivisao: curta, estável e muda com o contorno do CAR ou as parcelas', () => {
+  const i = impressaoDivisao(QUADRADO, ['p1', 'p2'])
+  assert.match(i, /^[0-9a-f]{12}$/)
+  assert.equal(impressaoDivisao(QUADRADO, ['p2', 'p1']), i)
+  assert.notEqual(impressaoDivisao(q(-54.27, -28.31, 0.011), ['p1', 'p2']), i)
+  assert.notEqual(impressaoDivisao(QUADRADO, ['p1']), i)
+})
+
+test('ordemPorRegras: pedaço de área mais parecida, eixo pelo lado mais comprido, vizinho citado puxa para o seu lado', () => {
+  const alto = retangulo(-54.265, -28.31, -54.26, -28.30), largo = retangulo(-54.25, -28.31, -54.24, -28.308)
+  const frs = [{ geom: alto, areaHa: areaHaGeom(alto) }, { geom: largo, areaHa: areaHaGeom(largo) }]
+  const ps = [pend('p', '1', 4), pend('g', '2', 30), pend('m', '3', 18)]
+  const o = ordemPorRegras(frs, ps)
+  assert.equal(o.fonte, 'regras'); assert.ok(o.justificativa)
+  assert.deepEqual(o.fragmentos, [{ fragmento: 0, eixo: 'norte-sul', ordem: ['p', 'g'] }, { fragmento: 1, eixo: 'leste-oeste', ordem: ['m'] }])
+  // g diz que ao norte está a matrícula 999, que é o vizinho do norte do pedaço: g vai para o norte
+  frs[0].vizinhos = { norte: ['Fazenda Norte (parcela SIGEF, matrícula 999)'], sul: [], leste: [], oeste: [] }
+  ps[1].confrontacoes = [{ direcao: 'norte', confrontante: 'Fazenda Norte', matricula: '999' }]
+  assert.deepEqual(ordemPorRegras(frs, ps).fragmentos[0].ordem, ['g', 'p'])
+})
+
+test('[foco] recorte não deixa "cabelo" (ponta de largura zero) onde as bordas quase coincidem', () => {
+  // a parte da parcela no CAR volta de UTM com ~0,1 mm de diferença nas bordas que coincidem com as do CAR
+  const livre = tirar(QUADRADO, recortar(OESTE, QUADRADO))
+  assert.equal(livre.type, 'Polygon'); assert.equal(livre.coordinates.length, 1)
+  assert.equal(livre.coordinates[0].length, 5, JSON.stringify(livre.coordinates))
+  assert.equal(perimetro(livre, { tolerancia: 0 }).vertices, 4)
+  const [frag] = fragmentos({ type: 'MultiPolygon', coordinates: [livre.coordinates] })
+  assert.equal(frag.coordinates[0].length, 5)
+})
+
+test('pendente sem pedaço possível não derruba a ordem da IA; avisa que não coube', () => {
+  // o SIGEF cobre todo o CAR: a pendente não tem onde ficar; a ordem (vazia) da IA continua valendo
+  const d = montar({ sigef: [{ ...SIGEF_OESTE, geom: QUADRADO }], pendentes: [pend('a', '1', 10)], ordem: { fragmentos: [], justificativa: 'Nada a dividir.', fonte: 'ia' } })
+  assert.equal(d.ordem.fonte, 'ia'); assert.equal(d.fragmentos.length, 0)
+  assert.ok(d.avisos.some(x => /não coube/.test(x))); assert.ok(!d.avisos.some(x => /regras/.test(x)), d.avisos.join(' | '))
+  conferirInvariantes(d)
 })
