@@ -84,6 +84,9 @@ const DATUNS = {
   sad69: { a: 6378160, f: 1 / 298.25, d: [-67.348, 3.879, -38.223] },
   corrego: { a: 6378388, f: 1 / 297, d: [-206.048, 168.279, -3.823] }
 }
+// nome do datum para o texto e a nota do memorial quando as coordenadas da certidão foram convertidas
+export const NOMES_DATUM = { sad69: 'SAD 69', corrego: 'Córrego Alegre' }
+export const notaConversao = sistema => (NOMES_DATUM[sistema] ? `Coordenadas da certidão em ${NOMES_DATUM[sistema]} convertidas para SIRGAS 2000 (IBGE, R.PR 1/2005).` : '')
 export function paraSirgas([lng, lat], sistema) {
   const o = DATUNS[sistema]
   if (!o) return [lng, lat]
@@ -100,7 +103,7 @@ export function paraSirgas([lng, lat], sistema) {
 const noBrasil = ([lng, lat]) => lng >= -74 && lng <= -34 && lat >= -34 && lat <= 6
 export function poligonoDoPerimetro(p, { fusoPadrao = null } = {}) {
   const vs = p?.vertices || [], sistemaInformado = Boolean(p?.sistema)
-  const recusa = motivo => ({ geom: null, sistemaInformado, motivo })
+  const recusa = motivo => ({ geom: null, sistemaInformado, convertidoDe: '', motivo })
   const temGeo = v => Number.isFinite(v.lat) && Number.isFinite(v.lng), temUtm = v => Number.isFinite(v.n) && Number.isFinite(v.e)
   const citados = vs.filter(v => v.nome || temGeo(v) || temUtm(v) || Number.isFinite(v.lat) || Number.isFinite(v.lng) || Number.isFinite(v.n) || Number.isFinite(v.e))
   const usaveis = citados.filter(v => temGeo(v) || temUtm(v))
@@ -109,10 +112,12 @@ export function poligonoDoPerimetro(p, { fusoPadrao = null } = {}) {
   if (usaveis.length < citados.length) return recusa(`A certidão lista ${citados.length} vértices, mas só ${usaveis.length} têm coordenadas legíveis.`)
   const fuso = p.fuso || fusoPadrao
   if (usaveis.some(v => !temGeo(v)) && !fuso) return recusa('A certidão traz coordenadas UTM sem dizer o fuso.')
-  // cada vértice vale pelo que tem: lat/long, senão UTM no fuso lido
-  const pts = usaveis.map(v => paraSirgas(temGeo(v) ? [v.lng, v.lat] : deUTM(v.e, v.n, fuso), p.sistema))
+  // cada vértice vale pelo que tem: lat/long, senão UTM no fuso lido. UTM em SAD 69 ou Córrego Alegre se desfaz no
+  // elipsoide do datum (UGGI-67, Hayford), não no GRS 80: lá o erro passava de 10 m (SAD 69) e de 40 m (Córrego Alegre)
+  const datum = DATUNS[p.sistema] || null
+  const pts = usaveis.map(v => paraSirgas(temGeo(v) ? [v.lng, v.lat] : deUTM(v.e, v.n, fuso, datum), p.sistema))
   if (!pts.every(c => c.every(Number.isFinite) && noBrasil(c))) return recusa('As coordenadas da certidão caem fora do Brasil: confira o fuso e o sistema de coordenadas.')
   const anel = [...pts]
   if (anel[0][0] !== anel.at(-1)[0] || anel[0][1] !== anel.at(-1)[1]) anel.push([...anel[0]])
-  return { geom: { type: 'Polygon', coordinates: [anel] }, sistemaInformado, motivo: '' }
+  return { geom: { type: 'Polygon', coordinates: [anel] }, sistemaInformado, convertidoDe: datum ? p.sistema : '', motivo: '' }
 }

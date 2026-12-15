@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { grausDeTexto, normalizarPerimetro, paraSirgas, poligonoDoPerimetro, ESQUEMA_PERIMETRO } from '../server/geo-perimetro.js'
 import { createLeitorMatricula } from '../server/geo-matricula.js'
-import { paraUTM } from '../server/geo-exportar.js'
+import { paraUTM, deUTM } from '../server/geo-exportar.js'
 
 const clienteFalso = (resposta, pedidos = []) => ({ beta: { messages: { stream: params => { pedidos.push(params); return { finalMessage: async () => (typeof resposta === 'function' ? resposta(params) : resposta) } } } } })
 const ok = x => ({ stop_reason: 'end_turn', model: 'claude-opus-5-5', usage: { input_tokens: 9000, output_tokens: 3000 }, content: [{ type: 'text', text: JSON.stringify(x) }] })
@@ -106,6 +106,56 @@ test('normalizarPerimetro: sem fuso, o meridiano central define o fuso', () => {
   assert.equal(normalizarPerimetro({ fuso: 0, meridianoCentral: 51 }).fuso, 22)
   assert.equal(normalizarPerimetro({ fuso: 21, meridianoCentral: -51 }).fuso, 21)
   assert.equal(normalizarPerimetro({ fuso: 0, meridianoCentral: 0 }).fuso, null)
+})
+
+// Controle independente do datum: SIRGAS 2000 → datum antigo pela translação inversa (R.PR 1/2005) e projeção UTM no
+// elipsoide do datum (série de Snyder escrita aqui, sem usar o servidor). É o que uma certidão em SAD 69 ou Córrego
+// Alegre escreve para aquele ponto.
+const DATUM = { sad69: { a: 6378160, f: 1 / 298.25, d: [-67.348, 3.879, -38.223] }, corrego: { a: 6378388, f: 1 / 297, d: [-206.048, 168.279, -3.823] } }
+function deSirgas([lng, lat], o) {
+  const rad = Math.PI / 180, g2 = (1 / 298.257222101) * (2 - 1 / 298.257222101), phi = lat * rad, lam = lng * rad, Ng = 6378137 / Math.sqrt(1 - g2 * Math.sin(phi) ** 2)
+  const X = Ng * Math.cos(phi) * Math.cos(lam) - o.d[0], Y = Ng * Math.cos(phi) * Math.sin(lam) - o.d[1], Z = Ng * (1 - g2) * Math.sin(phi) - o.d[2]
+  const e2 = o.f * (2 - o.f), p = Math.hypot(X, Y)
+  let fi = Math.atan2(Z, p * (1 - e2))
+  for (let i = 0; i < 10; i++) { const N = o.a / Math.sqrt(1 - e2 * Math.sin(fi) ** 2); fi = Math.atan2(Z + e2 * N * Math.sin(fi), p) }
+  return [Math.atan2(Y, X) / rad, fi / rad]
+}
+function utmNoElipsoide(lng, lat, fuso, { a, f }) {
+  const E2 = f * (2 - f), EP2 = E2 / (1 - E2), K0 = 0.9996, rad = Math.PI / 180, phi = lat * rad, lam0 = (fuso * 6 - 183) * rad
+  const sin = Math.sin(phi), cos = Math.cos(phi), tan = Math.tan(phi), N = a / Math.sqrt(1 - E2 * sin * sin), T = tan * tan, C = EP2 * cos * cos, Aa = cos * (lng * rad - lam0), e4 = E2 * E2, e6 = e4 * E2
+  const M = a * ((1 - E2 / 4 - 3 * e4 / 64 - 5 * e6 / 256) * phi - (3 * E2 / 8 + 3 * e4 / 32 + 45 * e6 / 1024) * Math.sin(2 * phi) + (15 * e4 / 256 + 45 * e6 / 1024) * Math.sin(4 * phi) - (35 * e6 / 3072) * Math.sin(6 * phi))
+  return [K0 * N * (Aa + (1 - T + C) * Aa ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * EP2) * Aa ** 5 / 120) + 500000,
+    K0 * (M + N * tan * (Aa * Aa / 2 + (5 - T + 9 * C + 4 * C * C) * Aa ** 4 / 24 + (61 - 58 * T + T * T + 600 * C - 330 * EP2) * Aa ** 6 / 720)) + 10000000]
+}
+
+test('paraUTM e deUTM aceitam o elipsoide; sem ele, GRS 80 como antes', () => {
+  for (const [lng, lat] of [[-54.26, -28.30], [-51.2, -30.0], [-53.9, -27.1]]) {
+    const fuso = Math.floor((lng + 180) / 6) + 1
+    assert.deepEqual(paraUTM(lng, lat, fuso), paraUTM(lng, lat, fuso, { a: 6378137, f: 1 / 298.257222101 }), 'GRS 80 é o padrão')
+    assert.deepEqual(deUTM(...paraUTM(lng, lat, fuso), fuso), deUTM(...paraUTM(lng, lat, fuso), fuso, { a: 6378137, f: 1 / 298.257222101 }))
+    for (const o of Object.values(DATUM)) {
+      const [e, n] = paraUTM(lng, lat, fuso, o), [e0, n0] = utmNoElipsoide(lng, lat, fuso, o)
+      assert.ok(Math.abs(e - e0) < 1e-6 && Math.abs(n - n0) < 1e-6, `${e - e0}, ${n - n0}`)
+      assert.ok(Math.abs(e - paraUTM(lng, lat, fuso)[0]) > 1 || Math.abs(n - paraUTM(lng, lat, fuso)[1]) > 1, 'o elipsoide muda o resultado')
+      const [lng2, lat2] = deUTM(e, n, fuso, o)
+      assert.ok(Math.abs(lng2 - lng) < 1e-9 && Math.abs(lat2 - lat) < 1e-9, `${lng2 - lng}, ${lat2 - lat}`)
+    }
+  }
+})
+
+test('[foco] UTM em SAD 69 e Córrego Alegre: inverte no elipsoide do datum e cai a menos de 0,5 m do ponto SIRGAS', () => {
+  // quadrado perto da borda do fuso 22 (-54°) e outro perto do meridiano central (-51°)
+  for (const pts of [QUADRADO, [[-51.21, -30.01], [-51.2, -30.01], [-51.2, -30.0], [-51.21, -30.0]]]) for (const [sistema, o] of Object.entries(DATUM)) {
+    const vertices = pts.map((q, i) => { const [e, n] = utmNoElipsoide(...deSirgas(q, o), 22, o); return { nome: `P${i + 1}`, n, e, lat: null, lng: null } })
+    const r = poligonoDoPerimetro({ ...normalizarPerimetro({}), temPerimetro: true, sistema, projecao: 'utm', fuso: 22, vertices }, { fusoPadrao: 22 })
+    assert.ok(r.geom, r.motivo); assert.equal(r.sistemaInformado, true); assert.equal(r.convertidoDe, sistema)
+    pts.forEach((q, i) => assert.ok(metros(q, r.geom.coordinates[0][i]) < 0.5, `${sistema}, vértice ${i}: ${metros(q, r.geom.coordinates[0][i]).toFixed(2)} m`))
+    // em lat/long do datum também (a translação já usava o elipsoide certo)
+    const geo = poligonoDoPerimetro({ ...normalizarPerimetro({}), temPerimetro: true, sistema, projecao: 'geo', vertices: pts.map((q, i) => { const [lng, lat] = deSirgas(q, o); return { nome: `P${i + 1}`, n: null, e: null, lat, lng } }) })
+    pts.forEach((q, i) => assert.ok(metros(q, geo.geom.coordinates[0][i]) < 0.5, `${sistema} geo, vértice ${i}`))
+  }
+  // SIRGAS, WGS 84 ou sem sistema: nada convertido
+  for (const sistema of ['sirgas2000', 'wgs84', '']) assert.equal(poligonoDoPerimetro({ ...normalizarPerimetro({}), temPerimetro: true, sistema, projecao: 'utm', fuso: 22, vertices: verticesUTM(22) }).convertidoDe, '')
 })
 
 test('poligonoDoPerimetro: vértice sem coordenada recusa; lat/long e UTM misturados valem', () => {
