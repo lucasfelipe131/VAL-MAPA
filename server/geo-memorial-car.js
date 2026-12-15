@@ -67,7 +67,11 @@ function imDaPeca({ peca, im = {}, uso }, rotulo) {
     origemTexto: im.origemTexto || origemTexto(peca), notas, usoSolo: im.usoSolo ?? uso ?? undefined
   }
 }
+// peça sem desenho aproveitável (sem geometria da matrícula ou sem perímetro) não entra nos memoriais nem nos arquivos
+const temDesenho = it => Boolean(it?.peca?.geomMatricula && it.per?.glebas?.length && it.per.vertices > 0)
 const agricDe = it => it.agric || (it.uso?.classes ? resumoAgricola(it.uso.classes) : null)
+// a capa mostra o agricultável da mesma área que a coluna "Área no CAR" (dentro do CAR); o memorial usa a matrícula inteira
+const agricCapa = it => it?.agricNoCar || (it ? agricDe(it) : null)
 
 // ---------------------------------------------------------------------------------------------
 // Croquis
@@ -118,23 +122,24 @@ td.t,th.t{text-align:left}tr.total td{font-weight:700;border-top:1.5px solid #1c
 function quadroCapa(divisao, itens, cores, rotulos) {
   const porId = new Map(itens.map(it => [it.peca.id, it]))
   const linhas = divisao.pecas.map((p, i) => {
-    const it = porId.get(p.id), a = it ? agricDe(it) : null
+    const it = porId.get(p.id), sem = Boolean(it) && !temDesenho(it), a = it && !sem ? agricCapa(it) : null
     return `<tr class="peca"><td class="t"><i class="cor" style="background:${cores[i]}"></i>${esc(rotulos[i])}</td><td class="t">${esc(p.cartorio || (p.cns ? `CNS ${p.cns}` : '—'))}</td><td class="t">${esc(ORIGENS[p.origem] || p.origem || '—')}</td>`
       + `<td>${num(p.areaNoCarHa)}${p.foraDoCarHa > 0 ? `<small>${num(p.foraDoCarHa)} ha fora deste CAR</small>` : ''}</td><td>${p.areaCertidaoHa ? num(p.areaCertidaoHa) : '—'}</td>`
-      + `<td>${a ? num(a.agricultavelHa) : '—'}</td><td>${a ? num(a.lavouraHa) : '—'}</td><td class="t">${p.conferir ? 'a conferir' : '—'}</td></tr>`
+      + `<td>${sem ? 'sem desenho' : a ? num(a.agricultavelHa) : '—'}</td><td>${sem ? 'sem desenho' : a ? num(a.lavouraHa) : '—'}</td><td class="t">${p.conferir ? 'a conferir' : '—'}</td></tr>`
   })
-  const soma = k => itens.reduce((s, it) => s + (agricDe(it)?.[k] || 0), 0), temAgric = itens.some(it => agricDe(it))
+  const comD = itens.filter(temDesenho), soma = k => comD.reduce((s, it) => s + (agricCapa(it)?.[k] || 0), 0), temAgric = comD.some(it => agricCapa(it))
   linhas.push(`<tr class="livre"><td class="t" colspan="3">Parte sem matrícula</td><td>${num(divisao.livre?.areaHa || 0)}</td><td>—</td><td>—</td><td>—</td><td class="t">—</td></tr>`)
   linhas.push(`<tr class="total"><td class="t" colspan="3">Total do CAR</td><td>${num(divisao.car.areaHa)}</td><td>—</td><td>${temAgric ? num(soma('agricultavelHa')) : '—'}</td><td>${temAgric ? num(soma('lavouraHa')) : '—'}</td><td class="t"></td></tr>`)
   return `<table><thead><tr><th class="t">Matrícula</th><th class="t">Cartório</th><th class="t">Origem</th><th>Área no CAR (ha)</th><th>Área da certidão (ha)</th><th>Agricultável (ha)</th><th>Lavoura (ha)</th><th class="t">Situação</th></tr></thead><tbody>${linhas.join('')}</tbody></table>`
 }
-function capaHtml(divisao, itens, cores, rotulos, geradoEm) {
+function capaHtml(divisao, itens, cores, rotulos, geradoEm, semDesenho = []) {
   const c = divisao.car, algumaConferir = divisao.pecas.some(p => p.conferir)
   return `<section class="capa"><h1>Memoriais do CAR</h1><p class="sub">${esc(c.nome || 'Imóvel sem nome no CAR')}${c.municipio ? ` · ${esc(c.municipio)}/RS` : ''}</p>
 <dl><dt>Código do CAR</dt><dd>${esc(c.car || String(c.id ?? ''))}</dd><dt>Área do CAR</dt><dd>${ha(c.areaHa)}</dd><dt>Matrículas</dt><dd>${divisao.pecas.length}</dd></dl>
 ${croquiCapa(divisao, cores, rotulos)}
 <h2>Quadro resumo</h2>${quadroCapa(divisao, itens, cores, rotulos)}
 <p class="nota">As áreas são as de dentro do CAR; os totais fecham com a área do CAR. Agricultável = lavoura + mosaico de usos + pastagem plantada, pelo MapBiomas.${algumaConferir ? ' As linhas marcadas pedem conferência com a matrícula e com o levantamento do local.' : ''}</p>
+${semDesenho.map(t => `<p class="aviso">${esc(t)}</p>`).join('')}
 ${(divisao.avisos || []).length ? `<h2>Avisos</h2><ul class="obs">${divisao.avisos.map(a => `<li>${esc(a)}</li>`).join('')}</ul>` : ''}
 <p class="aviso">Feito automaticamente pelo VAL Geomap em ${geradoEm.toLocaleDateString('pt-BR')}, com dados públicos e as certidões enviadas. Serve para conferir áreas e conversar com o produtor. Para registro em cartório, desmembramento ou certificação no INCRA, é preciso o levantamento de um profissional habilitado, com ART ou TRT.</p></section>`
 }
@@ -159,11 +164,14 @@ function secaoMatricula(it, i, divisao, cores, rotulos, estilo, geradoEm) {
 const identidades = divisao => ({ cores: divisao.pecas.map((_, i) => CORES_MATRICULAS[i % CORES_MATRICULAS.length]), rotulos: divisao.pecas.map(rotuloPeca) })
 const posicaoDe = (divisao, it, i) => { const k = divisao.pecas.findIndex(p => p.id === it.peca.id); return k >= 0 ? k : Math.min(i, divisao.pecas.length - 1) }
 
-export function memoriaisCarHtml({ divisao, itens = [], estilo = 'simples', geradoEm = new Date() } = {}) {
+export function memoriaisCarHtml({ divisao, itens: itens0 = [], estilo = 'simples', geradoEm = new Date() } = {}) {
   const { cores, rotulos } = identidades(divisao)
+  let itens = itens0
+  const semDesenho = itens.filter(it => !temDesenho(it)).map(it => `${rotulos[posicaoDe(divisao, it, 0)]}: sem desenho, não entrou nos memoriais.`)
+  itens = itens.filter(temDesenho)
   const secoes = itens.map((it, i) => secaoMatricula(it, posicaoDe(divisao, it, i), divisao, cores, rotulos, estilo, geradoEm))
   const titulo = `Memoriais do CAR · ${divisao.car.nome || divisao.car.car || ''}`
-  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(titulo)}</title><style>${ESTILO_MEMORIAL}${CSS_CAR}</style></head><body><div class="acoes"><button onclick="print()">Imprimir ou salvar em PDF</button></div>${capaHtml(divisao, itens, cores, rotulos, geradoEm)}${secoes.join('\n')}</body></html>`
+  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(titulo)}</title><style>${ESTILO_MEMORIAL}${CSS_CAR}</style></head><body><div class="acoes"><button onclick="print()">Imprimir ou salvar em PDF</button></div>${capaHtml(divisao, itens0, cores, rotulos, geradoEm, semDesenho)}${secoes.join('\n')}</body></html>`
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -218,8 +226,8 @@ function nomesTxt(divisao, itens) {
     usados.add(nome); return `${nome}.txt`
   })
 }
-export function memoriaisCarZip({ divisao, itens = [], estilo = 'simples', geradoEm = new Date() } = {}) {
-  const { rotulos } = identidades(divisao), nomes = nomesTxt(divisao, itens)
+export function memoriaisCarZip({ divisao, itens: todos = [], estilo = 'simples', geradoEm = new Date() } = {}) {
+  const itens = todos.filter(temDesenho), { rotulos } = identidades(divisao), nomes = nomesTxt(divisao, itens)
   const cod = String(divisao.car.car || divisao.car.id || 'sem-codigo').replace(/[^\w.-]+/g, '_')
   const kmz = zip([{ nome: 'doc.kml', dados: kmlCar(divisao, itens, rotulos) }])
   const txts = itens.map((it, i) => {

@@ -167,3 +167,43 @@ test('memoriaisCarZip: duas peças sem número e nomes repetidos nunca colidem; 
   for (const n of ['matricula-sem-numero-2.txt', 'matricula-sem-numero-2-2.txt', 'matricula-1235.txt', 'matricula-1235-2.txt']) assert.ok(nomes.includes(n), n)
   assert.match(lerZip(memoriaisCarZip({ divisao, itens, estilo: 'tecnico' }))['matricula-1235.txt'].toString(), /Inicia-se a descrição/)
 })
+
+test('[fix] peça sem desenho: linha na capa com "sem desenho", sem memorial nem arquivos, e a nota na capa', () => {
+  for (const quebrar of [it => ({ ...it, peca: { ...it.peca, geomMatricula: null } }), it => ({ ...it, per: undefined }), it => ({ ...it, per: { glebas: [], vertices: 0 } })]) {
+    const { divisao, itens } = montar()
+    const ruim = [quebrar(itens[0]), itens[1], itens[2]]
+    const html = memoriaisCarHtml({ divisao, itens: ruim }), capa = html.split('<section class="mat"')[0]
+    assert.equal(secoes(html).length, 2)
+    assert.match(capa, /M 1\.235: sem desenho, não entrou nos memoriais\./); assert.match(capa, /sem desenho<\/td><td>sem desenho/)
+    assert.equal((capa.match(/<tr class="peca"/g) || []).length, 3, 'a linha da peça continua na capa')
+    const arqs = lerZip(memoriaisCarZip({ divisao, itens: ruim }))
+    assert.ok(!('matricula-1235.txt' in arqs)); assert.ok('matricula-1234-1236.txt' in arqs)
+    const gj = JSON.parse(arqs['matriculas.geojson'].toString())
+    assert.equal(gj.features.filter(f => f.properties.camada === 'perimetro').length, 2)
+    assert.ok(Object.keys(lerZip(arqs['matriculas.shp.zip'])).includes('matriculas.shp'))
+  }
+})
+
+test('[fix] peça MultiPolygon (duas glebas): a seção mostra as duas e Shapefile e GeoJSON levam a peça', () => {
+  const { divisao, itens } = montar()
+  const multi = { type: 'MultiPolygon', coordinates: [P1.coordinates, ret(-54.2655, S, -54.2650, -28.305).coordinates] }
+  const peca = { ...itens[0].peca, geomMatricula: multi }
+  const per = perimetro(multi, { tolerancia: 0 })
+  assert.equal(per.glebas.length, 2)
+  const it = { ...itens[0], peca, per, conf: null, opts: {} }
+  const html = memoriaisCarHtml({ divisao, itens: [it] })
+  const sec = secoes(html)[0]
+  assert.match(sec, /Gleba 1/); assert.match(sec, /Gleba 2/)
+  const arqs = lerZip(memoriaisCarZip({ divisao, itens: [it] }))
+  assert.equal(JSON.parse(arqs['matriculas.geojson'].toString()).features.find(f => f.properties.camada === 'perimetro').geometry.type, 'MultiPolygon')
+  assert.ok(lerZip(arqs['matriculas.shp.zip'])['matriculas.shp'].length > 100)
+})
+
+test('[fix] a capa usa agricNoCar (mesma área da coluna "Área no CAR") e o memorial usa agric', () => {
+  const { divisao, itens } = montar()
+  const a = { ...itens[0].agric }, dentro = { ...a, agricultavelHa: 7.77, lavouraHa: 5.55 }
+  const html = memoriaisCarHtml({ divisao, itens: [{ ...itens[0], agricNoCar: dentro }, itens[1], itens[2]] })
+  const capa = html.split('<section class="mat"')[0], sec = secoes(html)[0]
+  assert.match(capa, /<td>7,77<\/td><td>5,55<\/td>/); assert.equal(capa.split('<td>13,00</td>').length - 1, 2, 'só as outras duas peças mostram 13,00')
+  assert.match(sec, /<td>13,00<\/td>/)
+})
