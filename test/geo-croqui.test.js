@@ -60,6 +60,38 @@ test('barra de escala redonda, norte desenhado e fundo neutro quando o ladrilho 
   assert.match(h, /background:#d5ddd9/)
 })
 
+test('escala: rótulo e largura da barra batem com metros por pixel calculados à parte', () => {
+  const lat = -28.3, h = croquiSatelite([{ tipo: 'poligono', geom: quadrado(100, -54.26, lat), cor: '#fff' }], { largura: 720, altura: 520 })
+  const z = +h.match(/tile\/(\d+)\//)[1], mpp = 156543.034 * Math.cos(lat * Math.PI / 180) / 2 ** z
+  assert.equal(z, 15)
+  // 1/5 da largura = 144 px = ~604 m: o comprimento redondo mais perto é 500 m (com mpp 2x errado seria 1 km)
+  const alvo = mpp * 720 / 5, k = Math.floor(Math.log10(alvo))
+  const passo = [k - 1, k, k + 1].flatMap(e => [1, 2, 5].map(m => m * 10 ** e)).sort((a, b) => Math.abs(Math.log(a / alvo)) - Math.abs(Math.log(b / alvo)))[0]
+  assert.equal(passo, 500)
+  assert.match(h, />500 m<\/text>/)
+  const meia = +h.match(/<rect width="([\d.]+)" height="6" fill="#111"\/>/)[1]
+  assert.ok(Math.abs(2 * meia - passo / mpp) < 0.3, `barra ${2 * meia}px, esperado ${passo / mpp}`)
+})
+
+test('ladrilhos alinhados ao desenho: índice do ladrilho e posição do ponto dentro dele', () => {
+  const lng = -52.41, lat = -28.26, W = 720, H = 520
+  const h = croquiSatelite([{ tipo: 'ponto', coords: [lng, lat], cor: '#111' }], { largura: W, altura: H })
+  // fórmulas padrão de slippy map, sem usar pixelMercator
+  const z = 17, n = 2 ** z, r = lat * Math.PI / 180
+  const gx = (lng + 180) / 360 * n, gy = (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n
+  const tx = Math.floor(gx), ty = Math.floor(gy)
+  assert.match(h, new RegExp(`tile/${z}/${ty}/${tx}"`))
+  const [, cx, cy] = h.match(/<circle cx="([\d.]+)" cy="([\d.]+)" r="4"/).map(Number)
+  const t = h.match(new RegExp(`tile/${z}/${ty}/${tx}"[^>]*left:([\\d.-]+)%;top:([\\d.-]+)%`))
+  const left = +t[1] * W / 100, top = +t[2] * H / 100
+  assert.ok(cx >= left && cx < left + 256 && cy >= top && cy < top + 256, 'o ponto cai dentro do ladrilho certo')
+  assert.ok(Math.abs(cx - left - (gx - tx) * 256) < 0.2, `x no ladrilho ${cx - left}`)
+  assert.ok(Math.abs(cy - top - (gy - ty) * 256) < 0.2, `y no ladrilho ${cy - top}`)
+  // e os ladrilhos vizinhos continuam em grade: 256 px de passo
+  const pos = [...h.matchAll(/tile\/17\/(\d+)\/(\d+)"[^>]*left:([\d.-]+)%;top:([\d.-]+)%/g)].map(m => ({ y: +m[1], x: +m[2], l: +m[3] * W / 100, t: +m[4] * H / 100 }))
+  for (const p of pos) { assert.ok(Math.abs(p.l - left - (p.x - tx) * 256) < 0.1); assert.ok(Math.abs(p.t - top - (p.y - ty) * 256) < 0.1) }
+})
+
 test('texto e título são escapados; sem camadas não desenha nada', () => {
   const h = croquiSatelite([{ tipo: 'rotulo', coords: [-54.26, -28.3], texto: '<img src=x onerror=1>&' }], { titulo: 'A <b>"B"</b>' })
   assert.doesNotMatch(h, /<img src=x/); assert.match(h, /&lt;img src=x onerror=1&gt;&amp;/); assert.match(h, /A &lt;b&gt;&quot;B&quot;&lt;\/b&gt;/)
