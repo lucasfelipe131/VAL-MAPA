@@ -99,16 +99,19 @@ export function paraSirgas([lng, lat], sistema) {
 // --- polígono -------------------------------------------------------------------------------------------
 const noBrasil = ([lng, lat]) => lng >= -74 && lng <= -34 && lat >= -34 && lat <= 6
 export function poligonoDoPerimetro(p, { fusoPadrao = null } = {}) {
-  const vs = p?.vertices || []
-  const geo = vs.filter(v => Number.isFinite(v.lat) && Number.isFinite(v.lng))
-  const utm = vs.filter(v => Number.isFinite(v.n) && Number.isFinite(v.e))
-  const sistemaInformado = Boolean(p?.sistema)
-  const usaGeo = geo.length >= 3
-  if (!usaGeo && utm.length < 3) return { geom: null, sistemaInformado, motivo: 'A certidão traz menos de 3 vértices com coordenadas.' }
+  const vs = p?.vertices || [], sistemaInformado = Boolean(p?.sistema)
+  const recusa = motivo => ({ geom: null, sistemaInformado, motivo })
+  const temGeo = v => Number.isFinite(v.lat) && Number.isFinite(v.lng), temUtm = v => Number.isFinite(v.n) && Number.isFinite(v.e)
+  const citados = vs.filter(v => v.nome || temGeo(v) || temUtm(v) || Number.isFinite(v.lat) || Number.isFinite(v.lng) || Number.isFinite(v.n) || Number.isFinite(v.e))
+  const usaveis = citados.filter(v => temGeo(v) || temUtm(v))
+  if (usaveis.length < 3) return recusa('A certidão traz menos de 3 vértices com coordenadas.')
+  // um canto faltando daria um polígono plausível e errado: melhor não montar
+  if (usaveis.length < citados.length) return recusa(`A certidão lista ${citados.length} vértices, mas só ${usaveis.length} têm coordenadas legíveis.`)
   const fuso = p.fuso || fusoPadrao
-  if (!usaGeo && !fuso) return { geom: null, sistemaInformado, motivo: 'A certidão traz coordenadas UTM sem dizer o fuso.' }
-  const pts = (usaGeo ? geo.map(v => [v.lng, v.lat]) : utm.map(v => deUTM(v.e, v.n, fuso))).map(c => paraSirgas(c, p.sistema))
-  if (!pts.every(c => c.every(Number.isFinite) && noBrasil(c))) return { geom: null, sistemaInformado, motivo: 'As coordenadas da certidão caem fora do Brasil: confira o fuso e o sistema de coordenadas.' }
+  if (usaveis.some(v => !temGeo(v)) && !fuso) return recusa('A certidão traz coordenadas UTM sem dizer o fuso.')
+  // cada vértice vale pelo que tem: lat/long, senão UTM no fuso lido
+  const pts = usaveis.map(v => paraSirgas(temGeo(v) ? [v.lng, v.lat] : deUTM(v.e, v.n, fuso), p.sistema))
+  if (!pts.every(c => c.every(Number.isFinite) && noBrasil(c))) return recusa('As coordenadas da certidão caem fora do Brasil: confira o fuso e o sistema de coordenadas.')
   const anel = [...pts]
   if (anel[0][0] !== anel.at(-1)[0] || anel[0][1] !== anel.at(-1)[1]) anel.push([...anel[0]])
   return { geom: { type: 'Polygon', coordinates: [anel] }, sistemaInformado, motivo: '' }

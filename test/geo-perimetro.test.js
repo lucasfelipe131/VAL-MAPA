@@ -43,6 +43,11 @@ test('paraSirgas: SAD 69 desloca dezenas de metros, WGS 84 não', () => {
   const pt = [-54.26, -28.30]
   const d = metros(pt, paraSirgas(pt, 'sad69')); assert.ok(d > 30 && d < 80, `deslocou ${d} m`)
   const c = metros(pt, paraSirgas(pt, 'corrego')); assert.ok(c > 30 && c < 120, `deslocou ${c} m`)
+  // direção e valor (controle independente, Molodensky): norte/leste em metros, ±1 m
+  const desl = c => { const o = paraSirgas(pt, c); return { n: (o[1] - pt[1]) * 110574, e: (o[0] - pt[0]) * 111320 * Math.cos(pt[1] * Math.PI / 180) } }
+  const sad = desl('sad69'), cor = desl('corrego')
+  assert.ok(Math.abs(sad.n + 53.30) < 1 && Math.abs(sad.e + 52.40) < 1, `SAD 69: ${sad.n}, ${sad.e}`)
+  assert.ok(Math.abs(cor.n + 49.04) < 1 && Math.abs(cor.e + 68.95) < 1, `Córrego Alegre: ${cor.n}, ${cor.e}`)
   assert.deepEqual(paraSirgas(pt, 'wgs84'), pt); assert.deepEqual(paraSirgas(pt, 'sirgas2000'), pt); assert.deepEqual(paraSirgas(pt, ''), pt)
 })
 
@@ -93,4 +98,23 @@ test('lerPerimetro: pede o esquema do perímetro, normaliza e não conta na cota
   assert.equal(leitor.status().usadasHoje, 0)
   // sem chave: 503
   await assert.rejects(createLeitorMatricula({ apiKey: '' }).lerPerimetro([]), /ANTHROPIC_API_KEY/)
+})
+
+test('normalizarPerimetro: sem fuso, o meridiano central define o fuso', () => {
+  assert.equal(normalizarPerimetro({ fuso: 0, meridianoCentral: -51 }).fuso, 22)
+  assert.equal(normalizarPerimetro({ fuso: 0, meridianoCentral: -57 }).fuso, 21)
+  assert.equal(normalizarPerimetro({ fuso: 0, meridianoCentral: 51 }).fuso, 22)
+  assert.equal(normalizarPerimetro({ fuso: 21, meridianoCentral: -51 }).fuso, 21)
+  assert.equal(normalizarPerimetro({ fuso: 0, meridianoCentral: 0 }).fuso, null)
+})
+
+test('poligonoDoPerimetro: vértice sem coordenada recusa; lat/long e UTM misturados valem', () => {
+  const base = { ...normalizarPerimetro({}), temPerimetro: true, sistema: 'sirgas2000', projecao: 'utm', fuso: 22 }
+  const vs = verticesUTM(22)
+  const falta = poligonoDoPerimetro({ ...base, vertices: [...vs.slice(0, 3), { nome: 'P4', n: 6870000, e: null, lat: null, lng: null }] }, { fusoPadrao: 22 })
+  assert.equal(falta.geom, null); assert.match(falta.motivo, /lista 4 vértices, mas só 3 têm coordenadas legíveis/)
+  const misto = [vs[0], { nome: 'P2', n: null, e: null, lat: QUADRADO[1][1], lng: QUADRADO[1][0] }, vs[2], { nome: 'P4', n: null, e: null, lat: QUADRADO[3][1], lng: QUADRADO[3][0] }]
+  const r = poligonoDoPerimetro({ ...base, vertices: misto }, { fusoPadrao: 22 })
+  assert.ok(r.geom, r.motivo); assert.equal(r.geom.coordinates[0].length, 5)
+  QUADRADO.forEach((q, i) => assert.ok(metros(q, r.geom.coordinates[0][i]) < 0.5, `vértice ${i}`))
 })
