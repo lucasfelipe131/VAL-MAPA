@@ -9,6 +9,7 @@
 // Liga com ANTHROPIC_API_KEY. Opcionais: MATRICULA_MODELO (padrão: o da pesquisa com IA), MATRICULA_LIMITE_DIA (40).
 // Não guarda CPF, RG, endereço, telefone nem e-mail: a IA é instruída a não transcrever e o texto passa por um filtro.
 import Anthropic from '@anthropic-ai/sdk'
+import { ESQUEMA_PERIMETRO, SISTEMA_PERIMETRO, normalizarPerimetro } from './geo-perimetro.js'
 
 export const MODELO_MATRICULA = 'claude-opus-5-5'
 export const TIPOS_ARQ_MATRICULA = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }
@@ -317,22 +318,21 @@ export function createLeitorMatricula({ cliente = null, apiKey = process.env.ANT
   let dia = '', usadas = 0
   const hoje = () => new Date().toISOString().slice(0, 10)
   const status = () => { if (dia !== hoje()) { dia = hoje(); usadas = 0 } return { disponivel: Boolean(api), modelo, limiteDia, usadasHoje: usadas, ...(api ? {} : { motivo: 'Falta a variável ANTHROPIC_API_KEY no servidor.' }) } }
-  // arquivos: [{ ext, dados: Buffer }]
-  async function ler(arquivos) {
-    const st = status()
-    if (!api) throw Object.assign(new Error(st.motivo), { statusCode: 503 })
-    if (usadas >= limiteDia) throw Object.assign(new Error(`Limite de ${limiteDia} leituras por dia atingido. Amanhã libera de novo.`), { statusCode: 429 })
-    usadas++
-    const conteudo = arquivos.map(a => (a.ext === 'pdf'
-      ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: a.dados.toString('base64') } }
-      : { type: 'image', source: { type: 'base64', media_type: TIPOS_ARQ_MATRICULA[a.ext], data: a.dados.toString('base64') } }))
-    const pedido = arquivos.length > 1 ? `Leia esta matrícula (${arquivos.length} arquivos, na ordem das páginas)` : 'Leia esta matrícula'
+  const conteudoDe = arquivos => arquivos.map(a => (a.ext === 'pdf'
+    ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: a.dados.toString('base64') } }
+    : { type: 'image', source: { type: 'base64', media_type: TIPOS_ARQ_MATRICULA[a.ext], data: a.dados.toString('base64') } }))
+  // pedido à API com saída estruturada e, se ela recusar o esquema, segunda tentativa com o JSON em texto;
+  // serve à leitura da matrícula e à do perímetro (só mudam o sistema, o esquema e a frase do pedido)
+  async function consultar(arquivos, { sistema, esquema, pedido }) {
+    if (!api) throw Object.assign(new Error(status().motivo), { statusCode: 503 })
+    const conteudo = conteudoDe(arquivos)
+    const frase = arquivos.length > 1 ? `${pedido} (${arquivos.length} arquivos, na ordem das páginas)` : pedido
     // streaming: a resposta de uma matrícula longa pode passar de alguns minutos
     const chamar = comEsquema => api.beta.messages.stream({
-      model: modelo, max_tokens: 64000, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default', system: SISTEMA_MATRICULA,
-      output_config: comEsquema ? { effort: 'high', format: { type: 'json_schema', schema: ESQUEMA_MATRICULA } } : { effort: 'high' },
-      messages: [{ role: 'user', content: [...conteudo, { type: 'text', text: comEsquema ? `${pedido} e preencha o esquema.`
-        : `${pedido}. Responda só com um objeto JSON, sem texto antes nem depois, com os campos deste esquema (JSON Schema):\n${JSON.stringify(ESQUEMA_MATRICULA)}` }] }]
+      model: modelo, max_tokens: 64000, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default', system: sistema,
+      output_config: comEsquema ? { effort: 'high', format: { type: 'json_schema', schema: esquema } } : { effort: 'high' },
+      messages: [{ role: 'user', content: [...conteudo, { type: 'text', text: comEsquema ? `${frase} e preencha o esquema.`
+        : `${frase}. Responda só com um objeto JSON, sem texto antes nem depois, com os campos deste esquema (JSON Schema):\n${JSON.stringify(esquema)}` }] }]
     }).finalMessage()
     let msg, comEsquema = true
     try { msg = await chamar(true) } catch (e) {
@@ -346,7 +346,21 @@ export function createLeitorMatricula({ cliente = null, apiKey = process.env.ANT
     const resposta = (msg.content || []).filter(c => c.type === 'text').map(c => c.text).join('')
     let x
     try { x = JSON.parse(comEsquema ? resposta : resposta.slice(resposta.indexOf('{'), resposta.lastIndexOf('}') + 1)) } catch { throw Object.assign(new Error('A leitura voltou num formato inesperado. Tente de novo.'), { statusCode: 502 }) }
+    return { x, msg, comEsquema }
+  }
+  // arquivos: [{ ext, dados: Buffer }]
+  async function ler(arquivos) {
+    const st = status()
+    if (!api) throw Object.assign(new Error(st.motivo), { statusCode: 503 })
+    if (usadas >= limiteDia) throw Object.assign(new Error(`Limite de ${limiteDia} leituras por dia atingido. Amanhã libera de novo.`), { statusCode: 429 })
+    usadas++
+    const { x, msg, comEsquema } = await consultar(arquivos, { sistema: SISTEMA_MATRICULA, esquema: ESQUEMA_MATRICULA, pedido: 'Leia esta matrícula' })
     return { extraido: limparDocumentos(normalizarLeitura(x)), modelo: msg.model || modelo, uso: msg.usage ? { entrada: msg.usage.input_tokens, saida: msg.usage.output_tokens } : null, comEsquema }
   }
-  return { status, ler }
+  // perímetro da mesma certidão (segunda leitura, em paralelo com ler): não mexe no contador, o par conta como uma leitura
+  async function lerPerimetro(arquivos) {
+    const { x, msg } = await consultar(arquivos, { sistema: SISTEMA_PERIMETRO, esquema: ESQUEMA_PERIMETRO, pedido: 'Leia o perímetro descrito nesta matrícula' })
+    return { perimetro: limparDocumentos(normalizarPerimetro(x)), modelo: msg.model || modelo }
+  }
+  return { status, ler, lerPerimetro }
 }
