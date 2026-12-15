@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { paraUTM, deUTM, perimetro, divisas } from '../server/geo-exportar.js'
 import { poligonoDoPerimetro } from '../server/geo-perimetro.js'
+import polygonClipping from 'polygon-clipping'
 import { areaHaGeom, recortar, tirar, unir, fragmentos, cortarPorArea, aplicarCortes, ajustarCorte, montarDivisao, pedidoOrdem, vizinhosPorLado, ordemPorRegras, validarOrdem, createOrdenadorIA, confrontantesDaPeca, impressaoDivisao, ESQUEMA_ORDEM } from '../server/geo-divisao.js'
 
 const q = (x, y, d) => ({ type: 'Polygon', coordinates: [[[x, y], [x, y + d], [x + d, y + d], [x + d, y], [x, y]]] })
@@ -576,4 +577,17 @@ test('área de quadrado comum fica a mesma (1e-6) com os lados subdivididos', ()
   for (const g of [QUADRADO, quadradoKm(10, -57, -28.3), quadradoKm(20, -55.2, -13)]) {
     assert.ok(proximo(areaHaGeom(g) / pelasCordas(g), 1, 1e-6), `${areaHaGeom(g)} vs ${pelasCordas(g)}`)
   }
+})
+
+test('[foco] bordas quase coincidentes: polygon-clipping lança e o recorte refaz na grade de 1e-9°, sem quebrar as contas', () => {
+  // reduzido do PUT de um CAR real de Carazinho: a peça (recorte do CAR, coordenadas na 15ª casa) tirada do próprio CAR
+  const peca = { type: 'MultiPolygon', coordinates: [[[[-52.84037033099298, -28.307188505516553], [-52.8402, -28.30759], [-52.840156932515335, -28.307692085889578], [-52.84014, -28.30763], [-52.84006, -28.30758], [-52.84037033099298, -28.307188505516553]]]] }
+  const car = { type: 'MultiPolygon', coordinates: [[[[-52.84048, -28.30693], [-52.8402, -28.30759], [-52.83003, -28.31407], [-52.84048, -28.30693]]]] }
+  for (const op of ['difference', 'intersection', 'union']) assert.throws(() => polygonClipping[op](peca.coordinates, car.coordinates), /Infinite loop when passing sweep line/, `${op}: a entrada ainda faz a biblioteca lançar`)
+  let dentro, fora, junto
+  assert.doesNotThrow(() => { dentro = recortar(peca, car); fora = tirar(peca, car); junto = unir(peca, car) })
+  const aP = areaHaGeom(peca), aC = areaHaGeom(car), aD = areaHaGeom(dentro)
+  assert.ok(aD > 0.03 && aD <= aP, String(aD))
+  assert.equal(fora, null, 'o que sobra fora (0,0024 ha) é lasca')
+  assert.ok(proximo(areaHaGeom(junto), aC + aP - aD, 1e-4), `${areaHaGeom(junto)} vs ${aC + aP - aD}`)
 })

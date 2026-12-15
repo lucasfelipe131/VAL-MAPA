@@ -10,6 +10,23 @@ import { repararPoligono } from './geo-qualidade.js'
 import { poligonoDoPerimetro } from './geo-perimetro.js'
 import { MODELO_MATRICULA, limparDocumentos } from './geo-matricula.js'
 
+// polygon-clipping 0.15 lança em segmentos quase coincidentes ou quase colineares ("Infinite loop when passing sweep
+// line over endpoints", "Unable to find segment…"): acontece, por exemplo, ao tirar do CAR uma peça que já é um recorte
+// dele (as bordas comuns diferem na 15ª casa). Toda operação passa por `recorte`: se lançar, ela é refeita com todas as
+// coordenadas de entrada na grade de 1e-9° (~0,1 mm) e, se ainda lançar, na de 1e-8° (~1 mm). A mesma coordenada vai
+// sempre para o mesmo ponto da grade (bordas comuns continuam comuns); áreas mudam bem menos que a lasca de 0,01 ha.
+const GRADES = [1e-9, 1e-8]
+function naGrade(mp, q) {
+  const ponto = ([x, y]) => [Math.round(x / q) * q, Math.round(y / q) * q]
+  const anel = r => { const out = []; for (const c of r) { const p = ponto(c), u = out[out.length - 1]; if (!u || u[0] !== p[0] || u[1] !== p[1]) out.push(p) } return out }
+  return mp.map(p => p.map(anel)).filter(p => p[0]?.length >= 4).map(p => p.filter(r => r.length >= 4))   // contorno que vira lasca leva o polígono junto
+}
+function recorte(op, ...args) {
+  try { return polygonClipping[op](...args) } catch (e) {
+    for (const q of GRADES) { try { return polygonClipping[op](...args.map(g => naGrade(g, q))) } catch { /* tenta a grade seguinte */ } }
+    throw e
+  }
+}
 const LASCA_HA = 0.01
 const partes = g => (!g ? [] : g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [])
 const areaAnel = r => { let s = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) s += (r[j][0] + r[i][0]) * (r[j][1] - r[i][1]); return Math.abs(s) / 2 }
@@ -54,16 +71,16 @@ export function areaHaGeom(geom) {
 }
 export function recortar(a, b) {
   const pl = plano(a, b); if (!pl) return null
-  return final(polygonClipping.intersection(partes(a), partes(b)), pl.fuso)
+  return final(recorte('intersection', partes(a), partes(b)), pl.fuso)
 }
 export function tirar(a, ...bs) {
   const pl = plano(a, ...bs); if (!pl) return null
-  return final(polygonClipping.difference(partes(a), ...bs.map(partes)), pl.fuso)
+  return final(recorte('difference', partes(a), ...bs.map(partes)), pl.fuso)
 }
 export function unir(...gs) {
   const pl = plano(...gs); if (!pl) return null
   const [p, ...r] = gs.map(partes)
-  return final(polygonClipping.union(p, ...r), pl.fuso)
+  return final(recorte('union', p, ...r), pl.fuso)
 }
 // pedaços de um multipolígono, sem lascas, do maior para o menor
 export function fragmentos(geom) {
@@ -106,7 +123,7 @@ export function cortarPorArea(frag, alvosHa, eixo) {
   const proj = mp.flatMap(p => p[0]).map(([x, y]) => x * d[0] + y * d[1])
   const min = proj.reduce((m, v) => (v < m ? v : m), Infinity), max = proj.reduce((m, v) => (v > m ? v : m), -Infinity)
   const corteEm = t => { const r = retaEm(d, t, mp); return pontas(r.a, r.b, pl.fuso) }
-  const areaAte = t => { const c = corteEm(t); return haMulti(polygonClipping.intersection(poli, semiplano(c.a, c.b, R)), pl.fuso) }
+  const areaAte = t => { const c = corteEm(t); return haMulti(recorte('intersection', poli, semiplano(c.a, c.b, R)), pl.fuso) }
   // O corte é reta em lng/lat e, em metros, encurva: flecha ≈ κ·diag²/2 (κ ≈ 8,5e-8/m a 28°S; ~8 m num fragmento de
   // 10 km). Buscando só em [min, max], ainda sobrava uma faixa do outro lado da reta em t = max (ou em t = min), e o
   // alvo que precisava dela era cortado sem aviso. Com folga de uma diagonal de cada lado, a peça vai de nada ao
@@ -128,8 +145,8 @@ export function aplicarCortes(frag, cortes) {
   let resto = partes(frag); const R = raioGraus(frag), pecas = []
   for (const c of cortes) {
     const s = semiplano(c.a, c.b, R)
-    pecas.push(final(polygonClipping.intersection(resto, s), pl.fuso))
-    resto = polygonClipping.difference(resto, s)
+    pecas.push(final(recorte('intersection', resto, s), pl.fuso))
+    resto = recorte('difference', resto, s)
   }
   pecas.push(final(resto, pl.fuso))
   return pecas
@@ -139,11 +156,11 @@ export function aplicarCortes(frag, cortes) {
 export function ajustarCorte(frag, cortes, k, alvoHa) {
   const pl = plano(frag); if (!pl || !cortes?.[k]) return null
   let resto = partes(frag); const R = raioGraus(frag), Rm = diagonal(pl.xy(frag)) || 1
-  for (let i = 0; i < k; i++) resto = polygonClipping.difference(resto, semiplano(cortes[i].a, cortes[i].b, R))
+  for (let i = 0; i < k; i++) resto = recorte('difference', resto, semiplano(cortes[i].a, cortes[i].b, R))
   const a = paraUTM(cortes[k].a[0], cortes[k].a[1], pl.fuso), b = paraUTM(cortes[k].b[0], cortes[k].b[1], pl.fuso)
   const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L
   const desloca = s => pontas([a[0] + nx * s, a[1] + ny * s], [b[0] + nx * s, b[1] + ny * s], pl.fuso)
-  const areaCom = s => { const c = desloca(s); return haMulti(polygonClipping.intersection(resto, semiplano(c.a, c.b, R)), pl.fuso) }
+  const areaCom = s => { const c = desloca(s); return haMulti(recorte('intersection', resto, semiplano(c.a, c.b, R)), pl.fuso) }
   let lo = -Rm, hi = Rm   // mover a reta para a esquerda (s > 0) diminui a peça à esquerda
   for (let i = 0; i < 40; i++) { const s = (lo + hi) / 2; if (areaCom(s) > alvoHa) lo = s; else hi = s }
   return desloca((lo + hi) / 2)
