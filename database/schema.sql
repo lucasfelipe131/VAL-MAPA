@@ -67,3 +67,11 @@ CREATE TABLE IF NOT EXISTS mapa_aprendizado (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_mapa_aprendizado_tipo ON mapa_aprendizado ((data->>'tipo'));
+-- Divisão do CAR por matrícula (gaveta "Matrículas do CAR"): a divisão salva de cada CAR, com a impressão da base usada.
+CREATE TABLE IF NOT EXISTS mapa_divisoes (
+  id UUID PRIMARY KEY,
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_mapa_divisoes_car ON mapa_divisoes ((data->>'carId'));

@@ -226,13 +226,18 @@ function nomesTxt(divisao, itens) {
     usados.add(nome); return `${nome}.txt`
   })
 }
-export function memoriaisCarZip({ divisao, itens: todos = [], estilo = 'simples', geradoEm = new Date() } = {}) {
+// o memorial em texto de cada matrícula com desenho: [{ nome, dados }] (os TXT do ZIP e a rota formato=txt)
+export function memoriaisCarTxt({ divisao, itens: todos = [], estilo = 'simples', geradoEm = new Date() } = {}) {
   const itens = todos.filter(temDesenho), { rotulos } = identidades(divisao), nomes = nomesTxt(divisao, itens)
-  const cod = String(divisao.car.car || divisao.car.id || 'sem-codigo').replace(/[^\w.-]+/g, '_')
-  const kmz = zip([{ nome: 'doc.kml', dados: kmlCar(divisao, itens, rotulos) }])
-  const txts = itens.map((it, i) => {
+  return itens.map((it, i) => {
     const im = imDaPeca(it, rotulos[posicaoDe(divisao, it, i)]), opts = { ...(it.opts || {}), confrontantes: it.opts?.confrontantes ?? it.conf, geradoEm: it.opts?.geradoEm || geradoEm }
     return { nome: nomes[i], dados: estilo === 'tecnico' ? memorialTecnico(im, it.per, opts) : memorial(im, it.per, opts) }
   })
+}
+export function memoriaisCarZip({ divisao, itens: todos = [], estilo = 'simples', geradoEm = new Date() } = {}) {
+  const itens = todos.filter(temDesenho), { rotulos } = identidades(divisao)
+  const cod = String(divisao.car.car || divisao.car.id || 'sem-codigo').replace(/[^\w.-]+/g, '_')
+  const kmz = zip([{ nome: 'doc.kml', dados: kmlCar(divisao, itens, rotulos) }])
+  const txts = memoriaisCarTxt({ divisao, itens, estilo, geradoEm })
   return zip([{ nome: `car-${cod}.kmz`, dados: kmz }, ...txts, { nome: 'matriculas.shp.zip', dados: shapefilesCar(divisao, itens, rotulos) }, { nome: 'matriculas.geojson', dados: geojsonCar(divisao, itens, rotulos) }])
 }
