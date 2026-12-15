@@ -3,6 +3,8 @@
 // vegetação nativa e água, do PRODES do INPE) e o perímetro descrito em UTM SIRGAS 2000 a partir do ponto escolhido.
 // Funções puras; a busca das camadas do INPE e dos confrontantes fica no motor (geo-inteligencia.js).
 import zlib from 'node:zlib'
+import { esc } from './geo-texto.js'
+import { croquiSatelite } from './geo-croqui.js'
 
 // ---------------------------------------------------------------------------------------------
 // UTM SIRGAS 2000 (elipsoide GRS 80), hemisfério sul
@@ -341,29 +343,28 @@ export function usoDoSolo(geomImovel, camadas, { maxCelulas = 200000, areaHa = n
 // ---------------------------------------------------------------------------------------------
 // Formatos de saída
 // ---------------------------------------------------------------------------------------------
-const xml = s => String(s ?? '').replace(/[<>&'"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]))
 const corKml = (hex, alfa) => `${alfa}${hex.slice(5, 7)}${hex.slice(3, 5)}${hex.slice(1, 3)}`   // KML: aabbggrr
 const coordsKml = anel => anel.map(([lng, lat]) => `${lng},${lat},0`).join(' ')
 const poligonoKml = p => `<Polygon><outerBoundaryIs><LinearRing><coordinates>${coordsKml(p[0])}</coordinates></LinearRing></outerBoundaryIs>${p.slice(1).map(h => `<innerBoundaryIs><LinearRing><coordinates>${coordsKml(h)}</coordinates></LinearRing></innerBoundaryIs>`).join('')}</Polygon>`
 export function kml(im, per, geom, { uso = null, memorialTxt = '', inicio = null } = {}) {
-  const resumo = `<b>${xml(im.fonte)} · ${xml(im.municipio)}/RS</b><br>Área: ${num(per.areaHa, 2)} ha · Perímetro: ${num(per.perimetroM)} m · ${per.vertices} vértices${im.matricula ? `<br>Matrícula: ${xml(im.matricula)}` : ''}${im.car ? `<br>CAR: ${xml(im.car)}` : ''}${uso ? `<br><br><b>Uso do solo</b><br>${uso.grupos?.length ? `${uso.grupos.map(g => `<b>${xml(g.rotulo)}: ${num(g.areaHa)} ha (${num(g.pct, 1)}%)</b>`).join('<br>')}<br><br>` : ''}${uso.classes.map(c => `${xml(c.rotulo)}: ${num(c.areaHa)} ha (${num(c.pct, 1)}%)`).join('<br>')}<br><i>${xml(uso.fonte)}</i>` : ''}`
+  const resumo = `<b>${esc(im.fonte)} · ${esc(im.municipio)}/RS</b><br>Área: ${num(per.areaHa, 2)} ha · Perímetro: ${num(per.perimetroM)} m · ${per.vertices} vértices${im.matricula ? `<br>Matrícula: ${esc(im.matricula)}` : ''}${im.car ? `<br>CAR: ${esc(im.car)}` : ''}${uso ? `<br><br><b>Uso do solo</b><br>${uso.grupos?.length ? `${uso.grupos.map(g => `<b>${esc(g.rotulo)}: ${num(g.areaHa)} ha (${num(g.pct, 1)}%)</b>`).join('<br>')}<br><br>` : ''}${uso.classes.map(c => `${esc(c.rotulo)}: ${num(c.areaHa)} ha (${num(c.pct, 1)}%)`).join('<br>')}<br><i>${esc(uso.fonte)}</i>` : ''}`
   const estilos = [
     `<Style id="perimetro"><LineStyle><color>ff00ffff</color><width>3</width></LineStyle><PolyStyle><fill>0</fill></PolyStyle></Style>`,
     ...[...CLASSES, ...(uso?.classes || [])].filter((c, i, l) => l.findIndex(x => x.id === c.id) === i).map(c => `<Style id="${c.id}"><LineStyle><color>${corKml(c.cor, 'cc')}</color><width>0.5</width></LineStyle><PolyStyle><color>${corKml(c.cor, '80')}</color></PolyStyle></Style>`),
     `<Style id="vertice"><IconStyle><scale>0.5</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle><LabelStyle><scale>0.6</scale></LabelStyle></Style>`,
     `<Style id="saida"><IconStyle><scale>1.1</scale><color>ff0000ff</color><Icon><href>http://maps.google.com/mapfiles/kml/paddle/red-stars.png</href></Icon></IconStyle></Style>`
   ]
-  const marcaUso = c => `<Placemark><name>${xml(c.rotulo)} · ${num(c.areaHa)} ha</name><styleUrl>#${c.id}</styleUrl><MultiGeometry>${c.geom.coordinates.map(poligonoKml).join('')}</MultiGeometry></Placemark>`
+  const marcaUso = c => `<Placemark><name>${esc(c.rotulo)} · ${num(c.areaHa)} ha</name><styleUrl>#${c.id}</styleUrl><MultiGeometry>${c.geom.coordinates.map(poligonoKml).join('')}</MultiGeometry></Placemark>`
   // com grupos (MapBiomas): uma pasta por grupo (Mata nativa, Lavoura, Pastagem…) com as classes dentro
-  const usoKml = !uso ? '' : `<Folder><name>Uso do solo (${xml(uso.titulo || 'INPE, PRODES')})</name><open>1</open>${uso.grupos?.length
-    ? uso.grupos.map(g => { const cs = uso.classes.filter(c => c.grupo === g.id); return cs.length === 1 && cs[0].rotulo.startsWith(g.rotulo) ? marcaUso(cs[0]) : `<Folder><name>${xml(g.rotulo)} · ${num(g.areaHa)} ha (${num(g.pct, 1)}%)</name>${cs.map(marcaUso).join('')}</Folder>` }).join('')
+  const usoKml = !uso ? '' : `<Folder><name>Uso do solo (${esc(uso.titulo || 'INPE, PRODES')})</name><open>1</open>${uso.grupos?.length
+    ? uso.grupos.map(g => { const cs = uso.classes.filter(c => c.grupo === g.id); return cs.length === 1 && cs[0].rotulo.startsWith(g.rotulo) ? marcaUso(cs[0]) : `<Folder><name>${esc(g.rotulo)} · ${num(g.areaHa)} ha (${num(g.pct, 1)}%)</name>${cs.map(marcaUso).join('')}</Folder>` }).join('')
     : uso.classes.map(marcaUso).join('')}</Folder>`
   const v0 = per.glebas[0]?.vertices[0]
   const vertices = `<Folder><name>Vértices (${per.vertices})</name><visibility>0</visibility>${per.glebas.flatMap(g => g.vertices).map(v => `<Placemark><name>${v.nome}</name><visibility>0</visibility><styleUrl>#vertice</styleUrl><description>N ${num(v.u[1])} m · E ${num(v.u[0])} m (UTM ${per.fuso}S)</description><Point><coordinates>${v.lng},${v.lat},0</coordinates></Point></Placemark>`).join('')}</Folder>`
   return `<?xml version="1.0" encoding="UTF-8"?>
-<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${xml(im.titulo)}</name><open>1</open><description><![CDATA[${resumo}]]></description>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${esc(im.titulo)}</name><open>1</open><description><![CDATA[${resumo}]]></description>
 ${estilos.join('\n')}
-<Placemark><name>${xml(im.titulo)} · perímetro</name><styleUrl>#perimetro</styleUrl><description><![CDATA[${resumo}${memorialTxt ? `<br><br><pre style="white-space:pre-wrap;font-size:11px">${xml(memorialTxt)}</pre>` : ''}]]></description><MultiGeometry>${poligonos(geom).map(poligonoKml).join('')}</MultiGeometry></Placemark>
+<Placemark><name>${esc(im.titulo)} · perímetro</name><styleUrl>#perimetro</styleUrl><description><![CDATA[${resumo}${memorialTxt ? `<br><br><pre style="white-space:pre-wrap;font-size:11px">${esc(memorialTxt)}</pre>` : ''}]]></description><MultiGeometry>${poligonos(geom).map(poligonoKml).join('')}</MultiGeometry></Placemark>
 ${usoKml}
 ${v0 ? `<Placemark><name>Saída do memorial: ${v0.nome}</name><styleUrl>#saida</styleUrl><description>${inicio ? 'Vértice mais próximo do ponto escolhido' : 'Vértice de saída'}: N ${num(v0.u[1])} m · E ${num(v0.u[0])} m</description><Point><coordinates>${v0.lng},${v0.lat},0</coordinates></Point></Placemark>` : ''}
 ${vertices}
@@ -377,61 +378,48 @@ export function geojson(im, per, geom, { uso = null } = {}) {
 }
 export function gpx(im, per) {
   const wpts = per.glebas.flatMap(g => g.vertices).map(v => `<wpt lat="${v.lat}" lon="${v.lng}"><name>${v.nome}</name></wpt>`).join('\n')
-  const trks = per.glebas.map((g, i) => `<trk><name>${xml(im.titulo)}${per.glebas.length > 1 ? ` · gleba ${i + 1}` : ''}</name><trkseg>${[...g.vertices, g.vertices[0]].map(v => `<trkpt lat="${v.lat}" lon="${v.lng}"/>`).join('')}</trkseg></trk>`).join('\n')
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="VAL Geomap" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>${xml(im.titulo)}</name></metadata>\n${wpts}\n${trks}\n</gpx>`
+  const trks = per.glebas.map((g, i) => `<trk><name>${esc(im.titulo)}${per.glebas.length > 1 ? ` · gleba ${i + 1}` : ''}</name><trkseg>${[...g.vertices, g.vertices[0]].map(v => `<trkpt lat="${v.lat}" lon="${v.lng}"/>`).join('')}</trkseg></trk>`).join('\n')
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="VAL Geomap" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>${esc(im.titulo)}</name></metadata>\n${wpts}\n${trks}\n</gpx>`
 }
 export function csvVertices(per, confrontantes = null) {
   const L = ['gleba;vertice;latitude;longitude;n_utm;e_utm;fuso;azimute_para_proximo;distancia_m;confrontante']
   per.glebas.forEach((g, gi) => g.vertices.forEach((v, i) => L.push([gi + 1, v.nome, v.lat.toFixed(8), v.lng.toFixed(8), v.u[1].toFixed(3), v.u[0].toFixed(3), `${per.fuso}S`, azimuteTexto(g.lados[i].az), g.lados[i].dist.toFixed(2), textoConfrontante(confrontantes?.[gi]?.[i], 'tecnico').replace(/;/g, ',')].join(';'))))
   return `﻿${L.join('\r\n')}\r\n`
 }
-// croqui do perímetro em SVG: trechos de divisa numerados (as cores alternam para separar um trecho do outro),
-// o ponto de início, o norte e a escala
+// croqui do perímetro sobre imagem de satélite: o contorno, os trechos de divisa numerados (as cores alternam para
+// separar um trecho do outro, e o número fica do lado de fora, como na lista) e o ponto de início
 const COR_TRECHO = ['#0b6247', '#c2620a']
 function croqui(per, s) {
-  const us = per.glebas.flatMap(g => g.vertices.map(v => v.u)); if (!us.length) return ''
-  const W = 380, H = 300, pad = 34
-  const x0 = Math.min(...us.map(u => u[0])), x1 = Math.max(...us.map(u => u[0])), y0 = Math.min(...us.map(u => u[1])), y1 = Math.max(...us.map(u => u[1]))
-  const k = Math.min((W - 2 * pad) / ((x1 - x0) || 1), (H - 2 * pad) / ((y1 - y0) || 1))
-  const ox = (W - (x1 - x0) * k) / 2, oy = (H - (y1 - y0) * k) / 2
-  const P = u => [ox + (u[0] - x0) * k, H - oy - (u[1] - y0) * k]
-  const f = n => n.toFixed(1)
-  let svg = ''
+  const vs = per.glebas.flatMap(g => g.vertices); if (!vs.length) return ''
+  const diag = Math.hypot(Math.max(...vs.map(v => v.u[0])) - Math.min(...vs.map(v => v.u[0])), Math.max(...vs.map(v => v.u[1])) - Math.min(...vs.map(v => v.u[1])))
+  const fora = (a, b, az, k = 0.035) => { const r = (az - 90) * Math.PI / 180; return deUTM((a.u[0] + b.u[0]) / 2 + Math.sin(r) * diag * k, (a.u[1] + b.u[1]) / 2 + Math.cos(r) * diag * k, per.fuso) }
+  const camadas = []
   per.glebas.forEach((g, gi) => {
-    const pts = g.vertices.map(v => P(v.u))
-    svg += `<polygon points="${pts.map(q => `${f(q[0])},${f(q[1])}`).join(' ')}" fill="#e7f3ee" stroke="#0b6247" stroke-width="1.5" stroke-linejoin="round"/>`
-    const tr = s.trechos?.[gi] || []
-    tr.forEach((t, ti) => {
-      const idx = []; for (let i = t.iDe; i <= t.iAte; i++) idx.push(i % pts.length)
-      svg += `<polyline points="${idx.map(i => `${f(pts[i][0])},${f(pts[i][1])}`).join(' ')}" fill="none" stroke="${COR_TRECHO[ti % 2]}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>`
-      // número do trecho no meio dele, do lado de fora
-      const meio = t.iDe + Math.floor((t.iAte - t.iDe) / 2), a = g.vertices[meio % pts.length], b = g.vertices[(meio + 1) % pts.length]
-      const l = g.lados[meio % pts.length], fora = (l.az - 90) * Math.PI / 180, c = P([(a.u[0] + b.u[0]) / 2, (a.u[1] + b.u[1]) / 2])
-      const cx = Math.min(W - 9, Math.max(9, c[0] + Math.sin(fora) * 13)), cy = Math.min(H - 9, Math.max(9, c[1] - Math.cos(fora) * 13))
-      svg += `<circle cx="${f(cx)}" cy="${f(cy)}" r="8" fill="${COR_TRECHO[ti % 2]}"/><text x="${f(cx)}" y="${f(cy + 3.4)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">${ti + 1}</text>`
+    const anel = [...g.vertices, g.vertices[0]].map(v => [v.lng, v.lat])
+    camadas.push({ tipo: 'poligono', geom: { type: 'Polygon', coordinates: [anel] }, cor: '#ffffff', preenchimento: '#0b6247', opacidade: 0.12, largura: 1.5 })
+    ;(s.trechos?.[gi] || []).forEach((t, ti) => {
+      const idx = []; for (let i = t.iDe; i <= t.iAte; i++) idx.push(i % g.vertices.length)
+      camadas.push({ tipo: 'linha', coords: idx.map(i => [g.vertices[i].lng, g.vertices[i].lat]), cor: COR_TRECHO[ti % 2], largura: 4 })
+      const meio = t.iDe + Math.floor((t.iAte - t.iDe) / 2), a = g.vertices[meio % g.vertices.length], b = g.vertices[(meio + 1) % g.vertices.length]
+      camadas.push({ tipo: 'rotulo', coords: fora(a, b, g.lados[meio % g.vertices.length].az), texto: String(ti + 1), cor: COR_TRECHO[ti % 2], tamanho: 15 })
     })
   })
-  const v0 = P(per.glebas[0].vertices[0].u)
-  svg += `<circle cx="${f(v0[0])}" cy="${f(v0[1])}" r="4" fill="#111"/><text x="${f(Math.min(W - 40, v0[0] + 6))}" y="${f(Math.max(12, v0[1] - 7))}" font-size="10" font-weight="700" fill="#111">${per.glebas[0].vertices[0].nome}</text>`
-  // norte e escala
-  svg += `<g transform="translate(${W - 20},22)"><path d="M0 -14 L6 4 L0 0 L-6 4 Z" fill="#111"/><text y="15" text-anchor="middle" font-size="10" font-weight="700">N</text></g>`
-  const alvo = (W - 2 * pad) / 4 / k, passo = [10, 20, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000, 20000].find(v => v >= alvo) || 20000, lp = passo * k
-  svg += `<g transform="translate(12,${H - 12})"><rect width="${f(lp / 2)}" height="4" fill="#111"/><rect x="${f(lp / 2)}" width="${f(lp / 2)}" height="4" fill="#fff" stroke="#111" stroke-width=".8"/><text y="-4" font-size="9">0</text><text x="${f(lp)}" y="-4" font-size="9" text-anchor="middle">${passo >= 1000 ? `${passo / 1000} km` : `${passo} m`}</text></g>`
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Croqui do perímetro com os trechos de divisa numerados" xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">${svg}</svg>`
+  const v0 = per.glebas[0].vertices[0]
+  camadas.push({ tipo: 'ponto', coords: [v0.lng, v0.lat], cor: '#111111' }, { tipo: 'rotulo', coords: deUTM(v0.u[0] + diag * 0.04, v0.u[1] + diag * 0.03, per.fuso), texto: v0.nome, cor: '#111111', tamanho: 11 })
+  return croquiSatelite(camadas, { titulo: 'Croqui sobre imagem de satélite, com os trechos de divisa numerados' })
 }
 const ESTILO_MEMORIAL = `body{font:13px/1.55 Arial,Helvetica,sans-serif;color:#1c2421;max-width:860px;margin:24px auto;padding:0 20px;background:#fff}
 h1{font-size:20px;margin:0;letter-spacing:.02em}h2{font-size:13px;text-transform:uppercase;letter-spacing:.07em;color:#0b6247;margin:22px 0 6px;border-bottom:1.5px solid #0b6247;padding-bottom:3px}
-.sub{color:#5b6b66;font-size:14px;margin:2px 0 14px}.topo{display:grid;grid-template-columns:1fr 380px;gap:22px;align-items:start}.topo svg{width:100%;height:auto;border:1px solid #d9e4e0;border-radius:8px;background:#fbfdfc}
+.sub{color:#5b6b66;font-size:14px;margin:2px 0 14px}.topo figure.croqui{margin:14px auto 0}
 dl{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:8px 0 0}dt{color:#5b6b66;font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;font-weight:700;padding-top:1px}dd{margin:0;overflow-wrap:anywhere}
 ol.divisas{padding-left:0;list-style:none;margin:6px 0}ol.divisas li{display:grid;grid-template-columns:22px 1fr;gap:8px;margin:0 0 6px}ol.divisas li i{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;color:#fff;font:700 10.5px Arial;font-style:normal}
 p{margin:0 0 8px}.nota{color:#5b6b66;font-size:12px}table{width:100%;border-collapse:collapse;margin:8px 0;font-size:11.5px}th,td{border-bottom:1px solid #dde5e2;padding:4px 6px;text-align:right;white-space:nowrap}th{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:#5b6b66;border-bottom:1.5px solid #1c2421}th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
 ul.obs{padding-left:18px;margin:6px 0}ul.obs li{margin:0 0 5px}.barra-uso{display:flex;height:10px;border-radius:5px;overflow:hidden;margin:6px 0 2px}.barra-uso i{display:block}
 .acoes{text-align:center;margin:0 0 18px}.acoes button{font:700 13px Arial;padding:9px 18px;border-radius:8px;border:0;background:#0b6247;color:#fff;cursor:pointer}
 .ass{margin-top:46px;display:flex;gap:40px}.ass div{flex:1;border-top:1px solid #333;padding-top:4px;font-size:11px;text-align:center}
-@media (max-width:760px){.topo{grid-template-columns:1fr}th,td{white-space:normal}}@media print{.acoes{display:none}body{margin:0;max-width:none}h2{break-after:avoid}tr,ol.divisas li{break-inside:avoid}}`
+@media (max-width:760px){th,td{white-space:normal}}@media print{.acoes{display:none}body{margin:0;max-width:none}h2{break-after:avoid}tr,ol.divisas li{break-inside:avoid}}`
 // página para imprimir. Estilo simples: as partes de memorialSimples; técnico: o texto corrido.
 export function memorialHtml(im, per, conteudo, { estilo = 'simples' } = {}) {
-  const esc = xml
   const doc = (titulo, corpo) => `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(titulo)}</title><style>${ESTILO_MEMORIAL}</style></head><body><div class="acoes"><button onclick="print()">Imprimir ou salvar em PDF</button></div>${corpo}<div class="ass"><div>Proprietário(s)</div><div>Responsável técnico (ART/TRT)</div></div></body></html>`
   if (estilo === 'tecnico' || typeof conteudo === 'string') {
     const linhas = String(conteudo).split('\n'), cab = l => /^(DESCRIÇÃO|GLEBA|USO DO SOLO)/.test(l)

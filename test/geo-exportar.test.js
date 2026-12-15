@@ -70,7 +70,7 @@ test('memorial simples: o imóvel, divisas por vizinho e lado, uso da terra numa
   assert.match(t, /- Nota de teste\./); assert.match(t, /profissional habilitado, com ART ou TRT/)
   // página: croqui com os trechos numerados e a tabela dos pontos
   const h = memorialHtml(im, per, memorialSimples(im, per, { confrontantes: conf }))
-  assert.match(h, /<svg viewBox="0 0 380 300" role="img"/); assert.equal((h.match(/<polyline /g) || []).length, 5)
+  assert.match(h, /arcgisonline\.com/); assert.doesNotMatch(h, /viewBox="0 0 380 300"/); assert.equal((h.match(/<polyline /g) || []).length, 5)   // croqui de satélite, 5 trechos
   assert.match(h, /<ol class="divisas">/); assert.match(h, /<th>Latitude, longitude<\/th>/)
   assert.doesNotMatch(h, /<script/)
 })
