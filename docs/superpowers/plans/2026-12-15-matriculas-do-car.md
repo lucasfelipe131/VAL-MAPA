@@ -44,7 +44,7 @@ Cada item tem teste na tarefa dona (marcado **[foco]**).
 
 ---
 
-### Tarefa 1: Núcleo geométrico (recorte, fragmentos e cortes por área)
+### Task 1: Núcleo geométrico (recorte, fragmentos e cortes por área)
 
 **Arquivos:** criar `server/geo-divisao.js`; modificar `server/geo-exportar.js` (exportar `deUTM`), `package.json`;
 teste `test/geo-divisao.test.js`.
@@ -79,7 +79,7 @@ Convenção do corte: a peça anterior fica à esquerda de `a→b`; com vetor de
 - [ ] **Passo 5:** `node --test test/geo-divisao.test.js` → PASSA; `npm test` sem regressão.
 - [ ] **Passo 6:** commit "Divisão: recorte de polígonos e cortes por área".
 
-### Tarefa 2: Perímetro da certidão (IA + coordenadas)
+### Task 2: Perímetro da certidão (IA + coordenadas)
 
 **Arquivos:** criar `server/geo-perimetro.js`; modificar `server/geo-matricula.js`; teste `test/geo-perimetro.test.js`.
 
@@ -114,7 +114,7 @@ confrontante}]`, `confrontacoes[{direcao, confrontante, matricula, extensaoM}]`,
 - [ ] **Passo 4:** `node --test test/geo-perimetro.test.js test/geo-matricula.test.js` → PASSA.
 - [ ] **Passo 5:** commit "Leitura do perímetro da certidão".
 
-### Tarefa 3: Montagem da divisão (SIGEF, certidão, proposta, ordem pela IA)
+### Task 3: Montagem da divisão (SIGEF, certidão, proposta, ordem pela IA)
 
 **Arquivos:** modificar `server/geo-divisao.js`; teste `test/geo-divisao.test.js`.
 
@@ -152,7 +152,7 @@ proporção, aviso com quanto faltou.
 - [ ] **Passo 2:** rodar → FALHA. **Passo 3:** implementar. **Passo 4:** rodar → PASSA.
 - [ ] **Passo 5:** commit "Divisão do CAR: SIGEF, certidão e proposta com ordem pela IA".
 
-### Tarefa 4: Agricultável e talhões por matrícula (MapBiomas)
+### Task 4: Agricultável e talhões por matrícula (MapBiomas)
 
 **Arquivos:** modificar `server/geo-mapbiomas.js`; teste `test/geo-mapbiomas.test.js`.
 
@@ -167,7 +167,7 @@ proporção, aviso com quanto faltou.
 - [ ] **Passo 2–4:** FALHA → implementar (inundação 4-vizinhos sobre a máscara) → PASSA.
 - [ ] **Passo 5:** commit "MapBiomas: área agricultável e talhões por matrícula".
 
-### Tarefa 5: Croqui sobre imagem de satélite
+### Task 5: Croqui sobre imagem de satélite
 
 **Arquivos:** criar `server/geo-croqui.js`; modificar `server/geo-exportar.js` (`memorialHtml` passa a usar o croqui de
 satélite, com os trechos de divisa numerados por cima); teste `test/geo-croqui.test.js`.
@@ -185,7 +185,7 @@ Camada: `{ tipo: 'poligono'|'linha'|'ponto'|'rotulo', geom|coords, cor, preenchi
 - [ ] **Passo 2–4:** FALHA → implementar (margem de 10%, escala em m/pixel = 156543,034 × cos(lat) / 2^z) → PASSA.
 - [ ] **Passo 5:** commit "Memorial: croqui sobre imagem de satélite".
 
-### Tarefa 6: Memoriais do CAR (capa + um por matrícula + arquivos)
+### Task 6: Memoriais do CAR (capa + um por matrícula + arquivos)
 
 **Arquivos:** modificar `server/geo-exportar.js`; criar `server/geo-memorial-car.js`; teste `test/geo-memorial-car.test.js`.
 
@@ -207,7 +207,7 @@ Camada: `{ tipo: 'poligono'|'linha'|'ponto'|'rotulo', geom|coords, cor, preenchi
 - [ ] **Passo 2–4:** FALHA → implementar → PASSA (incluir `test/geo-exportar.test.js`, que não pode quebrar).
 - [ ] **Passo 5:** commit "Memoriais do CAR: capa e um memorial por matrícula".
 
-### Tarefa 7: Motor, persistência e rotas
+### Task 7: Motor, persistência e rotas
 
 **Arquivos:** modificar `server/store.js` (`divisoes` em `collections`), `database/schema.sql` (`mapa_divisoes` +
 índice em `data->>'carId'`), `server/geo-inteligencia.js`; teste `test/geo-divisao-rota.test.js`.
@@ -240,7 +240,7 @@ ordem = `createOrdenadorIA({ cliente: clienteIA })`, caindo em `ordemPorRegras` 
 - [ ] **Passo 2–4:** FALHA → implementar → PASSA; `npm test` inteiro passa.
 - [ ] **Passo 5:** commit "Rotas da divisão do CAR e leitura do perímetro".
 
-### Tarefa 8: Tela "Matrículas do CAR"
+### Task 8: Tela "Matrículas do CAR"
 
 **Arquivos:** criar `public/geo-divisao.js`, `public/geo-divisao.css`; modificar `public/index.html` (css + `<script type="module">`
 depois de `geo-matricula.js`), `public/geo-inteligencia.js` (botão `data-gf-divisao` "Matrículas do CAR" no cartão de CAR
@@ -265,7 +265,7 @@ pela área, Salvar divisão, Gerar memoriais (salva e abre `memorial?formato=htm
   Gerar memoriais (página com capa, seções e croqui de satélite); console sem erros; celular (375 px) com a gaveta usável.
 - [ ] **Passo 3:** commit "Tela Matrículas do CAR".
 
-### Tarefa 9: Documentação e PR
+### Task 9: Documentação e PR
 
 **Arquivos:** `README.md` (seção "Matrículas do CAR" junto do memorial; rotas; variáveis inalteradas),
 `server/geo-conhecimento.js` (verbete `geomap-matriculas-car` com termos "matrículas do car", "dividir car",
