@@ -100,30 +100,55 @@ matrícula.
 
 ## Regras de montagem da divisão
 
-Ordem de prioridade (um pedaço nunca invade o anterior):
+O que os dados dizem (base do RS de 08/12/2026): dos 677 mil CAR, **68 mil têm alguma parcela SIGEF dentro** (19 mil
+com duas ou mais), e **17,8 mil das 121 mil parcelas SIGEF trazem mais de uma matrícula no mesmo polígono**. Ou seja:
+na maioria dos CAR a divisão depende da certidão lida e da proposta; e separar uma parcela SIGEF com várias matrículas
+é caso comum, não exceção.
 
-1. **SIGEF**: cada parcela SIGEF ligada ao CAR (`r.parcelas` na base, com `mat`, `cns`, `nome`) é recortada pelo
-   contorno do CAR. Parcela com mais de uma matrícula no mesmo polígono (`mats` com vários números) vira **um pedaço
-   com várias matrículas** ("M 1.234 e 1.235"), porque o SIGEF não separa. Pedaço de parcela fora do CAR é ignorado e
-   avisado se passar de 5% da parcela.
-2. **Certidão com coordenadas**: polígono pelas coordenadas lidas, recortado pelo que sobrou do CAR. Só é aceito se a
-   área ficar a até 10% da área da certidão e se o polígono cair sobre o CAR (sobreposição de pelo menos 50% do
-   polígono). Se falhar, vira proposta, com o aviso do porquê.
+**Duas áreas por matrícula.** Cada matrícula tem o **desenho da matrícula** (o que vai para o memorial dela) e a **parte
+dentro deste CAR** (o que vai para a capa e para a conta que fecha com a área do CAR). Para SIGEF e certidão com
+coordenadas, o desenho da matrícula é o certificado/lido inteiro, sem recorte pelo CAR (o CAR é declarado pelo dono e
+não pode mudar uma divisa certificada); a gaveta e a capa mostram "x ha fora deste CAR" quando a matrícula passa do
+contorno. Para proposta e desenhada, as duas são a mesma (o pedaço recortado). Uma matrícula pode ter mais de uma
+parte: o memorial já descreve glebas separadas.
+
+Ordem de prioridade (a parte dentro do CAR de um pedaço nunca invade a do anterior):
+
+1. **SIGEF**: as parcelas ligadas ao CAR na base (`r.parcelas`, com `mat`, `cns`, `nome`) **e qualquer outra parcela
+   SIGEF que cruze o contorno do CAR** com 1 ha ou 5% da parcela (a ligação da base aponta só para um CAR). Parcela
+   com várias matrículas entra como **um pedaço com várias matrículas** ("M 1.234 e 1.235"), porque o SIGEF não
+   separa; o botão **Separar** divide esse pedaço com as certidões (coordenadas ou proposta, como abaixo, usando o
+   pedaço SIGEF no lugar da área livre). As partes separadas ficam "a conferir"; o contorno de fora continua o do
+   SIGEF.
+2. **Certidão com coordenadas**: polígono pelas coordenadas lidas. Aceito se a área do polígono inteiro ficar a até 10%
+   da área da certidão e se pelo menos 50% dele cair sobre o CAR. Se falhar, vira proposta, com o aviso do porquê.
+   Coordenadas sem sistema geodésico informado: usadas como SIRGAS 2000, mas o pedaço sai "a conferir", com o motivo.
 3. **Proposta da VAL**: as matrículas que faltam dividem a área livre por cortes retos:
-   - A IA recebe, em texto, a área livre, as matrículas pendentes (área e confrontações por lado, tiradas da
-     certidão) e quem faz divisa com cada lado da área livre (vizinhos da base, com nome e matrícula, e as matrículas
-     já encaixadas). Devolve o eixo (norte-sul ou leste-oeste) e a ordem das matrículas ao longo dele, com uma frase de
-     justificativa.
-   - Sem a chave da IA, ou se ela falhar: eixo = o lado mais comprido da área livre; ordem pelas confrontações lidas
-     (quem diz "ao sul com a matrícula X" fica ao norte de X) e, sem pista, pela ordem da lista.
-   - Os cortes são perpendiculares ao eixo e cada um é posicionado (busca binária) para que a área de cada matrícula
-     bata com a área da certidão. A última fica com o resto.
-   - Se as áreas das certidões somarem mais que a área livre, as áreas-alvo são reduzidas na proporção e o aviso diz
-     quanto faltou; se somarem menos, sobra "parte sem matrícula".
+   - A área-alvo de cada uma é a **área neste CAR**, que começa igual à área da certidão e pode ser corrigida na gaveta
+     (matrícula que continua no CAR vizinho, ou dividida entre CAR da família).
+   - A área livre pode estar em pedaços separados (fragmentos). A IA recebe, em texto, cada fragmento (área e quem faz
+     divisa com cada lado: vizinhos da base com nome e matrícula, e as matrículas já encaixadas) e as matrículas
+     pendentes (área-alvo e confrontações por lado, tiradas da certidão). Devolve, para cada fragmento, quais matrículas
+     ficam nele, o eixo (norte-sul ou leste-oeste) e a ordem ao longo dele, com uma frase de justificativa.
+   - Sem a chave da IA, ou se ela falhar: matrículas vão para o fragmento cuja área mais se aproxima (as maiores
+     primeiro); eixo = o lado mais comprido do fragmento; ordem pelas confrontações lidas (quem diz "ao sul com a
+     matrícula X" fica ao norte de X) e, sem pista, pela ordem da lista.
+   - Os cortes são perpendiculares ao eixo e cada um é posicionado (busca binária) para que a área bata com a
+     área-alvo. A última do fragmento fica com o resto dele.
+   - Se as áreas-alvo somarem mais que a área livre, são reduzidas na proporção e o aviso diz quanto faltou; se somarem
+     menos, sobra "parte sem matrícula".
 4. **Desenhada**: o que a pessoa ajustou arrastando as linhas. Continua "a conferir".
 
-Matrículas sempre marcadas "a conferir": proposta e desenhada. Certas: SIGEF e certidão com coordenadas que passou no
-teste.
+Matrículas sempre marcadas "a conferir": proposta, desenhada, parte separada de SIGEF e coordenada sem sistema
+geodésico. Certas: SIGEF e certidão com coordenadas que passou no teste.
+
+**Leituras antigas** de matrícula ligadas ao CAR (ao imóvel ou a uma parcela dele) entram com número, cartório, área e
+donos, mas não têm perímetro nem confrontações: para isso é preciso mandar a certidão de novo pela gaveta (ou ler o
+documento já guardado no produtor), o que conta como uma leitura.
+
+**Divisão salva e base que muda.** A divisão guarda uma impressão do contorno do CAR e a lista das parcelas SIGEF
+usadas. Se, ao abrir, o CAR ou as parcelas mudaram (base nova), a gaveta avisa "a base mudou desde que a divisão foi
+salva" e oferece refazer; nunca recalcula sozinha.
 
 ## Leitura do perímetro na certidão (IA)
 
@@ -183,6 +208,17 @@ mesma que o mapa já usa) em `<img>` posicionados, com o desenho em SVG por cima
   recalcular cortes, salvar, apagar, memorial (`formato=html|zip|txt`, `estilo`, `saida`).
 - A leitura de certidão continua em `/api/geo/matriculas`, com um campo a mais dizendo que é da divisão do CAR.
 - Recorte de polígonos: biblioteca `polygon-clipping` (MIT, só JavaScript) no servidor.
+
+## Decisões tomadas depois da revisão (chamadas minhas, para o usuário conferir)
+
+1. Memorial de matrícula SIGEF ou com coordenadas usa o desenho inteiro; a capa usa a parte dentro do CAR.
+2. "Área neste CAR" separada da área da certidão, editável, usada como alvo da proposta.
+3. Matrícula pode ter mais de uma parte; a IA distribui as matrículas pelos fragmentos da área livre.
+4. Coordenada sem sistema geodésico: SIRGAS 2000, sempre "a conferir".
+5. Divisão salva não se refaz sozinha; avisa quando a base mudou.
+6. Leituras antigas entram sem perímetro; o perímetro pede nova leitura.
+7. Parcela SIGEF com várias matrículas: um pedaço por padrão, com **Separar**.
+8. Entram todas as parcelas SIGEF que cruzam o CAR, não só as ligadas a ele na base.
 
 ## Deixado para quem constrói
 
