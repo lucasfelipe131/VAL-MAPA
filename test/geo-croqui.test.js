@@ -66,6 +66,16 @@ test('texto e título são escapados; sem camadas não desenha nada', () => {
   assert.equal(croquiSatelite([]), '')
 })
 
+test('enquadrar: false desenha a camada mas não entra no enquadramento', () => {
+  const peq = quadrado(20), grande = quadrado(5000, -54.2, -28.3)
+  const zoom = h => +h.match(/tile\/(\d+)\//)[1]
+  const so = croquiSatelite([{ tipo: 'poligono', geom: peq, cor: '#fff' }])
+  const sem = croquiSatelite([{ tipo: 'poligono', geom: peq, cor: '#fff' }, { tipo: 'poligono', geom: grande, cor: '#f00', enquadrar: false }])
+  const com = croquiSatelite([{ tipo: 'poligono', geom: peq, cor: '#fff' }, { tipo: 'poligono', geom: grande, cor: '#f00' }])
+  assert.equal(zoom(sem), zoom(so)); assert.ok(zoom(com) < zoom(so))
+  assert.equal((sem.match(/fill-rule="evenodd"/g) || []).length, 2)
+})
+
 test('hachura vira padrão SVG com id único por camada', () => {
   const g = quadrado(50), h = croquiSatelite([{ tipo: 'poligono', geom: g, cor: '#a00', preenchimento: 'hachura' }, { tipo: 'poligono', geom: g, cor: '#00a', preenchimento: 'hachura' }])
   const ids = [...h.matchAll(/<pattern id="([^"]+)"/g)].map(m => m[1])

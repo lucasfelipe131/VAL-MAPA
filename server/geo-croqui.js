@@ -1,7 +1,7 @@
 // VAL Geomap — croqui sobre imagem de satélite, montado no servidor e pronto para imprimir (sem JavaScript):
 // ladrilhos Esri World Imagery como <img> posicionados e, por cima, um SVG com as camadas, o norte, a escala e o crédito.
 // Camada: { tipo: 'poligono'|'linha'|'ponto'|'rotulo', geom (Polygon/MultiPolygon) | coords, cor, preenchimento?, opacidade?,
-//   tracejado?, largura?, texto?, tamanho? }
+//   tracejado?, largura?, texto?, tamanho?, enquadrar? }   (enquadrar: false desenha a camada mas não conta para o enquadramento)
 //   poligono: geom; preenchimento = cor, 'hachura' (listras da cor da linha) ou nada. linha: coords [[lng, lat], …].
 //   ponto: coords [lng, lat]. rotulo: coords [lng, lat] e texto, com contorno branco para ler sobre a imagem.
 import { esc } from './geo-texto.js'
@@ -43,7 +43,7 @@ function escalaRedonda(alvo) {
 }
 
 export function croquiSatelite(camadas, { largura = 720, altura = 520, zoomMax = 17, titulo = '' } = {}) {
-  const todos = (camadas || []).flatMap(pontosDe).filter(p => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]))
+  const todos = (camadas || []).filter(c => c.enquadrar !== false).flatMap(pontosDe).filter(p => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]))
   if (!todos.length) return ''
   const lngs = todos.map(p => p[0]), lats = todos.map(p => p[1])
   const bbox = [Math.min(...lngs), Math.min(...lats), Math.max(...lngs), Math.max(...lats)]
