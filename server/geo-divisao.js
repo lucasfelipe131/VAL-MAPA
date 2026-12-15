@@ -18,10 +18,10 @@ const areaMultiHa = mp => mp.reduce((s, p) => s + areaPoligonoM2(p), 0) / 10000
 
 // fuso e plano de metros a partir do centro da caixa das coordenadas
 function plano(...geoms) {
-  const pts = geoms.flatMap(g => partes(g).flatMap(p => p[0] || []))
-  if (!pts.length) return null
-  const lng = (Math.min(...pts.map(p => p[0])) + Math.max(...pts.map(p => p[0]))) / 2
-  const fuso = fusoUTM(lng)
+  let min = Infinity, max = -Infinity   // laço, não Math.min(...): anel de 100 mil vértices estouraria a pilha
+  for (const g of geoms) for (const p of partes(g)) for (const q of p[0] || []) { if (q[0] < min) min = q[0]; if (q[0] > max) max = q[0] }
+  if (min > max) return null
+  const fuso = fusoUTM((min + max) / 2)
   return { fuso, xy: g => partes(g).map(p => p.map(r => r.map(([x, y]) => paraUTM(x, y, fuso)))) }
 }
 // deUTM é o inverso exato de paraUTM: cada recorte vai e volta de UTM sem acumular erro
@@ -30,25 +30,38 @@ const aGeom = (mp, fuso) => {
   return ps.length === 1 ? { type: 'Polygon', coordinates: ps[0] } : { type: 'MultiPolygon', coordinates: ps }
 }
 // Bordas que "coincidem" em lat/long não coincidem em UTM (um paralelo vira curva: ~1 cm de flecha em 1 km, e cresce
-// com o quadrado do lado); o recorte deixa então "cabelos" (pontas finíssimas) presos ao anel, que virariam vértices
-// falsos no memorial. Sai todo vértice que não faz curva de verdade: altura do triângulo com os vizinhos menor que
-// 1 cm ou que 1/10.000 do lado mais comprido (ponta finíssima, ponto repetido ou alinhado). Anel que some sai;
-// polígono menor que 0,01 ha (lasca) sai.
-const CURVA_M = 0.01, CURVA_REL = 1e-4
-function limparAnel(r) {
-  const pts = r.slice(0, -1)
+// com o quadrado do lado). Onde um desenho sai de um vértice do outro e corre quase junto da borda dele, a diferença
+// deixa uma cunha finíssima presa ao anel ("cabelo"), com a ponta naquele vértice comum, que viraria vértice falso no
+// memorial. A limpeza tira só isso: ponto repetido (< 1 mm) e ponta de cunha convexa — o anel volta quase sobre si
+// (ângulo < 1°) e a boca da cunha tem até max(1 cm, 1/10.000 do braço menor), no máximo 10 cm. A área tirada é a da
+// cunha. Nenhum outro vértice sai: curva densa e marco quase alinhado ficam como vieram.
+const REPETIDO_M = 0.001, CUNHA_COS = Math.cos(Math.PI / 180), CUNHA_M = 0.01, CUNHA_REL = 1e-4, CUNHA_MAX_M = 0.1
+const areaAssinada = pts => { const [x0, y0] = pts[0]; let s = 0; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) s += (pts[j][0] - x0) * (pts[i][1] - y0) - (pts[i][0] - x0) * (pts[j][1] - y0); return s / 2 }
+// b é ponta de cunha entre a e c? `sinal` > 0 quando a região fica à esquerda de quem percorre o anel
+function cunha(a, b, c, sinal) {
+  const ax = a[0] - b[0], ay = a[1] - b[1], cx = c[0] - b[0], cy = c[1] - b[1], la = Math.hypot(ax, ay), lc = Math.hypot(cx, cy)
+  if (la < REPETIDO_M || lc < REPETIDO_M || ax * cx + ay * cy < CUNHA_COS * la * lc) return false   // não volta sobre si
+  const cruz = ax * cy - ay * cx
+  if (-cruz * sinal < 0) return false   // fenda para dentro da região: fica (tapar poderia invadir o vizinho)
+  return Math.abs(cruz) / Math.max(la, lc) <= Math.max(CUNHA_M, Math.min(CUNHA_REL * Math.min(la, lc), CUNHA_MAX_M))
+}
+function limparAnel(r, furo) {
+  let pts = r.slice(0, -1)
+  if (pts.length < 3) return null
+  const sinal = Math.sign(areaAssinada(pts)) * (furo ? -1 : 1)
   for (let mudou = true; mudou && pts.length >= 3;) {
     mudou = false
-    for (let i = 0; i < pts.length && pts.length >= 3;) {
-      const a = pts[(i + pts.length - 1) % pts.length], b = pts[i], c = pts[(i + 1) % pts.length]
-      const lado = Math.max(Math.hypot(b[0] - a[0], b[1] - a[1]), Math.hypot(c[0] - b[0], c[1] - b[1]), Math.hypot(c[0] - a[0], c[1] - a[1]))
-      const altura = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / (lado || 1)
-      if (lado < CURVA_M || altura < Math.max(CURVA_M, lado * CURVA_REL)) { pts.splice(i, 1); mudou = true } else i++
+    const out = []
+    for (let i = 0; i < pts.length; i++) {
+      const b = pts[i], a = out.length ? out[out.length - 1] : pts[pts.length - 1], c = pts[(i + 1) % pts.length]
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) < REPETIDO_M || cunha(a, b, c, sinal)) mudou = true
+      else out.push(b)
     }
+    pts = out
   }
   return pts.length >= 3 ? [...pts, pts[0]] : null
 }
-const limpar = mp => mp.map(p => { const [ext, ...furos] = p.map(limparAnel); return ext ? [ext, ...furos.filter(Boolean)] : null })
+const limpar = mp => mp.map(p => { const [ext, ...furos] = p.map((r, k) => limparAnel(r, k > 0)); return ext ? [ext, ...furos.filter(Boolean)] : null })
   .filter(p => p && areaPoligonoM2(p) / 10000 >= LASCA_HA)
 const final = (mp, fuso) => { const l = limpar(mp); return areaMultiHa(l) < LASCA_HA ? null : aGeom(l, fuso) }
 
@@ -84,7 +97,7 @@ function semiplano(a, b, R) {
   const p1 = [a[0] - ux * R, a[1] - uy * R], p2 = [b[0] + ux * R, b[1] + uy * R]
   return [[[p1, p2, [p2[0] + nx * R, p2[1] + ny * R], [p1[0] + nx * R, p1[1] + ny * R], p1]]]
 }
-const caixa = mp => { const pts = mp.flatMap(p => p[0]); const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]); return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) } }
+const caixa = mp => { const c = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity }; for (const p of mp) for (const [x, y] of p[0]) { if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x; if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y } return c }
 const raio = mp => { const c = caixa(mp); return 10 * Math.hypot(c.x1 - c.x0, c.y1 - c.y0) || 1 }
 const VETOR = { 'norte-sul': [0, -1], 'leste-oeste': [1, 0] }
 
@@ -105,7 +118,7 @@ export function cortarPorArea(frag, alvosHa, eixo) {
   const mp = pl.xy(frag), R = raio(mp), d = VETOR[eixo]
   if (!d) throw new Error(`eixo inválido: ${eixo}`)
   const proj = mp.flatMap(p => p[0]).map(([x, y]) => x * d[0] + y * d[1])
-  const min = Math.min(...proj), max = Math.max(...proj)
+  const min = proj.reduce((m, v) => (v < m ? v : m), Infinity), max = proj.reduce((m, v) => (v > m ? v : m), -Infinity)
   const areaAte = t => { const r = retaEm(d, t, mp); return areaMultiHa(polygonClipping.intersection(mp, semiplano(r.a, r.b, R))) }
   const cortes = []; let acum = 0
   for (const alvo of alvosHa) {
@@ -256,17 +269,19 @@ function ordemNoEixo(ps, eixo, viz) {
 
 const alvoDe = p => num(p.areaAlvoHa) || num(p.areaCertidaoHa)
 // Sem a IA (ou com resposta inválida): cada matrícula (as maiores primeiro) vai para o fragmento onde cabe com a sobra
-// mais parecida com a área dela (se não cabe em nenhum, no de maior sobra); pendente com `dentroDe` só vai para o
-// fragmento daquela peça SIGEF. Eixo = lado mais comprido; ordem pelas confrontações e, sem pista, pela lista.
+// mais parecida com a área dela (se não cabe em nenhum, no de maior sobra); as sem área vêm depois e vão para o
+// fragmento com mais sobra por matrícula sem área já posta nele. Pendente com `dentroDe` só vai para o fragmento
+// daquela peça SIGEF. Eixo = lado mais comprido; ordem pelas confrontações e, sem pista, pela lista.
 export function ordemPorRegras(fragmentos = [], pendentes = []) {
-  const sobra = fragmentos.map(f => Number(f?.areaHa) || 0), por = new Map()
+  const sobra = fragmentos.map(f => Number(f?.areaHa) || 0), semArea = fragmentos.map(() => 0), por = new Map()
   const lista = pendentes.map((p, i) => ({ p, i })).sort((a, b) => (alvoDe(b.p) || 0) - (alvoDe(a.p) || 0) || a.i - b.i)
   for (const { p } of lista) {
     const ok = fragmentos.map((_, k) => k).filter(k => (fragmentos[k]?.separadaDe || null) === (p.dentroDe || null))
     if (!ok.length) continue
-    const a = alvoDe(p) || 0, cabe = ok.filter(k => sobra[k] >= a - LASCA_HA)
-    const k = cabe.length ? cabe.reduce((m, k) => (Math.abs(sobra[k] - a) < Math.abs(sobra[m] - a) ? k : m)) : ok.reduce((m, k) => (sobra[k] > sobra[m] ? k : m))
-    sobra[k] -= a
+    const a = alvoDe(p), cabe = a ? ok.filter(k => sobra[k] >= a - LASCA_HA) : []
+    const vaga = k => sobra[k] / (semArea[k] + 1)
+    const k = !a ? ok.reduce((m, k) => (vaga(k) > vaga(m) ? k : m)) : cabe.length ? cabe.reduce((m, k) => (Math.abs(sobra[k] - a) < Math.abs(sobra[m] - a) ? k : m)) : ok.reduce((m, k) => (sobra[k] > sobra[m] ? k : m))
+    if (a) sobra[k] -= a; else semArea[k]++
     if (!por.has(k)) por.set(k, [])
     por.get(k).push(p)
   }
@@ -300,11 +315,11 @@ export function validarOrdem(ordem, fragmentos = [], pendentes = []) {
 
 // --- peças ---------------------------------------------------------------------------------------
 function novaPeca(o, carGeom) {
-  const geomNoCar = o.geomNoCar, geomMatricula = o.geomMatricula || geomNoCar
+  const geomNoCar = o.geomNoCar, geomMatricula = o.geomMatricula || geomNoCar, calculo = o.geomCalculo || geomMatricula   // consertado, se houve
   const p = {
     id: o.id, matriculas: (o.matriculas || []).map(String), cns: o.cns || '', cartorio: o.cartorio || '', nome: o.nome || '', origem: o.origem,
     conferir: Boolean(o.conferir), motivos: o.motivos || [], areaCertidaoHa: num(o.areaCertidaoHa), areaAlvoHa: num(o.areaAlvoHa), geomMatricula, geomNoCar,
-    areaMatriculaHa: r4(areaHaGeom(geomMatricula)), areaNoCarHa: r4(areaHaGeom(geomNoCar)), foraDoCarHa: geomMatricula === geomNoCar ? 0 : r4(areaHaGeom(tirar(geomMatricula, carGeom)))
+    areaMatriculaHa: r4(areaHaGeom(calculo)), areaNoCarHa: r4(areaHaGeom(geomNoCar)), foraDoCarHa: geomMatricula === geomNoCar ? 0 : r4(areaHaGeom(tirar(calculo, carGeom)))
   }
   for (const k of ['parcelaId', 'leituraId', 'separadaDe', 'proprietarios']) if (o[k] !== undefined && o[k] !== null) p[k] = o[k]
   return p
@@ -351,54 +366,86 @@ function alvosDoFragmento(ps, f, n, ultimaFechaSempre, avisos) {
   return fecha || soma >= f.areaHa - LASCA_HA ? alvos.slice(0, -1) : alvos
 }
 
-const cabecalho = (car, areaHa) => ({ id: car?.id ?? null, car: car?.car || '', nome: car?.nome || '', municipio: car?.municipio || '', areaHa: r4(areaHa) })
+const cabecalho = (car, areaHa) => ({ id: car?.id ?? null, car: texto(car?.car), nome: texto(car?.nome), municipio: texto(car?.municipio), areaHa: r4(areaHa) })
+// entrada vinda da tela ou da base: só os campos conhecidos, cada um no tipo certo
+const texto = v => (v === undefined || v === null ? '' : String(v).trim())
+const numero = v => { const n = typeof v === 'number' ? v : Number(texto(v).replace(',', '.')); return Number.isFinite(n) && n > 0 ? n : null }
+const listaDe = v => (Array.isArray(v) ? v : typeof v === 'string' || typeof v === 'number' ? String(v).split(/\s*[;,]\s*/) : []).map(texto).filter(Boolean)
+const normalizarSigef = s => ({ id: texto(s.id), mats: listaDe(s.mats), cns: texto(s.cns), nome: texto(s.nome), geom: s.geom })
+function normalizarPendente(p) {
+  const out = { id: texto(p.id), matriculas: listaDe(p.matriculas), cns: texto(p.cns), cartorio: texto(p.cartorio), areaCertidaoHa: numero(p.areaCertidaoHa), areaAlvoHa: numero(p.areaAlvoHa),
+    confrontacoes: Array.isArray(p.confrontacoes) ? p.confrontacoes : [], perimetro: p.perimetro && typeof p.perimetro === 'object' ? p.perimetro : null, dentroDe: texto(p.dentroDe) || null }
+  if (p.leituraId !== undefined && p.leituraId !== null && p.leituraId !== '') out.leituraId = p.leituraId
+  if (Array.isArray(p.proprietarios)) out.proprietarios = p.proprietarios
+  return out
+}
+const ehObjeto = x => x && typeof x === 'object'
+// falha de geometria do próprio contorno do CAR (área livre): só ela derruba a divisão inteira
+class FalhaNoCar extends Error {}
+const doCar = fn => { try { return fn() } catch (e) { throw new FalhaNoCar(e?.message || String(e)) } }
+
 // Divide o CAR: peças SIGEF, certidões com coordenadas e a proposta das pendentes nos fragmentos da área livre.
-// Nunca lança por geometria ruim: conserta o que dá e avisa; CAR sem conserto → divisão vazia com aviso.
+// Nunca lança por geometria ruim: conserta o que dá; item (parcela, certidão, pedaço) cujo recorte falha fica de
+// fora com aviso, e a mensagem técnica vai para `erros` (log do servidor, não para a tela). Só falha no contorno do
+// CAR devolve a divisão vazia.
 export function montarDivisao({ car, sigef = [], pendentes = [], ordem = null, achar = null } = {}) {
-  const avisos = [], rc = consertar(car?.geom)
-  const vazia = (geom, aviso) => ({ car: cabecalho(car, areaHaGeom(geom)), pecas: [], fragmentos: [], livre: { geom, areaHa: r4(areaHaGeom(geom)) }, avisos: [...avisos, aviso], ordem: ordemPorRegras([], []) })
+  const avisos = [], erros = [], rc = consertar(car?.geom)
+  const vazia = (geom, aviso) => ({ car: cabecalho(car, areaHaGeom(geom)), pecas: [], fragmentos: [], livre: { geom, areaHa: r4(areaHaGeom(geom)) }, avisos: [...avisos, aviso], erros, ordem: ordemPorRegras([], []) })
   if (!rc) return vazia(null, 'O contorno deste CAR não tem um desenho que dê para dividir (sem área ou com bordas emaranhadas demais).')
   if (rc.texto) avisos.push(`O contorno do CAR tinha ${rc.texto}; foi corrigido antes de dividir.`)
-  try { return montar({ car, carGeom: rc.geom, sigef: sigef || [], pendentes: pendentes || [], ordem, achar, avisos }) } catch {
-    return vazia(rc.geom, 'Não deu para recortar os desenhos deste CAR; o contorno ficou inteiro como parte sem matrícula.')
+  const entrada = {
+    sigef: (Array.isArray(sigef) ? sigef : []).filter(ehObjeto).map(normalizarSigef),
+    pendentes: (Array.isArray(pendentes) ? pendentes : []).filter(p => ehObjeto(p) && texto(p.id)).map(normalizarPendente)
+  }
+  try { return montar({ car, carGeom: rc.geom, ...entrada, ordem, achar, avisos, erros }) } catch (e) {
+    if (!(e instanceof FalhaNoCar)) throw e   // erro de programa: não esconder
+    erros.push(`CAR ${texto(car?.id)}: ${e.message}`)
+    return vazia(rc.geom, 'Não deu para recortar o contorno deste CAR; ele ficou inteiro como parte sem matrícula.')
   }
 }
 
-function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos }) {
-  const buscar = typeof achar === 'function' ? achar : () => null, pecas = []
-  // 1. SIGEF: o desenho fica inteiro (geomMatricula); a parte no CAR não invade a de uma parcela maior
-  const sig = []
+function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos, erros }) {
+  const pecas = []
+  const buscar = typeof achar === 'function' ? achar : () => null
+  // cada item (parcela, certidão, pedaço) recorta dentro de `item`: se lançar, só ele fica de fora
+  const item = (fn, aviso, chave) => { try { return fn() } catch (e) { avisos.push(aviso); erros.push(`${chave}: ${e?.message || e}`); return undefined } }
+  // 1. SIGEF: o desenho certificado (geomMatricula) fica como veio; o consertado só serve para recortar e medir
+  const sig = [], consertado = new Map()   // peça SIGEF → desenho consertado (só para recortar)
   for (const s of sigef) {
-    const nome = rotuloSigef(s), c = consertar(s?.geom)
-    if (!c) { avisos.push(`A ${nome} tem um desenho sem área ou emaranhado demais; ficou de fora.`); continue }
-    if (c.texto) avisos.push(`O desenho da ${nome} tinha ${c.texto}; foi corrigido.`)
-    const dentro = recortar(c.geom, carGeom)
-    if (!dentro) { avisos.push(`A ${nome} não cruza o contorno do CAR; ficou de fora.`); continue }
-    sig.push({ s, nome, geom: c.geom, area: areaHaGeom(c.geom), dentro })
+    const nome = rotuloSigef(s)
+    item(() => {
+      const c = consertar(s.geom)
+      if (!c) { avisos.push(`A ${nome} tem um desenho sem área ou emaranhado demais; ficou de fora.`); return }
+      if (c.texto) avisos.push(`O desenho da ${nome} tinha ${c.texto}; foi corrigido só para o recorte (o desenho certificado fica como está).`)
+      const dentro = recortar(c.geom, carGeom)
+      if (!dentro) { avisos.push(`A ${nome} não cruza o contorno do CAR; ficou de fora.`); return }
+      sig.push({ s, nome, geom: c.geom, area: areaHaGeom(c.geom), dentro })
+    }, `Não deu para recortar a ${nome}; ficou de fora.`, `SIGEF ${s.id}`)
   }
   sig.sort((a, b) => b.area - a.area)
   for (const x of sig) {
-    const noCar = pecas.length ? tirar(x.dentro, ...pecas.map(p => p.geomNoCar)) : x.dentro
-    if (!noCar) { avisos.push(`A ${x.nome} fica toda sobre outra parcela SIGEF maior; ficou de fora.`); continue }
-    const perdeu = areaHaGeom(x.dentro) - areaHaGeom(noCar)
-    if (perdeu >= LASCA_HA) avisos.push(`A ${x.nome} se sobrepõe a uma parcela SIGEF maior em ${fmtHa(perdeu)}; essa parte ficou com a maior.`)
-    pecas.push(novaPeca({ id: `sigef:${x.s.id}`, matriculas: x.s.mats, cns: x.s.cns, nome: x.s.nome, origem: 'sigef', parcelaId: x.s.id, geomMatricula: x.geom, geomNoCar: noCar }, carGeom))
+    item(() => {
+      const noCar = pecas.length ? tirar(x.dentro, ...pecas.map(p => p.geomNoCar)) : x.dentro
+      if (!noCar) { avisos.push(`A ${x.nome} fica toda sobre outra parcela SIGEF maior; ficou de fora.`); return }
+      const perdeu = areaHaGeom(x.dentro) - areaHaGeom(noCar)
+      if (perdeu >= LASCA_HA) avisos.push(`A ${x.nome} se sobrepõe a uma parcela SIGEF maior em ${fmtHa(perdeu)}; essa parte ficou com a maior.`)
+      pecas.push(novaPeca({ id: `sigef:${x.s.id}`, matriculas: x.s.mats, cns: x.s.cns, nome: x.s.nome, origem: 'sigef', parcelaId: x.s.id, geomMatricula: x.s.geom, geomCalculo: x.geom, geomNoCar: noCar }, carGeom))
+      consertado.set(`sigef:${x.s.id}`, x.geom)
+    }, `Não deu para recortar a ${x.nome}; ficou de fora.`, `SIGEF ${x.s.id}`)
   }
   const sigefPorId = id => pecas.find(q => q.id === id && q.origem === 'sigef')
 
   // 2. pendentes: matrícula que já está numa parcela SIGEF fica com o desenho certificado
   const ativos = []
-  for (const p0 of pendentes) {
-    if (!p0 || p0.id === undefined || p0.id === null) continue
-    const p = { ...p0, id: String(p0.id), matriculas: (p0.matriculas || []).map(String) }
+  for (const p of pendentes) {
     if (ativos.some(q => q.id === p.id)) { avisos.push(`A ${rotuloPend(p)} apareceu duas vezes; ficou a primeira.`); continue }
     if (p.dentroDe && !sigefPorId(p.dentroDe)) { avisos.push(`A ${rotuloPend(p)} era para separar uma parcela SIGEF que não está neste CAR; entrou na área livre.`); p.dentroDe = null }
     const mats = p.matriculas.map(soDig).filter(Boolean)
     const s = !p.dentroDe && mats.length && pecas.find(q => q.origem === 'sigef' && mats.every(m => q.matriculas.some(x => soDig(x) === m)))
     if (s) {
       if (mats.length === s.matriculas.length) {
-        Object.assign(s, { cartorio: s.cartorio || p.cartorio || '', areaCertidaoHa: s.areaCertidaoHa ?? num(p.areaCertidaoHa) })
-        for (const k of ['leituraId', 'proprietarios']) if (p[k] !== undefined && p[k] !== null && s[k] === undefined) s[k] = p[k]
+        Object.assign(s, { cartorio: s.cartorio || p.cartorio, areaCertidaoHa: s.areaCertidaoHa ?? p.areaCertidaoHa })
+        for (const k of ['leituraId', 'proprietarios']) if (p[k] !== undefined && s[k] === undefined) s[k] = p[k]
       }
       avisos.push(`A ${rotuloPend(p)} já está na parcela SIGEF ${s.parcelaId}: fica com o desenho certificado.${s.matriculas.length > 1 ? ' Para separar as matrículas da parcela, use Separar.' : ''}`)
       continue
@@ -406,34 +453,45 @@ function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos }) {
     ativos.push(p)
   }
 
-  // 3. certidões com coordenadas (maior primeiro); recusadas vão para a proposta com o motivo
+  // 3. certidões com coordenadas (maior primeiro); recusadas, ou cujo recorte falha, vão para a proposta
   const fusoPadrao = fusoUTM(centroLng(carGeom)), certidoes = [], paraPropor = []
+  const semCoordenadas = p => `Não deu para usar as coordenadas da certidão da ${rotuloPend(p)}; ela entrou na proposta.`
   for (const p of ativos) {
     const dono = p.dentroDe ? sigefPorId(p.dentroDe) : null
-    const r = p.perimetro ? lerCoordenadas(p, dono ? dono.geomNoCar : carGeom, dono ? 'a parcela SIGEF' : 'o CAR', fusoPadrao) : null
-    if (r?.geom) certidoes.push({ p, dono, ...r }); else paraPropor.push({ p, motivo: r?.recusa || '' })
+    const r = p.perimetro ? item(() => lerCoordenadas(p, dono ? dono.geomNoCar : carGeom, dono ? 'a parcela SIGEF' : 'o CAR', fusoPadrao) || null, semCoordenadas(p), `certidão ${p.id}`) : null
+    if (r?.geom) certidoes.push({ p, dono, ...r }); else paraPropor.push({ p, motivo: r?.recusa || (r === undefined ? 'As coordenadas da certidão não puderam ser usadas.' : '') })
   }
   certidoes.sort((a, b) => b.area - a.area)
   for (const c of certidoes) {
-    const dentro = recortar(c.geom, c.dono ? c.dono.geomNoCar : carGeom), outras = pecas.filter(q => q !== c.dono).map(q => q.geomNoCar)
-    const noCar = dentro && outras.length ? tirar(dentro, ...outras) : dentro
-    if (!noCar) { paraPropor.push({ p: c.p, motivo: 'O desenho das coordenadas cai sobre matrículas já encaixadas.' }); continue }
-    const perdeu = areaHaGeom(dentro) - areaHaGeom(noCar)
-    if (perdeu >= LASCA_HA) avisos.push(`O desenho da ${rotuloPend(c.p)} passa ${fmtHa(perdeu)} por cima de matrículas já encaixadas; essa parte ficou com elas.`)
-    const motivos = c.dono ? [motivoSeparada(c.dono.id), ...c.motivos] : c.motivos
-    pecas.push(novaPeca({ ...dadosPend(c.p), id: `mat:${c.p.id}`, origem: 'certidao', conferir: motivos.length > 0, motivos, separadaDe: c.dono?.id,
-      geomMatricula: c.dono ? recortar(c.geom, c.dono.geomMatricula) || noCar : c.geom, geomNoCar: noCar }, carGeom))
+    const ok = item(() => {
+      const dentro = recortar(c.geom, c.dono ? c.dono.geomNoCar : carGeom), outras = pecas.filter(q => q !== c.dono).map(q => q.geomNoCar)
+      const noCar = dentro && outras.length ? tirar(dentro, ...outras) : dentro
+      if (!noCar) { paraPropor.push({ p: c.p, motivo: 'O desenho das coordenadas cai sobre matrículas já encaixadas.' }); return true }
+      const perdeu = areaHaGeom(dentro) - areaHaGeom(noCar)
+      const motivos = c.dono ? [motivoSeparada(c.dono.id), ...c.motivos] : c.motivos
+      const peca = novaPeca({ ...dadosPend(c.p), id: `mat:${c.p.id}`, origem: 'certidao', conferir: motivos.length > 0, motivos, separadaDe: c.dono?.id,
+        geomMatricula: c.dono ? recortar(c.geom, consertado.get(c.dono.id) || c.dono.geomMatricula) || noCar : c.geom, geomNoCar: noCar }, carGeom)
+      if (perdeu >= LASCA_HA) avisos.push(`O desenho da ${rotuloPend(c.p)} passa ${fmtHa(perdeu)} por cima de matrículas já encaixadas; essa parte ficou com elas.`)
+      pecas.push(peca)
+      return true
+    }, semCoordenadas(c.p), `certidão ${c.p.id}`)
+    if (!ok) paraPropor.push({ p: c.p, motivo: 'As coordenadas da certidão não puderam ser usadas.' })
   }
 
   // 4. fragmentos: os da área livre (maior primeiro) e, depois, o que sobra de cada parcela SIGEF a separar
-  const ocupado = pecas.map(q => q.geomNoCar), frs = fragmentos(ocupado.length ? tirar(carGeom, ...ocupado) : carGeom).map(geom => ({ geom }))
+  const ocupado = pecas.map(q => q.geomNoCar), frs = doCar(() => fragmentos(ocupado.length ? tirar(carGeom, ...ocupado) : carGeom)).map(geom => ({ geom }))
   const props = paraPropor.map(x => x.p), separar = pecas.filter(q => q.origem === 'sigef' && ativos.some(p => p.dentroDe === q.id))
   for (const s of separar) {
     if (!props.some(p => p.dentroDe === s.id)) continue
-    const ja = pecas.filter(q => q.separadaDe === s.id).map(q => q.geomNoCar)
-    for (const geom of fragmentos(ja.length ? tirar(s.geomNoCar, ...ja) : s.geomNoCar)) frs.push({ geom, separadaDe: s.id })
+    item(() => {
+      const ja = pecas.filter(q => q.separadaDe === s.id).map(q => q.geomNoCar), gs = fragmentos(ja.length ? tirar(s.geomNoCar, ...ja) : s.geomNoCar)
+      for (const geom of gs) frs.push({ geom, separadaDe: s.id })
+    }, `Não deu para recortar o que sobra da parcela SIGEF ${s.parcelaId} para separar as matrículas.`, `separar ${s.id}`)
   }
-  for (const f of frs) { f.areaHa = areaHaGeom(f.geom); f.vizinhos = vizinhosPorLado(f.geom, buscar, pecas.filter(q => q.id !== f.separadaDe)) }
+  for (const [k, f] of frs.entries()) {
+    f.areaHa = areaHaGeom(f.geom)
+    try { f.vizinhos = vizinhosPorLado(f.geom, buscar, pecas.filter(q => q.id !== f.separadaDe)) } catch (e) { f.vizinhos = { norte: [], sul: [], leste: [], oeste: [] }; erros.push(`vizinhos do pedaço ${k + 1}: ${e?.message || e}`) }
+  }
 
   // 5. ordem: a recebida (IA), se fecha; senão as regras. Só conta quem tem pedaço possível (as regras deixam de
   // fora quem não tem, e o pedido à IA nasce da ordem pelas regras)
@@ -442,33 +500,35 @@ function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos }) {
   if (ordem && !usada) avisos.push('A ordem sugerida não fechava com as matrículas e os pedaços; foi usada a ordem pelas regras.')
   if (!usada) usada = ordemPorRegras(frs, props)
 
-  // 6. cortes por área em cada fragmento
-  const porId = new Map(props.map(p => [p.id, p])), motivoDe = new Map(paraPropor.map(x => [x.p.id, x.motivo])), colocados = new Set()
+  // 6. cortes por área em cada fragmento (um pedaço que falha deixa as matrículas dele de fora, com aviso)
+  const porId = new Map(props.map(p => [p.id, p])), motivoDe = new Map(paraPropor.map(x => [x.p.id, x.motivo])), tratados = new Set()
   const fragOut = frs.map(f => ({ geom: f.geom, areaHa: r4(f.areaHa), pecas: [], cortes: [], eixo: eixoDe(f.geom), vizinhos: f.vizinhos, ...(f.separadaDe ? { separadaDe: f.separadaDe } : {}) }))
   for (const e of usada.fragmentos) {
     const f = frs[e.fragmento], out = fragOut[e.fragmento], ps = e.ordem.map(id => porId.get(id)), dono = f.separadaDe ? sigefPorId(f.separadaDe) : null
-    const usadasNoDono = dono ? new Set(ativos.filter(p => p.dentroDe === dono.id).flatMap(p => p.matriculas.map(soDig))) : null
-    const fechaSempre = Boolean(dono) && dono.matriculas.every(m => usadasNoDono.has(soDig(m)))
-    const { pecas: gs, cortes } = cortarPorArea(f.geom, alvosDoFragmento(ps, f, e.fragmento + 1, fechaSempre, avisos), e.eixo)
-    Object.assign(out, { eixo: e.eixo, cortes })
-    ps.forEach((p, i) => {
-      out.pecas.push(`mat:${p.id}`); colocados.add(p.id)   // pecas[k] fica à esquerda do corte k (mesmo sem área)
-      if (!gs[i]) { avisos.push(`A ${rotuloPend(p)} ficou sem área no pedaço ${e.fragmento + 1}.`); return }
-      const motivos = [MOTIVO_PROPOSTA, ...(dono ? [motivoSeparada(dono.id)] : []), ...(motivoDe.get(p.id) ? [motivoDe.get(p.id)] : [])]
-      pecas.push(novaPeca({ ...dadosPend(p), id: `mat:${p.id}`, origem: 'proposta', conferir: true, motivos, separadaDe: dono?.id, geomNoCar: gs[i] }, carGeom))
-    })
+    for (const p of ps) tratados.add(p.id)
+    item(() => {
+      const usadasNoDono = dono ? new Set(ativos.filter(p => p.dentroDe === dono.id).flatMap(p => p.matriculas.map(soDig))) : null
+      const fechaSempre = Boolean(dono) && dono.matriculas.every(m => usadasNoDono.has(soDig(m)))
+      const { pecas: gs, cortes } = cortarPorArea(f.geom, alvosDoFragmento(ps, f, e.fragmento + 1, fechaSempre, avisos), e.eixo)
+      const novas = ps.map((p, i) => (gs[i] ? novaPeca({ ...dadosPend(p), id: `mat:${p.id}`, origem: 'proposta', conferir: true, separadaDe: dono?.id, geomNoCar: gs[i],
+        motivos: [MOTIVO_PROPOSTA, ...(dono ? [motivoSeparada(dono.id)] : []), ...(motivoDe.get(p.id) ? [motivoDe.get(p.id)] : [])] }, carGeom) : null))
+      Object.assign(out, { eixo: e.eixo, cortes, pecas: ps.map(p => `mat:${p.id}`) })   // pecas[k] fica à esquerda do corte k (mesmo sem área)
+      ps.forEach((p, i) => { if (novas[i]) pecas.push(novas[i]); else avisos.push(`A ${rotuloPend(p)} ficou sem área no pedaço ${e.fragmento + 1}.`) })
+    }, `Não deu para dividir o pedaço ${e.fragmento + 1}; ${ps.map(rotuloPend).join(', ')} ficou de fora.`, `pedaço ${e.fragmento + 1}`)
   }
-  for (const p of props) if (!colocados.has(p.id)) avisos.push(`A ${rotuloPend(p)} não coube em nenhum pedaço livre do CAR.`)
+  for (const p of props) if (!tratados.has(p.id)) avisos.push(`A ${rotuloPend(p)} não coube em nenhum pedaço livre do CAR.`)
 
   // 7. parcela SIGEF separada: as partes tomam o lugar dela; o que sobra vira uma peça SIGEF a conferir
   const restos = new Map()
   for (const s of separar) {
-    const ja = pecas.filter(q => q.separadaDe === s.id).map(q => q.geomNoCar), resto = ja.length ? tirar(s.geomNoCar, ...ja) : s.geomNoCar
-    if (!resto) continue
-    const usadas = new Set(ativos.filter(p => p.dentroDe === s.id).flatMap(p => p.matriculas.map(soDig))), faltam = s.matriculas.filter(m => !usadas.has(soDig(m)))
-    restos.set(s.id, novaPeca({ id: `${s.id}:resto`, matriculas: faltam.length ? faltam : s.matriculas, cns: s.cns, nome: s.nome, origem: 'sigef', conferir: true, parcelaId: s.parcelaId, separadaDe: s.id,
-      motivos: [`Parte da parcela SIGEF ${s.parcelaId} que sobrou depois de separar as matrículas; a divisa interna não é certificada.`], geomNoCar: resto }, carGeom))
-    for (const fo of fragOut) if (fo.separadaDe === s.id && fo.pecas.length === fo.cortes.length) fo.pecas.push(`${s.id}:resto`)   // o resto do pedaço é dela
+    item(() => {
+      const ja = pecas.filter(q => q.separadaDe === s.id).map(q => q.geomNoCar), resto = ja.length ? tirar(s.geomNoCar, ...ja) : s.geomNoCar
+      if (!resto) return
+      const usadas = new Set(ativos.filter(p => p.dentroDe === s.id).flatMap(p => p.matriculas.map(soDig))), faltam = s.matriculas.filter(m => !usadas.has(soDig(m)))
+      restos.set(s.id, novaPeca({ id: `${s.id}:resto`, matriculas: faltam.length ? faltam : s.matriculas, cns: s.cns, nome: s.nome, origem: 'sigef', conferir: true, parcelaId: s.parcelaId, separadaDe: s.id,
+        motivos: [`Parte da parcela SIGEF ${s.parcelaId} que sobrou depois de separar as matrículas; a divisa interna não é certificada.`], geomNoCar: resto }, carGeom))
+      for (const fo of fragOut) if (fo.separadaDe === s.id && fo.pecas.length === fo.cortes.length) fo.pecas.push(`${s.id}:resto`)   // o resto do pedaço é dela
+    }, `Não deu para recortar o que sobrou da parcela SIGEF ${s.parcelaId}; essa parte ficou sem matrícula.`, `resto ${s.id}`)
   }
   const separados = new Set(separar.map(s => s.id)), final = []
   for (const q of pecas) {
@@ -476,8 +536,8 @@ function montar({ car, carGeom, sigef, pendentes, ordem, achar, avisos }) {
     if (separados.has(q.id)) final.push(...pecas.filter(x => x.separadaDe === q.id), ...(restos.has(q.id) ? [restos.get(q.id)] : []))
     else final.push(q)
   }
-  const livre = final.length ? tirar(carGeom, ...final.map(q => q.geomNoCar)) : carGeom
-  return { car: cabecalho(car, areaHaGeom(carGeom)), pecas: final, fragmentos: fragOut, livre: { geom: livre, areaHa: r4(areaHaGeom(livre)) }, avisos, ordem: usada }
+  const livre = doCar(() => (final.length ? tirar(carGeom, ...final.map(q => q.geomNoCar)) : carGeom))
+  return { car: cabecalho(car, areaHaGeom(carGeom)), pecas: final, fragmentos: fragOut, livre: { geom: livre, areaHa: r4(areaHaGeom(livre)) }, avisos, erros, ordem: usada }
 }
 
 // Texto para a IA ordenar a proposta: áreas, lados e vizinhos (nomes e matrículas). Sem donos nem documentos.

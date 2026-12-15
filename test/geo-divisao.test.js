@@ -316,3 +316,91 @@ test('pendente sem pedaço possível não derruba a ordem da IA; avisa que não 
   assert.ok(d.avisos.some(x => /não coube/.test(x))); assert.ok(!d.avisos.some(x => /regras/.test(x)), d.avisos.join(' | '))
   conferirInvariantes(d)
 })
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 1: limpeza limitada, desenho SIGEF original, pendente sem área, falha por item
+// ---------------------------------------------------------------------------------------------
+// desenhos em metros (UTM fuso 21) levados a lat/long pelo inverso exato
+const E0 = 400000, N0 = 6870000
+const doMetro = pts => ({ type: 'Polygon', coordinates: [[...pts, pts[0]].map(([e, n]) => deUTM(e, n, 21))] })
+// quadrado de 2 km com o lado norte num arco de raio R (bojo para o norte), um vértice a cada `passo` metros
+function quadradoComArco(R = 10000, L = 2000, passo = 1) {
+  const th = Math.asin(L / 2 / R), n = Math.round(2 * R * th / passo), cy = N0 + L - R * Math.cos(th), arco = []
+  for (let i = 1; i < n; i++) { const t = -th + 2 * th * i / n; arco.push([E0 + L / 2 + R * Math.sin(t), cy + R * Math.cos(t)]) }
+  return doMetro([[E0, N0], [E0, N0 + L], ...arco, [E0 + L, N0 + L], [E0 + L, N0]])
+}
+const GRANDE = retangulo(-59, -29.5, -57, -27)
+const nVertices = g => partesDe(g).reduce((s, p) => s + p[0].length, 0)
+const partesDe = g => (g.type === 'Polygon' ? [g.coordinates] : g.coordinates)
+
+test('[foco] limpeza não come curva densa: arco de R = 10 km com vértice a cada 1 m fica inteiro', () => {
+  const g = quadradoComArco(), r = recortar(g, GRANDE)
+  assert.ok(proximo(areaHaGeom(r) / areaHaGeom(g), 1, 1e-4), `${areaHaGeom(r)} vs ${areaHaGeom(g)}`)
+  assert.ok(nVertices(r) >= nVertices(g) - 2, `${nVertices(r)} de ${nVertices(g)} vértices`)
+  // círculo de R = 2 km com um vértice a cada ~0,3 m (≈ 42 mil vértices)
+  const circ = doMetro(Array.from({ length: 42000 }, (_, i) => [E0 + 2000 * Math.cos(2 * Math.PI * i / 42000), N0 + 2000 * Math.sin(2 * Math.PI * i / 42000)]))
+  const rc = recortar(circ, GRANDE)
+  assert.ok(proximo(areaHaGeom(rc) / areaHaGeom(circ), 1, 1e-4)); assert.ok(nVertices(rc) >= nVertices(circ) - 2, String(nVertices(rc)))
+})
+
+test('[foco] marco SIGEF a 12 cm da reta de 2 km continua na parte dentro do CAR; CAR com arco fecha a conta', () => {
+  const car = quadradoComArco()
+  // parcela de 2 km × 1 km no sul do CAR, com um marco de três pontos 12 cm ao norte do meio do lado sul
+  const marcoM = [E0 + 1000, N0 + 10.12], sig = doMetro([[E0, N0 + 10], [E0 + 1000, N0 + 10.12], [E0 + 2000, N0 + 10], [E0 + 2000, N0 + 1010], [E0, N0 + 1010]])
+  const marco = deUTM(...marcoM, 21)
+  const d = montarDivisao({ car: { ...CAR, geom: car }, sigef: [{ id: 'pm', mats: ['77'], cns: '1', nome: 'Marcos', geom: sig }], pendentes: [pend('a', '1', 100)], ordem: null, achar: acharFalso })
+  const p = peca(d, 'sigef:pm')
+  assert.ok(partesDe(p.geomNoCar).some(q => q[0].some(([x, y]) => Math.abs(x - marco[0]) < 1e-9 && Math.abs(y - marco[1]) < 1e-9)), 'o marco ficou')
+  assert.ok(Math.abs(p.areaNoCarHa - areaHaGeom(sig)) < 0.001, `${p.areaNoCarHa} vs ${areaHaGeom(sig)}`)
+  assert.ok(proximo(d.car.areaHa, areaHaGeom(car), 1e-3), "a área do CAR com arco fica inteira")
+  conferirInvariantes(d)
+  assert.ok(proximo(d.livre.areaHa + p.areaNoCarHa + peca(d, 'mat:a').areaNoCarHa, d.car.areaHa, d.car.areaHa * 1e-4), 'o arco não perdeu área')
+})
+
+test('desenho SIGEF consertado: o original fica como desenho da matrícula; o consertado só serve ao recorte', () => {
+  // ponta dobrada: o anel desce 50 m para dentro da parcela e volta pelo mesmo caminho
+  const dobrada = { type: 'Polygon', coordinates: [[[-54.27, -28.31], [-54.27, -28.30], [-54.2675, -28.30], [-54.2675, -28.3005], [-54.2675, -28.30], [-54.265, -28.30], [-54.265, -28.31], [-54.27, -28.31]]] }
+  const original = JSON.parse(JSON.stringify(dobrada))
+  const d = montar({ sigef: [{ ...SIGEF_OESTE, geom: dobrada }] }), p = peca(d, 'sigef:p1')
+  assert.ok(d.avisos.some(x => /ponta dobrada/.test(x)), d.avisos.join(' | '))
+  assert.deepEqual(p.geomMatricula, original, 'coordenadas certificadas intactas'); assert.equal(p.conferir, false)
+  assert.ok(proximo(p.areaMatriculaHa, areaHaGeom(OESTE), 0.05) && proximo(p.areaNoCarHa, areaHaGeom(OESTE), 0.05)); assert.ok(p.foraDoCarHa < 0.01)
+  conferirInvariantes(d)
+})
+
+test('regras: pendente sem área vai para o pedaço com mais sobra, depois das que têm área', () => {
+  // faixa SIGEF que atravessa o CAR de sul a norte: sobram o quarto oeste (≈ 27,2 ha) e a metade leste (≈ 54,4 ha)
+  const faixa = retangulo(-54.2675, -28.311, -54.265, -28.299)
+  const d = montar({ sigef: [{ ...SIGEF_OESTE, geom: faixa }], pendentes: [pend('x', '1', 54), pend('y', '2', null)] })
+  assert.equal(d.fragmentos.length, 2)
+  const [grande, pequeno] = d.fragmentos
+  assert.deepEqual(grande.pecas, ['mat:x']); assert.deepEqual(pequeno.pecas, ['mat:y'])
+  assert.ok(proximo(peca(d, 'mat:y').areaNoCarHa, pequeno.areaHa, 0.05), String(peca(d, 'mat:y').areaNoCarHa))
+  conferirInvariantes(d)
+})
+
+test('entrada torta é normalizada; falha num item só tira aquele item, com aviso e erro técnico à parte', () => {
+  // matrículas como texto, área como texto
+  const d = montar({ pendentes: [{ id: 7, matriculas: '123', areaAlvoHa: '20', extra: 'ignorado' }] }), p = peca(d, 'mat:7')
+  assert.ok(p, 'a pendente virou peça'); assert.deepEqual(p.matriculas, ['123']); assert.ok(proximo(p.areaNoCarHa, 20, 0.1))
+  assert.deepEqual(d.erros, [])
+  // parcela cujo recorte lança (coordenadas absurdas): sai com aviso; o resto da divisão é montado
+  const ruim = { id: 'px', mats: ['9'], cns: '', nome: 'Torta', geom: retangulo(1e300, 1e300, 2e300, 2e300) }
+  const d2 = montar({ sigef: [ruim, SIGEF_OESTE], pendentes: [pend('a', '1', 20)] })
+  assert.ok(peca(d2, 'sigef:p1') && peca(d2, 'mat:a'), 'o resto foi montado')
+  assert.equal(peca(d2, 'sigef:px'), undefined)
+  assert.ok(d2.avisos.some(x => /Torta/.test(x) && /de fora/.test(x)), d2.avisos.join(' | '))
+  assert.ok(d2.erros.length >= 1 && d2.erros.some(x => /px/.test(x)), JSON.stringify(d2.erros))
+  assert.ok(!d2.avisos.some(x => /degenerate/.test(x)), 'mensagem técnica não vai para a tela')
+  conferirInvariantes(d2)
+})
+
+test('Separar parcela SIGEF consertada (laço): a certidão entra como parte separada, sem erro', () => {
+  const laco = { type: 'Polygon', coordinates: [[[-54.27, -28.31], [-54.265, -28.30], [-54.265, -28.31], [-54.27, -28.30], [-54.27, -28.31]]] }
+  const rect = retangulo(-54.2695, -28.306, -54.2685, -28.304)
+  const d = montar({ sigef: [{ ...SIGEF_OESTE, mats: ['1001', '1002'], geom: laco }], pendentes: [pend('c', '1001', areaHaGeom(rect), { perimetro: perimetroDe(rect), dentroDe: 'sigef:p1' })] })
+  const c = peca(d, 'mat:c')
+  assert.equal(c.origem, 'certidao', JSON.stringify(d.avisos)); assert.equal(c.separadaDe, 'sigef:p1'); assert.equal(c.conferir, true)
+  assert.ok(proximo(c.areaMatriculaHa, areaHaGeom(rect), 0.05)); assert.deepEqual(d.erros, [])
+  conferirInvariantes(d)
+})
