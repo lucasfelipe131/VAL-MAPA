@@ -66,3 +66,15 @@ test('cortarPorArea leste-oeste: a primeira peça é a mais a oeste', () => {
   const lng = g => g.coordinates[0].reduce((s, p) => s + p[0], 0) / g.coordinates[0].length
   assert.ok(lng(pecas[0]) < lng(pecas[1])); assert.ok(proximo(areaHaGeom(pecas[0]), 40, 0.05))
 })
+
+test('geometria vazia ou corte inexistente não lança', () => {
+  for (const vazio of [null, undefined, { type: 'Polygon', coordinates: [] }]) {
+    assert.deepEqual(cortarPorArea(vazio, [30], 'norte-sul'), { pecas: [], cortes: [] })
+    assert.deepEqual(aplicarCortes(vazio, []), [])
+    assert.equal(ajustarCorte(vazio, [], 0, 30), null)
+  }
+  const { cortes } = cortarPorArea(QUADRADO, [30], 'norte-sul')
+  assert.equal(ajustarCorte(QUADRADO, cortes, 5, 30), null)
+  assert.equal(ajustarCorte(QUADRADO, cortes, -1, 30), null)
+  assert.equal(ajustarCorte(QUADRADO, [], 0, 30), null)
+})

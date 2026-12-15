@@ -12,7 +12,7 @@ const areaMultiHa = mp => mp.reduce((s, p) => s + areaPoligonoM2(p), 0) / 10000
 
 // fuso e plano de metros a partir do centro da caixa das coordenadas
 function plano(...geoms) {
-  const pts = geoms.flatMap(g => partes(g).flatMap(p => p[0]))
+  const pts = geoms.flatMap(g => partes(g).flatMap(p => p[0] || []))
   if (!pts.length) return null
   const lng = (Math.min(...pts.map(p => p[0])) + Math.max(...pts.map(p => p[0]))) / 2
   const fuso = fusoUTM(lng)
@@ -73,7 +73,8 @@ const xyCorte = (c, fuso) => ({ a: paraUTM(c.a[0], c.a[1], fuso), b: paraUTM(c.b
 const lngLat = (p, fuso) => deUTM(p[0], p[1], fuso)
 
 export function cortarPorArea(frag, alvosHa, eixo) {
-  const pl = plano(frag), mp = pl.xy(frag), R = raio(mp), d = VETOR[eixo]
+  const pl = plano(frag); if (!pl) return { pecas: [], cortes: [] }
+  const mp = pl.xy(frag), R = raio(mp), d = VETOR[eixo]
   if (!d) throw new Error(`eixo inválido: ${eixo}`)
   const proj = mp.flatMap(p => p[0]).map(([x, y]) => x * d[0] + y * d[1])
   const min = Math.min(...proj), max = Math.max(...proj)
@@ -91,7 +92,8 @@ export function cortarPorArea(frag, alvosHa, eixo) {
 
 // peça k = resto ∩ semiplano à esquerda do corte k; a última peça é o resto
 export function aplicarCortes(frag, cortes) {
-  const pl = plano(frag); let resto = pl.xy(frag); const R = raio(resto), pecas = []
+  const pl = plano(frag); if (!pl) return []
+  let resto = pl.xy(frag); const R = raio(resto), pecas = []
   for (const c of cortes) {
     const { a, b } = xyCorte(c, pl.fuso), s = semiplano(a, b, R)
     pecas.push(final(polygonClipping.intersection(resto, s), pl.fuso))
@@ -103,7 +105,8 @@ export function aplicarCortes(frag, cortes) {
 
 // mantém o ângulo do corte k e desliza a reta até a peça k ter alvoHa
 export function ajustarCorte(frag, cortes, k, alvoHa) {
-  const pl = plano(frag); let resto = pl.xy(frag); const R = raio(resto)
+  const pl = plano(frag); if (!pl || !cortes?.[k]) return null
+  let resto = pl.xy(frag); const R = raio(resto)
   for (let i = 0; i < k; i++) { const { a, b } = xyCorte(cortes[i], pl.fuso); resto = polygonClipping.difference(resto, semiplano(a, b, R)) }
   const { a, b } = xyCorte(cortes[k], pl.fuso), L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L
   const desloca = s => [[a[0] + nx * s, a[1] + ny * s], [b[0] + nx * s, b[1] + ny * s]]
