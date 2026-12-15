@@ -209,6 +209,8 @@ function abrirFicha(p, latlng, outros = []) {
     if (e.target.closest('[data-gf-eudr]')) { abrirEudr([...new Set([p.id, ...G.sel])]); return }
     if (e.target.closest('[data-gf-exportar]')) { window.valPesquisa?.exportarImovel(p); return }
     if (e.target.closest('[data-gf-matricula]')) { map.closePopup(); window.valMatricula?.abrir({ imovel: p }); return }
+    // parcela SIGEF dentro de um CAR: o servidor abre o CAR dela
+    if (e.target.closest('[data-gf-divisao]')) { map.closePopup(); window.valDivisao?.abrir(p.id); return }
     if (e.target.closest('[data-gf-vinc]')) {
       const pid = el.querySelector('[data-gf-prod]')?.value
       if (!pid) { V.toast('Escolha o produtor.', true); return }
@@ -265,6 +267,7 @@ function htmlFicha(p, outros) {
       <button type="button" class="btn small ghost" data-gf-zoom>Aproximar</button>
       <button type="button" class="btn small ghost" data-gf-rel>${ICO.relatorio}Município</button>
       <button type="button" class="btn small ghost" data-gf-matricula title="Envie a certidão: a IA mostra o dono, os ônus com valores e os enroscos">Ler matrícula</button>
+      ${p.fonte === 'CAR' || p.dentroDoCar ? `<button type="button" class="btn small ghost" data-gf-divisao title="${p.fonte === 'CAR' ? 'Separa este CAR' : 'Abre o CAR desta parcela e separa'} matrícula por matrícula no satélite, com a área agricultável, e gera os memoriais">Matrículas do CAR</button>` : ''}
       <button type="button" class="btn small ghost" data-gf-eudr title="Regulamento europeu contra o desmatamento: parecer da área e o arquivo GeoJSON para o TRACES${G.sel.size && !(G.sel.size === 1 && selecionado) ? ' (junto com as áreas selecionadas)' : ''}">EUDR</button>
       <button type="button" class="btn small gf-exportar" data-gf-exportar title="Google Earth (KMZ/KML), Shapefile, GeoJSON, GPX, vértices e memorial descritivo">Baixar arquivos</button>
     </div>`
