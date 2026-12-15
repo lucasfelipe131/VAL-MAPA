@@ -259,12 +259,15 @@ function aplicarLeitura(p, m) {
     cns: im.cns || p.cns, cartorio: im.cartorio || p.cartorio, areaHa: lerHa(im.areaHa) || lerHa(m.perimetro?.areaHa) || p.areaHa })
   return p
 }
+// a leitura do resumo que o servidor manda (leituras do CAR) no formato da leitura completa, para encaixarLeitura
+const leituraDoResumo = l => ({ id: l.id, status: l.status, createdAt: l.lidaEm || '', laudo: { imovel: { matricula: l.matricula, cns: l.cns, cartorio: l.cartorio, areaHa: l.areaHa } } })
 function atualizarLeituras(ls) {
-  for (const p of D.pend) {
+  for (const p of [...D.pend]) {
     if (p.status !== 'lendo') continue
     const l = ls.find(x => x.id === p.leituraId); if (!l || l.status === 'lendo') continue
-    Object.assign(p, { ...pendDeLeitura(l), id: p.id, dentroDe: p.dentroDe, areaAlvoHa: p.areaAlvoHa })
-    if (p.status === 'pronto') D.pendMudou = true
+    // pronta: a mesma junção de encaixarLeitura (a mesma matrícula noutra linha fica com a leitura e esta linha sai)
+    if (l.status === 'pronto') encaixarLeitura(leituraDoResumo(l))
+    else Object.assign(p, { ...pendDeLeitura(l), id: p.id, dentroDe: p.dentroDe, areaAlvoHa: p.areaAlvoHa })
   }
 }
 // leitura pronta na lista: na linha dela; a mesma matrícula já na lista (sem certidão ou com outra leitura) fica com esta
