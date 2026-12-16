@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { Readable } from 'node:stream'
+import Anthropic from '@anthropic-ai/sdk'
 import { createStore } from '../server/store.js'
 import { createGeoIntel } from '../server/geo-inteligencia.js'
 import { domainError } from '../server/rules.js'
@@ -255,4 +256,23 @@ test('matrícula: rota envia, lê em segundo plano, cruza com a base e guarda o 
     await assert.rejects(g.handle({ request: rq, response: res, url: u, segments: u.pathname.split('/').filter(Boolean), json: () => {}, readBody: async () => ({}) }), e => e.statusCode === 503)
   } finally { if (semChave !== undefined) process.env.ANTHROPIC_API_KEY = semChave }
   assert.ok(geo3)
+})
+
+test('erros da API viram texto simples, sem nome de fornecedor nem de modelo na tela', async () => {
+  const h = new Headers(), corpo = m => ({ type: 'error', error: { type: 'x', message: m } })
+  const casos = [
+    [new Anthropic.APIConnectionError({ message: 'Connection error.' }), /^Sem conexão com o serviço de leitura\. Tente de novo em instantes\.$/],
+    [Anthropic.APIError.generate(401, corpo('invalid x-api-key'), undefined, h), /^A chave do serviço de leitura foi recusada/],
+    [Anthropic.APIError.generate(400, corpo('model claude-opus-5-5: Could not process PDF'), undefined, h), /^O serviço de leitura recusou o arquivo/],
+    [Anthropic.APIError.generate(429, corpo('rate limited'), undefined, h), /^Muitas leituras ao mesmo tempo/],
+    [Anthropic.APIError.generate(529, corpo('Overloaded'), undefined, h), /^O serviço de leitura falhou agora/]
+  ]
+  const original = console.error; console.error = () => {}
+  try {
+    for (const [erro, texto] of casos) {
+      const cliente = { beta: { messages: { stream: () => ({ finalMessage: async () => { throw erro } }) } } }
+      const e = await createLeitorMatricula({ cliente }).ler([{ ext: 'pdf', dados: Buffer.from('%PDF') }]).then(() => null, x => x)
+      assert.equal(e?.statusCode, 502); assert.match(e.message, texto); assert.doesNotMatch(e.message, /anthropic|claude|opus|sonnet|haiku/i)
+    }
+  } finally { console.error = original }
 })

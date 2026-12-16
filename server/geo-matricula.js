@@ -306,11 +306,14 @@ export function fichaCadastro(laudo, { hoje = new Date().toISOString().slice(0, 
 }
 
 // --- leitura com o Claude ------------------------------------------------------------------------
+// o texto vai para a tela: português simples, sem o nome do fornecedor nem do modelo; o técnico vai para o log
 const mensagemErro = e => {
-  if (e instanceof Anthropic.AuthenticationError) return 'A chave da API da Anthropic foi recusada. Confira ANTHROPIC_API_KEY no servidor.'
-  if (e instanceof Anthropic.RateLimitError) return 'Muitas leituras ao mesmo tempo na API. Tente de novo em um minuto.'
-  if (e instanceof Anthropic.BadRequestError) return `A API recusou o arquivo: ${e.message}`
-  if (e instanceof Anthropic.APIConnectionError) return 'Sem conexão com a API da Anthropic agora. Tente de novo.'
+  if (e instanceof Anthropic.APIError) console.error('Leitura de matrícula:', e.message)
+  if (e instanceof Anthropic.AuthenticationError) return 'A chave do serviço de leitura foi recusada. Confira a chave configurada no servidor.'
+  if (e instanceof Anthropic.RateLimitError) return 'Muitas leituras ao mesmo tempo no serviço de leitura. Tente de novo em um minuto.'
+  if (e instanceof Anthropic.BadRequestError) return 'O serviço de leitura recusou o arquivo. Confira se é o PDF ou a foto legível da certidão.'
+  if (e instanceof Anthropic.APIConnectionError) return 'Sem conexão com o serviço de leitura. Tente de novo em instantes.'
+  if (e instanceof Anthropic.APIError) return 'O serviço de leitura falhou agora. Tente de novo em instantes.'
   return e?.message || 'Falha na leitura.'
 }
 export function createLeitorMatricula({ cliente = null, apiKey = process.env.ANTHROPIC_API_KEY, modelo = process.env.MATRICULA_MODELO || process.env.GEO_IA_MODELO || MODELO_MATRICULA, limiteDia = Number(process.env.MATRICULA_LIMITE_DIA || 40) } = {}) {
