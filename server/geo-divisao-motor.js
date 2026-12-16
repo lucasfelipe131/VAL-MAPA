@@ -53,8 +53,8 @@ const agricDe = classes => { const ps = classes.filter(c => AGRICULTAVEL_MB.incl
 // MapBiomas no formato do memorial; localDe(r): região e localidade do CAR para o memorial simples
 export function createMotorDivisao({ carregar, naJanela, contemPonto, store, domainError, leitor, clienteIA = null, rasterMB = null, usoDoDesenho = null, localDe = null, nomeArquivo = s => s, log = console }) {
   // a ordem pela IA usa o mesmo cliente da leitura (ou a chave do servidor, como o leitor); não conta no limite diário
-  // (tempo limite: sem resposta em 2 min, a proposta sai pelas regras)
-  const ordenador = createOrdenadorIA({ cliente: clienteIA || (process.env.ANTHROPIC_API_KEY ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 120000, maxRetries: 1 }) : null) })
+  // (tempo limite: sem resposta em 45 s, e sem nova tentativa, a proposta sai pelas regras)
+  const ordenador = createOrdenadorIA({ cliente: clienteIA || (process.env.ANTHROPIC_API_KEY ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 45000, maxRetries: 0 }) : null) })
   const comRaster = () => Boolean(rasterMB?.disponivel())
   const registrar = (onde, e) => log.error(`Divisão do CAR ${onde}: ${e?.message || e}`)
   // recorte de desenho que veio da tela e quebra o polygon-clipping: 422 com texto simples, o técnico no log
