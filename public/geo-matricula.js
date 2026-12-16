@@ -134,14 +134,16 @@ async function enviar(ctx, arquivos, salvar) {
     if (arquivos.reduce((s, f) => s + f.size, 0) > MAX_MB * 1048576) return V.toast(`Os arquivos passam de ${MAX_MB} MB somados. Mande um PDF mais leve ou menos fotos.`, true)
   }
   const btn = el.querySelector('[data-mt-ler]'); btn.disabled = true; btn.textContent = 'Enviando…'
+  let r
   try {
     const body = { imovelId: ctx.imovel?.id || '', producerId: ctx.producerId || '', salvar, ...(ctx.divisao ? { divisao: true } : {}) }
     if (ctx.documentoId) body.documentoId = ctx.documentoId
     else body.arquivos = await Promise.all(arquivos.map(async f => ({ nome: f.name, dados: await base64(f) })))
-    const r = await V.api('/api/geo/matriculas', { method: 'POST', body })
-    ctx.aoEnviar?.(r.id)
-    acompanhar(r.id, ctx)
-  } catch (e) { V.toast(e.message, true); btn.disabled = false; btn.textContent = 'Ler matrícula' }
+    r = await V.api('/api/geo/matriculas', { method: 'POST', body })
+  } catch (e) { V.toast(e.message, true); btn.disabled = false; btn.textContent = 'Ler matrícula'; return }
+  acompanhar(r.id, ctx)
+  // quem abriu a janela (a gaveta do CAR) fica sabendo do envio; um erro dele não pode parecer falha do envio
+  try { ctx.aoEnviar?.(r.id) } catch (e) { console.error('Leitura enviada, mas quem abriu a janela falhou ao receber:', e) }
 }
 function acompanhar(id, ctx) {
   const el = corpo(); if (!el) return
