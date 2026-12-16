@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { paraUTM, deUTM, perimetro, divisas } from '../server/geo-exportar.js'
 import { poligonoDoPerimetro, paraSirgas, normalizarPerimetro } from '../server/geo-perimetro.js'
 import polygonClipping from 'polygon-clipping'
-import { areaHaGeom, recortar, tirar, unir, fragmentos, cortarPorArea, aplicarCortes, ajustarCorte, montarDivisao, pedidoOrdem, vizinhosPorLado, ordemPorRegras, validarOrdem, createOrdenadorIA, confrontantesDaPeca, impressaoDivisao, ESQUEMA_ORDEM } from '../server/geo-divisao.js'
+import { areaHaGeom, recortar, tirar, unir, cortarNaCaixa, fragmentos, cortarPorArea, aplicarCortes, ajustarCorte, montarDivisao, pedidoOrdem, vizinhosPorLado, ordemPorRegras, validarOrdem, createOrdenadorIA, confrontantesDaPeca, impressaoDivisao, ESQUEMA_ORDEM } from '../server/geo-divisao.js'
 
 const q = (x, y, d) => ({ type: 'Polygon', coordinates: [[[x, y], [x, y + d], [x + d, y + d], [x + d, y], [x, y]]] })
 const retangulo = (x0, y0, x1, y1) => ({ type: 'Polygon', coordinates: [[[x0, y0], [x0, y1], [x1, y1], [x1, y0], [x0, y0]]] })
@@ -500,6 +500,23 @@ test('[foco] a mesma matrícula duas vezes na lista (ids diferentes): fica uma s
   // várias matrículas na mesma linha: o mesmo conjunto, no plural
   const d4 = montar({ sigef: [], pendentes: [pend('m', '1', 20, { matriculas: ['6001', '6002'] }), pend('n', '1', 20, { matriculas: ['6.002', '6.001'], leituraId: 'L' })] })
   assert.deepEqual(d4.pecas.map(p => p.id), ['mat:n']); assert.ok(d4.avisos.includes('As matrículas 6.001 e 6.002 apareceram duas vezes; ficou uma só.'), d4.avisos.join(' | '))
+})
+
+test('cortarNaCaixa: o recorte de uma peça pequena contra o desenho na caixa (com folga) é o mesmo que contra o desenho inteiro', () => {
+  // CAR em U (côncavo: a caixa corta os dois braços), com um furo e uma segunda gleba longe
+  const U = { type: 'MultiPolygon', coordinates: [
+    [[[-54.30, -28.31], [-54.30, -28.27], [-54.29, -28.27], [-54.29, -28.30], [-54.28, -28.30], [-54.28, -28.27], [-54.27, -28.27], [-54.27, -28.31], [-54.30, -28.31]],
+      [[-54.297, -28.305], [-54.293, -28.305], [-54.293, -28.302], [-54.297, -28.302], [-54.297, -28.305]]],
+    [[[-54.10, -28.10], [-54.10, -28.09], [-54.09, -28.09], [-54.10, -28.10]]]] }
+  for (const parcela of [retangulo(-54.2985, -28.307, -54.2715, -28.285), retangulo(-54.296, -28.304, -54.294, -28.296), retangulo(-54.31, -28.32, -54.285, -28.29)]) {
+    const [x0, y0, x1, y1] = [Math.min(...parcela.coordinates[0].map(c => c[0])), Math.min(...parcela.coordinates[0].map(c => c[1])), Math.max(...parcela.coordinates[0].map(c => c[0])), Math.max(...parcela.coordinates[0].map(c => c[1]))]
+    const j = cortarNaCaixa(U, [x0 - 1e-4, y0 - 1e-4, x1 + 1e-4, y1 + 1e-4])
+    assert.ok(Math.abs(areaHaGeom(recortar(parcela, j)) - areaHaGeom(recortar(parcela, U))) < 1e-6, `${areaHaGeom(recortar(parcela, j))} vs ${areaHaGeom(recortar(parcela, U))}`)
+    assert.ok(j.coordinates.flat(3).length < U.coordinates.flat(3).length, 'a gleba longe ficou de fora')
+  }
+  // inteiro dentro: os mesmos anéis; fora: null
+  assert.deepEqual(cortarNaCaixa(QUADRADO, [-55, -29, -54, -28]), QUADRADO)
+  assert.equal(cortarNaCaixa(QUADRADO, [-50, -29, -49, -28]), null)
 })
 
 // ---------------------------------------------------------------------------------------------

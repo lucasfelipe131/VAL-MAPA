@@ -82,6 +82,41 @@ export function unir(...gs) {
   const [p, ...r] = gs.map(partes)
   return final(recorte('union', p, ...r), pl.fuso)
 }
+// O desenho só dentro da caixa [x0, y0, x1, y1] (lng/lat), em tempo linear (Sutherland–Hodgman, anel por anel), para
+// acelerar o recorte de uma peça pequena contra um contorno enorme: o polygon-clipping varre todos os lados dos dois
+// desenhos, e um CAR de 30 mil vértices contra cada parcela levava dezenas de segundos. Para qualquer peça dentro da
+// caixa, peça ∩ desenho = peça ∩ cortarNaCaixa(desenho, caixa). Anel côncavo que sai e volta deixa lados degenerados
+// sobre a borda da caixa: por isso a caixa leva uma folga em volta da peça, e o resultado só serve para recortar a
+// peça (não para guardar nem medir). Vértice dentro da caixa fica como estava. Nada dentro → null.
+export function cortarNaCaixa(geom, [x0, y0, x1, y1]) {
+  const dentro = [p => p[0] >= x0, p => p[0] <= x1, p => p[1] >= y0, p => p[1] <= y1]
+  const corta = [(a, b) => [x0, a[1] + (b[1] - a[1]) * (x0 - a[0]) / (b[0] - a[0])], (a, b) => [x1, a[1] + (b[1] - a[1]) * (x1 - a[0]) / (b[0] - a[0])],
+    (a, b) => [a[0] + (b[0] - a[0]) * (y0 - a[1]) / (b[1] - a[1]), y0], (a, b) => [a[0] + (b[0] - a[0]) * (y1 - a[1]) / (b[1] - a[1]), y1]]
+  const anel = r => {
+    let ax0 = Infinity, ax1 = -Infinity, ay0 = Infinity, ay1 = -Infinity
+    for (const [x, y] of r) { if (x < ax0) ax0 = x; if (x > ax1) ax1 = x; if (y < ay0) ay0 = y; if (y > ay1) ay1 = y }
+    if (ax1 < x0 || ax0 > x1 || ay1 < y0 || ay0 > y1) return null   // fora da caixa
+    if (ax0 >= x0 && ax1 <= x1 && ay0 >= y0 && ay1 <= y1) return r   // inteiro dentro: como está
+    let pts = r[0][0] === r[r.length - 1][0] && r[0][1] === r[r.length - 1][1] ? r.slice(0, -1) : r.slice()
+    for (let k = 0; k < 4 && pts.length; k++) {
+      const out = []
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[(i + pts.length - 1) % pts.length], b = pts[i], da = dentro[k](a), db = dentro[k](b)
+        if (da !== db) { const c = corta[k](a, b), u = out[out.length - 1]; if (!u || u[0] !== c[0] || u[1] !== c[1]) out.push(c) }
+        if (db) { const u = out[out.length - 1]; if (!u || u[0] !== b[0] || u[1] !== b[1]) out.push(b) }
+      }
+      pts = out
+    }
+    return pts.length >= 3 ? [...pts, pts[0]] : null
+  }
+  const ps = []
+  for (const p of partes(geom)) {
+    const ext = anel(p[0]); if (!ext) continue
+    ps.push([ext, ...p.slice(1).map(anel).filter(Boolean)])
+  }
+  return !ps.length ? null : ps.length === 1 ? { type: 'Polygon', coordinates: ps[0] } : { type: 'MultiPolygon', coordinates: ps }
+}
+
 // pedaços de um multipolígono, sem lascas, do maior para o menor
 export function fragmentos(geom) {
   const pl = plano(geom); if (!pl) return []
