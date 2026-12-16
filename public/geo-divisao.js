@@ -489,6 +489,7 @@ function clique(e) {
 // ---- gaveta ---------------------------------------------------------------------------------------------------------
 const acao = (travado = false) => (D.ocupado || travado ? 'disabled' : '')
 // números distintos (o resto de uma parcela separada repete números dela); peça sem número conta uma
+// mesma conta da capa dos memoriais (contarMatriculas em server/geo-memorial-car.js): mude as duas juntas
 const contarMatriculas = d => { const ns = new Set(); let sem = 0; for (const p of d.pecas) { const ms = (p.matriculas || []).map(soDig).filter(Boolean); if (ms.length) ms.forEach(m => ns.add(m)); else sem++ } return ns.size + sem }
 const temCortes = d => (d.fragmentos || []).some(f => f.cortes?.length)
 // redesenha a gaveta guardando o que está sendo digitado, o foco e a rolagem

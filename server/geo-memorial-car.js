@@ -26,6 +26,13 @@ const juntar = l => (l.length > 1 ? `${l.slice(0, -1).join(', ')} e ${l[l.length
 const mats = peca => (peca.matriculas || []).map(milharMatricula).filter(Boolean)
 // "M 1.235", "M 1.234 e 1.236" (a primeira e as outras) ou, sem número, a posição na divisão: "Sem número 2"
 export const rotuloPeca = (peca, i) => { const ms = mats(peca); return ms.length ? `M ${juntar(ms)}` : `Sem número ${i + 1}` }
+// quantas matrículas a divisão tem: os números diferentes (só os dígitos, sem zeros à esquerda) e uma por peça sem
+// número. Mesma conta de contarMatriculas na gaveta (public/geo-divisao.js): mude as duas juntas.
+export const contarMatriculas = pecas => {
+  const ns = new Set(); let sem = 0
+  for (const p of pecas || []) { const ms = (p.matriculas || []).map(m => String(m ?? '').replace(/\D/g, '').replace(/^0+/, '')).filter(Boolean); if (ms.length) ms.forEach(m => ns.add(m)); else sem++ }
+  return ns.size + sem
+}
 const poligonosDe = g => (g?.type === 'Polygon' ? [g.coordinates] : g?.type === 'MultiPolygon' ? g.coordinates : [])
 
 // ponto dentro do polígono para pôr o rótulo: no meio do trecho mais largo da linha que passa pelo centroide
@@ -144,7 +151,7 @@ function quadroCapa(divisao, itens, cores, rotulos) {
 function capaHtml(divisao, itens, cores, rotulos, geradoEm, semDesenho = []) {
   const c = divisao.car, algumaConferir = divisao.pecas.some(p => p.conferir)
   return `<section class="capa"><h1>Memoriais do CAR</h1><p class="sub">${esc(c.nome || 'Imóvel sem nome no CAR')}${c.municipio ? ` · ${esc(c.municipio)}/RS` : ''}</p>
-<dl><dt>Código do CAR</dt><dd>${esc(c.car || String(c.id ?? ''))}</dd><dt>Área do CAR</dt><dd>${ha(c.areaHa)}</dd><dt>Matrículas</dt><dd>${divisao.pecas.length}</dd></dl>
+<dl><dt>Código do CAR</dt><dd>${esc(c.car || String(c.id ?? ''))}</dd><dt>Área do CAR</dt><dd>${ha(c.areaHa)}</dd><dt>Matrículas</dt><dd>${contarMatriculas(divisao.pecas)}</dd></dl>
 ${croquiCapa(divisao, cores, rotulos)}
 <h2>Quadro resumo</h2>${quadroCapa(divisao, itens, cores, rotulos)}
 <p class="nota">As áreas são as de dentro do CAR; os totais fecham com a área do CAR. Agricultável = lavoura + mosaico de usos + pastagem plantada, pelo MapBiomas.${algumaConferir ? ' As linhas marcadas pedem conferência com a matrícula e com o levantamento do local.' : ''}</p>

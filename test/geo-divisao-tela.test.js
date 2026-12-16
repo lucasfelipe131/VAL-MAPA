@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import vm from 'node:vm'
+import { contarMatriculas } from '../server/geo-memorial-car.js'
 
 // A gaveta (public/geo-divisao.js) roda num contexto com o mínimo do navegador. Ela não exporta nada: as funções e o
 // estado (D) ficam no escopo global do contexto, e o teste chama por ele.
@@ -44,4 +45,11 @@ test('atualizarLeituras: sem outra linha igual, a linha da leitura fica pronta n
   preparar(h, [linha('l-abc', { leituraId: 'abc', status: 'lendo' })])
   h(`atualizarLeituras(${JSON.stringify([lida('abc', { status: 'lendo' })])})`)
   assert.equal(pend(h)[0].status, 'lendo'); assert.equal(h('D.pendMudou'), false)
+})
+
+test('contarMatriculas: a gaveta e a capa dos memoriais contam igual', () => {
+  const g = gaveta()
+  for (const pecas of [[], [{ matriculas: ['1235'] }, { matriculas: [] }, { matriculas: ['1.234', '1236'] }], [{ matriculas: ['01.235'] }, { matriculas: ['1235'] }, {}, { matriculas: ['', 'x'] }]]) {
+    assert.equal(g(`contarMatriculas(${JSON.stringify({ pecas })})`), contarMatriculas(pecas), JSON.stringify(pecas))
+  }
 })

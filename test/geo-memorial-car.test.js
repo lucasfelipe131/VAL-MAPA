@@ -254,3 +254,12 @@ test('resto de parcela SIGEF que passa para fora do CAR: a origem não diz que t
     assert.ok(t.includes(motivo), 'o motivo sai no memorial')
   }
 })
+
+test('capa: "Matrículas" conta os números diferentes (só dígitos) e uma por peça sem número, como a gaveta', () => {
+  const { divisao, itens } = montar()   // 1235 · sem número · 1234 e 1236
+  const capa = h => h.split('<section class="mat"')[0].match(/<dt>Matrículas<\/dt><dd>(\d+)<\/dd>/)?.[1]
+  assert.equal(capa(memoriaisCarHtml({ divisao, itens })), '4')
+  // a mesma matrícula em duas peças (resto e parte separada, "1.235" e "01235") conta uma vez; duas sem número, duas
+  const mais = [...divisao.pecas, { ...divisao.pecas[0], id: 'outra', matriculas: ['1.235', '01235'] }, { ...divisao.pecas[1], id: 'sem-2' }]
+  assert.equal(capa(memoriaisCarHtml({ divisao: { ...divisao, pecas: mais }, itens })), '5')
+})
