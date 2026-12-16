@@ -7,7 +7,7 @@
 // sobrepostas → 422, nada salvo). Mensagens técnicas (erros de recorte, falha da IA) vão para o log, nunca para a tela.
 import { createHash } from 'node:crypto'
 import Anthropic from '@anthropic-ai/sdk'
-import { montarDivisao, pedidoOrdem, validarOrdem, createOrdenadorIA, aplicarCortes, ajustarCorte, areaHaGeom, recortar, tirar, unir, confrontantesDaPeca, impressaoDivisao, coordenadasDaCertidao, outroCartorio, cnsTexto, motivoParcelaFora, MOTIVO_PARCELA_FORA } from './geo-divisao.js'
+import { montarDivisao, pedidoOrdem, validarOrdem, createOrdenadorIA, aplicarCortes, ajustarCorte, areaHaGeom, recortar, tirar, unir, cortarNaCaixa, confrontantesDaPeca, impressaoDivisao, coordenadasDaCertidao, outroCartorio, cnsTexto, motivoParcelaFora, MOTIVO_PARCELA_FORA } from './geo-divisao.js'
 import { memoriaisCarHtml, memoriaisCarZip, memoriaisCarTxt } from './geo-memorial-car.js'
 import { usoMapBiomas, resumoAgricola, talhoesAgricultaveis, LAVOURA_MB, AGRICULTAVEL_MB } from './geo-mapbiomas.js'
 import { perimetro, listaMatriculas } from './geo-exportar.js'
@@ -88,7 +88,9 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
     return ctx
   }
   // as ligadas ao CAR na base e as outras da grade na caixa dele: entram as que cruzam o contorno com ≥ 1 ha ou ≥ 5% da
-  // parcela (a ligação da base aponta para um CAR só)
+  // parcela (a ligação da base aponta para um CAR só). Cada parcela é recortada contra o contorno do CAR só na caixa dela
+  // (com folga): num CAR de 30 mil vértices, recortar o contorno inteiro contra cada parcela travava o servidor. Se o
+  // recorte na caixa falhar, refaz com o contorno inteiro.
   function parcelasQueCruzam(b, car, carGeom) {
     const ids = new Set([...(car.parcelas || []), ...naJanela(car.b, Infinity).itens.filter(x => x.f === 'SIGEF').map(x => x.id)])
     const out = []
@@ -97,7 +99,11 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
       if (!txt) continue
       const geom = JSON.parse(txt)
       let area = 0, dentro = 0
-      try { const g = consertado(geom); area = areaHaGeom(g); dentro = areaHaGeom(recortar(g, carGeom)) } catch (e) { registrar(`${car.id}, parcela ${id}`, e); continue }
+      try {
+        const g = consertado(geom), [x0, y0, x1, y1] = caixa(g), folga = Math.max(1e-4, 0.01 * Math.hypot(x1 - x0, y1 - y0))
+        area = areaHaGeom(g)
+        try { const naCaixa = cortarNaCaixa(carGeom, [x0 - folga, y0 - folga, x1 + folga, y1 + folga]); dentro = naCaixa ? areaHaGeom(recortar(g, naCaixa)) : 0 } catch { dentro = areaHaGeom(recortar(g, carGeom)) }
+      } catch (e) { registrar(`${car.id}, parcela ${id}`, e); continue }
       if (dentro > 0 && (dentro >= 1 || dentro >= 0.05 * area)) out.push({ id: x.parcela || x.id, registro: x, mats: x.mats || [], cns: x.cns || '', nome: x.nome || '', geom, marca: marca(txt) })
     }
     return out.sort((a, c) => String(a.id).localeCompare(String(c.id)))
@@ -359,9 +365,10 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
     // o resto da parcela separada é deste pedaço mesmo quando não está na lista (nasceu num corte, ou o último fecha o pedaço)
     const f = d.fragmentos[fi], doPedaco = new Set([...f.pecas, ...(f.separadaDe ? [`${f.separadaDe}:resto`] : [])]), pecas = f.pecas.map(id => d.pecas.find(p => p.id === id) || null)
     if (pecas.some(p => p && !(p.origem === 'proposta' || p.origem === 'desenhada' || ehResto(p)))) throw domainError('A divisão enviada não bate com os pedaços do CAR. Refaça a proposta.', 422)
-    // o pedaço preso ao contorno do CAR e sem as peças dos outros pedaços: nada passa a se sobrepor
-    const outras = d.pecas.filter(p => !doPedaco.has(p.id)).map(p => p.geomNoCar)
+    // o pedaço preso ao contorno do CAR e sem as peças dos outros pedaços: nada passa a se sobrepor (só as que chegam
+    // perto: peça fora da caixa do pedaço não muda nada no recorte)
     let geom = recortar(f.geom, ctx.geom)
+    const cx = geom && caixa(geom), outras = geom ? d.pecas.filter(p => !doPedaco.has(p.id) && cruzam(caixa(p.geomNoCar), cx)).map(p => p.geomNoCar) : []
     if (geom && outras.length) geom = tirar(geom, ...outras)
     if (!geom) throw domainError('Este pedaço não está mais dentro do CAR. Refaça a proposta.', 422)
     const antes = f.cortes, novos = antes.map(c => ({ a: c.a, b: c.b }))
