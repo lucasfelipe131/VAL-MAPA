@@ -13,7 +13,7 @@ import { resumoAgricola } from './geo-mapbiomas.js'
 import { notaConversao } from './geo-perimetro.js'
 import {
   memorialSimples, memorialTecnico, memorial, corpoMemorialSimples, corpoMemorialTecnico, ESTILO_MEMORIAL, ASSINATURAS,
-  milharMatricula, num, deUTM, poligonoKml, corKml, zip, shapefileCamadasZip
+  milharMatricula, num, deUTM, poligonoKml, corKml, zip, shapefileCamadasZip, diagonalUTM
 } from './geo-exportar.js'
 
 // Cores das matrículas, na ordem das peças. A tela do mapa usa a mesma paleta (mesma ordem).
@@ -50,8 +50,9 @@ function pontoInterno(geom) {
   let melhor = null
   for (let k = 0; k + 1 < xs.length; k += 2) if (!melhor || xs[k + 1] - xs[k] > melhor[1] - melhor[0]) melhor = [xs[k], xs[k + 1]]
   if (melhor) return [(melhor[0] + melhor[1]) / 2, y]
-  const lng = anel.map(p => p[0]), lat = anel.map(p => p[1])
-  return [(Math.min(...lng) + Math.max(...lng)) / 2, (Math.min(...lat) + Math.max(...lat)) / 2]
+  const c = [Infinity, Infinity, -Infinity, -Infinity]   // laço, não Math.min(...): anel enorme estouraria a pilha
+  for (const [x, yy] of anel) { if (x < c[0]) c[0] = x; if (yy < c[1]) c[1] = yy; if (x > c[2]) c[2] = x; if (yy > c[3]) c[3] = yy }
+  return [(c[0] + c[2]) / 2, (c[1] + c[3]) / 2]
 }
 
 // o resto de uma parcela SIGEF separada: o lado de fora é do SIGEF, a divisa com as matrículas separadas não
@@ -118,7 +119,7 @@ function croquiMatricula(it, i, divisao, cores, rotulos) {
     camadas.push({ tipo: 'poligono', geom: t.geom, cor: COR_TALHAO, preenchimento: 'hachura', largura: 1.5 })
     camadas.push({ tipo: 'rotulo', coords: t.centro, texto: `T${t.n}`, cor: COR_TALHAO, tamanho: 13 })
   }
-  const vs = per.glebas.flatMap(g => g.vertices), diag = Math.hypot(Math.max(...vs.map(v => v.u[0])) - Math.min(...vs.map(v => v.u[0])), Math.max(...vs.map(v => v.u[1])) - Math.min(...vs.map(v => v.u[1])))
+  const vs = per.glebas.flatMap(g => g.vertices), diag = diagonalUTM(vs)
   const perto = v => deUTM(v.u[0] + diag * 0.02, v.u[1] + diag * 0.02, per.fuso)
   if (vs.length <= 400) for (const v of vs.slice(1)) camadas.push({ tipo: 'ponto', coords: [v.lng, v.lat], cor: '#ffffff', largura: 2.5 })
   if (vs.length <= 60) for (const v of vs.slice(1)) camadas.push({ tipo: 'rotulo', coords: perto(v), texto: String(Number(v.nome.slice(2))), cor: '#ffffff', tamanho: 9 })

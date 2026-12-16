@@ -45,8 +45,8 @@ function escalaRedonda(alvo) {
 export function croquiSatelite(camadas, { largura = 720, altura = 520, zoomMax = 17, titulo = '' } = {}) {
   const todos = (camadas || []).filter(c => c.enquadrar !== false).flatMap(pontosDe).filter(p => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]))
   if (!todos.length) return ''
-  const lngs = todos.map(p => p[0]), lats = todos.map(p => p[1])
-  const bbox = [Math.min(...lngs), Math.min(...lats), Math.max(...lngs), Math.max(...lats)]
+  const bbox = [Infinity, Infinity, -Infinity, -Infinity]   // laço, não Math.min(...): desenho com 100 mil vértices estouraria a pilha
+  for (const [x, y] of todos) { if (x < bbox[0]) bbox[0] = x; if (y < bbox[1]) bbox[1] = y; if (x > bbox[2]) bbox[2] = x; if (y > bbox[3]) bbox[3] = y }
   const z = zoomPara(bbox, largura, altura, zoomMax), n = 2 ** z
   const c0 = pixelMercator((bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2, z)
   const ox = c0[0] - largura / 2, oy = c0[1] - altura / 2

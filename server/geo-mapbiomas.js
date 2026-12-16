@@ -81,8 +81,9 @@ export function createRasterMB(dir) {
 function janelaDoPerimetro(geom, raster) {
   const polis = geom.type === 'Polygon' ? [geom.coordinates] : geom.type === 'MultiPolygon' ? geom.coordinates : []
   const pts = polis.flatMap(p => p[0]); if (!pts.length) return null
-  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1])
-  return raster.janela([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)])
+  const c = [Infinity, Infinity, -Infinity, -Infinity]   // laço, não Math.min(...): perímetro enorme estouraria a pilha
+  for (const [x, y] of pts) { if (x < c[0]) c[0] = x; if (y < c[1]) c[1] = y; if (x > c[2]) c[2] = x; if (y > c[3]) c[3] = y }
+  return raster.janela(c)
 }
 
 // máscara do perímetro: 1 onde o centro do pixel está dentro (par-ímpar, com furos); j = janela do raster

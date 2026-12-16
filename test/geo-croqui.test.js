@@ -126,3 +126,15 @@ test('memorialHtml: croqui de satélite com os trechos numerados do memorial', (
   for (let i = 1; i <= s.trechos[0].length; i++) assert.match(h, new RegExp(`paint-order="stroke"[^>]*>${i}</text>`))
   assert.match(h, /V-001<\/text>/)
 })
+
+test('desenho com 200 mil vértices: croqui, uso do MapBiomas e diagonal sem estourar a pilha (laço, não Math.min(...))', async () => {
+  const { diagonalUTM } = await import('../server/geo-exportar.js')
+  const { usoMapBiomas } = await import('../server/geo-mapbiomas.js')
+  const n = 200000, anel = Array.from({ length: n }, (_, i) => [-54.26 + 0.01 * Math.cos(2 * Math.PI * i / n), -28.3 + 0.01 * Math.sin(2 * Math.PI * i / n)])
+  const circulo = { type: 'Polygon', coordinates: [[...anel, anel[0]]] }
+  assert.match(croquiSatelite([{ tipo: 'poligono', geom: circulo, cor: '#fff' }]), /<figure class="croqui"/)
+  let janela = null
+  usoMapBiomas(circulo, { disponivel: () => true, janela: c => { janela = c; return null } })
+  assert.ok(janela && Math.abs(janela[0] - -54.27) < 1e-6 && Math.abs(janela[3] - -28.29) < 1e-6, String(janela))
+  assert.ok(Math.abs(diagonalUTM(anel.map(([x, y]) => ({ u: [x * 1e5, y * 1e5] }))) - Math.hypot(2000, 2000)) < 1e-3)
+})

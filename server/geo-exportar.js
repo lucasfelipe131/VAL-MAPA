@@ -404,9 +404,15 @@ export function csvVertices(per, confrontantes = null) {
 // croqui do perímetro sobre imagem de satélite: o contorno, os trechos de divisa numerados (as cores alternam para
 // separar um trecho do outro, e o número fica do lado de fora, como na lista) e o ponto de início
 const COR_TRECHO = ['#0b6247', '#c2620a']
+// diagonal (m) da caixa dos vértices do perímetro, em UTM; laço, não Math.min(...): 100 mil vértices estourariam a pilha
+export function diagonalUTM(vs) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+  for (const { u: [x, y] } of vs) { if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y }
+  return vs.length ? Math.hypot(x1 - x0, y1 - y0) : 0
+}
 function croqui(per, s) {
   const vs = per.glebas.flatMap(g => g.vertices); if (!vs.length) return ''
-  const diag = Math.hypot(Math.max(...vs.map(v => v.u[0])) - Math.min(...vs.map(v => v.u[0])), Math.max(...vs.map(v => v.u[1])) - Math.min(...vs.map(v => v.u[1])))
+  const diag = diagonalUTM(vs)
   const fora = (a, b, az, k = 0.035) => { const r = (az - 90) * Math.PI / 180; return deUTM((a.u[0] + b.u[0]) / 2 + Math.sin(r) * diag * k, (a.u[1] + b.u[1]) / 2 + Math.cos(r) * diag * k, per.fuso) }
   const camadas = []
   per.glebas.forEach((g, gi) => {
