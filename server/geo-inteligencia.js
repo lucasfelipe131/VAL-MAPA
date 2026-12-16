@@ -29,6 +29,7 @@ import { EUDR, NIVEIS_EUDR, geometriaEudr, parecerEudr, geojsonTraces } from './
 import { pendenciasProdutor, resumirCarteira, nivelEudrProdutor, NIVEIS_PENDENCIA, COBERTURA_DECLARADA } from './geo-carteira.js'
 import { ordenarParadas, medirRota, linksGoogleMaps, horasTxt, kmReta, FATOR_ESTRADA, VELOCIDADE_KMH } from './geo-roteiro.js'
 import { avaliarGarantia, somarGarantias, LTV_PADRAO } from './geo-garantia.js'
+import { createMotorDivisao } from './geo-divisao-motor.js'
 
 // ---------------------------------------------------------------------------------------------
 // Funções puras (testadas em test/geo-inteligencia.test.js)
@@ -1035,17 +1036,22 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   // aberta; hidrografia = água; o resto do imóvel = vegetação nativa remanescente. Consulta por janela, guardada.
   const usoCache = new Map()
   const INPE_WFS = 'https://terrabrasilis.dpi.inpe.br/geoserver/ows'
+  // uso do solo do MapBiomas dentro de um desenho (imóvel ou matrícula), no formato do memorial; null sem pixels
+  function usoMBdoDesenho(geom, areaHa = null) {
+    const u = usoMapBiomas(geom, rasterMB, { areaHa }), info = rasterMB.info()
+    if (!u) return null
+    const tot = u.classes.reduce((s, c) => s + c.areaHa, 0)
+    const grupos = Object.entries(resumoCobertura(CLASSES_MB.map(c => u.classes.find(x => x.id === c.id)?.areaHa || 0))?.grupos || {}).filter(([, ha]) => ha > 0)
+      .map(([id, ha]) => ({ id, rotulo: GRUPOS_MB[id] || id, areaHa: ha, pct: tot ? Math.round(ha / tot * 1000) / 10 : 0 })).sort((a, b) => b.areaHa - a.areaHa)
+    return { ...u, titulo: `MapBiomas ${info.ano}`, fonte: `${info.fonte}; pixels de ${u.celulaM} m recortados pelo perímetro, área ajustada à do imóvel`, grupos, parcial: false }
+  }
   // MapBiomas (raster embarcado, 30 m): mata nativa, campo, soja, arroz, outras lavouras, perenes, pastagem,
   // silvicultura, mosaico e água separados. Sem o raster (ou com fonte=inpe), cai no PRODES do INPE.
   async function usoSoloDoImovel(r, fonte = '') {
     if (fonte !== 'inpe' && rasterMB?.disponivel()) {
       const k = `mb|${r.id}`
       if (usoCache.has(k)) return usoCache.get(k)
-      const u = usoMapBiomas(JSON.parse(base.geom.get(r.id)), rasterMB, { areaHa: r.a || null }), info = rasterMB.info()
-      const tot = u ? u.classes.reduce((s, c) => s + c.areaHa, 0) : 0
-      const grupos = u ? Object.entries(resumoCobertura(CLASSES_MB.map(c => u.classes.find(x => x.id === c.id)?.areaHa || 0))?.grupos || {}).filter(([, ha]) => ha > 0)
-        .map(([id, ha]) => ({ id, rotulo: GRUPOS_MB[id] || id, areaHa: ha, pct: tot ? Math.round(ha / tot * 1000) / 10 : 0 })).sort((a, b) => b.areaHa - a.areaHa) : null
-      const out = u ? { ...u, titulo: `MapBiomas ${info.ano}`, fonte: `${info.fonte}; pixels de ${u.celulaM} m recortados pelo perímetro, área ajustada à do imóvel`, grupos, parcial: false } : null
+      const out = usoMBdoDesenho(JSON.parse(base.geom.get(r.id)), r.a || null)
       if (usoCache.size > 300) usoCache.delete(usoCache.keys().next().value)
       usoCache.set(k, out)
       return out
@@ -3452,6 +3458,8 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   // ---------------------------------------------------------------------------------------------
   const leitor = createLeitorMatricula({ cliente: clienteIA })
   const leituras = new Map()   // id → leitura em andamento (promessa)
+  // divisão do CAR por matrícula (geo-divisao-motor.js): base, leituras e MapBiomas por injeção
+  const divisoes = createMotorDivisao({ carregar, naJanela, contemPonto, store, domainError, leitor, clienteIA, rasterMB, usoDoDesenho: usoMBdoDesenho, localDe: localDoImovel, nomeArquivo: slugArq })
   const digitos = s => String(s || '').replace(/\D/g, '')
   // imóveis da base ligados à matrícula (o escolhido e os do mesmo número no município/cartório) e o que eles mostram
   async function cruzarMatricula(laudo, { imovelId = '', producerId = '' } = {}) {
@@ -3500,14 +3508,19 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     return { imoveis, enroscos }
   }
   const semMeta = ({ id, createdAt, updatedAt, ...resto }) => resto
+  const PERIMETRO_FALHOU = 'Não deu para ler o perímetro desta certidão; a matrícula entra na divisão do CAR pela área.'
   function lerMatriculaEmSegundoPlano(reg, arquivos) {
     const t0 = Date.now()
     const p = (async () => {
       try {
-        const { extraido, modelo, uso } = await leitor.ler(arquivos)
+        const lendo = leitor.ler(arquivos)
+        // certidão enviada pela divisão do CAR: o perímetro é lido junto, em paralelo (o par conta como uma leitura no
+        // limite do dia); se ele falhar, o laudo sai assim mesmo, sem o perímetro
+        const lendoPerimetro = reg.divisao ? leitor.lerPerimetro(arquivos).then(x => ({ perimetro: x.perimetro }), e => { console.error(`Perímetro da leitura ${reg.id}:`, e?.message || e); return { perimetro: null, perimetroErro: PERIMETRO_FALHOU } }) : null
+        const { extraido, modelo, uso } = await lendo
         const base1 = analisarMatricula(extraido)
         const cruz = await cruzarMatricula(base1, { imovelId: reg.imovelId, producerId: reg.producerId })
-        await store.update('matriculas', reg.id, { ...semMeta(reg), status: 'pronto', laudo: juntarEnroscos(base1, cruz.enroscos), imoveis: cruz.imoveis, modelo, uso, segundos: Math.round((Date.now() - t0) / 1000) })
+        await store.update('matriculas', reg.id, { ...semMeta(reg), status: 'pronto', laudo: juntarEnroscos(base1, cruz.enroscos), imoveis: cruz.imoveis, modelo, uso, ...(lendoPerimetro ? await lendoPerimetro : {}), segundos: Math.round((Date.now() - t0) / 1000) })
       } catch (e) {
         await store.update('matriculas', reg.id, { ...semMeta(reg), status: 'erro', erro: e.message || 'Falha na leitura.', segundos: Math.round((Date.now() - t0) / 1000) }).catch(() => {})
       } finally { leituras.delete(reg.id) }
@@ -3964,7 +3977,20 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         return json(response, 200, { removed: true })
       }
     }
+    // --- divisão do CAR por matrícula: estado, proposta, cortes, salvar, apagar e memoriais -------
+    // :id = o CAR ou uma parcela SIGEF dentro dele
+    if (rota === 'divisao' && id) {
+      const parte = segments[4] || ''
+      if (method === 'GET' && !parte) return json(response, 200, await divisoes.estado(id))
+      if (method === 'POST' && parte === 'propor') return json(response, 200, await divisoes.propor(id, await readBody(request)))
+      if (method === 'POST' && parte === 'cortes') return json(response, 200, await divisoes.cortes(id, await readBody(request)))
+      if (method === 'PUT' && !parte) return json(response, 200, await divisoes.salvar(id, await readBody(request)))
+      if (method === 'DELETE' && !parte) return json(response, 200, await divisoes.apagar(id))
+      // ?formato=html|zip|txt&estilo=simples|tecnico&saida=norte|sul|leste|oeste
+      if (method === 'GET' && parte === 'memorial') return divisoes.enviarMemorial(response, id, url.searchParams)
+    }
     // --- leitura de matrícula com IA: envia, acompanha e abre o laudo ----------------------------
+    // divisao: true (gaveta Matrículas do CAR) lê também o perímetro da certidão, em paralelo
     if (rota === 'matriculas') {
       if (method === 'GET' && id === 'status') return json(response, 200, leitor.status())
       if (method === 'POST' && !id) {
@@ -3993,7 +4019,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         // o arquivo enviado fica nos documentos do produtor (categoria matrícula), quando a leitura é de um produtor
         const documentoIds = corpo.documentoId ? [String(corpo.documentoId)] : []
         if (producerId && !corpo.documentoId && corpo.salvar !== false && store.files) for (const a of arquivos) if (a.dados.length <= MAX_DOC) documentoIds.push((await store.files.put({ producerId, nome: a.nome, ext: a.ext, mime: TIPOS_DOC[a.ext], categoria: 'matricula', descricao: 'Matrícula lida pelo Geomap' }, a.dados)).id)
-        const reg = await store.insert('matriculas', { status: 'lendo', producerId, imovelId, arquivos: arquivos.map(a => ({ nome: a.nome, ext: a.ext, tamanho: a.dados.length })), documentoIds })
+        const reg = await store.insert('matriculas', { status: 'lendo', producerId, imovelId, arquivos: arquivos.map(a => ({ nome: a.nome, ext: a.ext, tamanho: a.dados.length })), documentoIds, ...(corpo.divisao === true ? { divisao: true } : {}) })
         lerMatriculaEmSegundoPlano(reg, arquivos)
         return json(response, 202, { id: reg.id, status: 'lendo' })
       }

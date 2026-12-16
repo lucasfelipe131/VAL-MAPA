@@ -8,7 +8,7 @@ import { Readable } from 'node:stream'
 import { createStore } from '../server/store.js'
 import { createGeoIntel } from '../server/geo-inteligencia.js'
 import { domainError } from '../server/rules.js'
-import { CLASSES_MB, LUT_MB, resumoCobertura, createRasterMB, usoMapBiomas } from '../server/geo-mapbiomas.js'
+import { CLASSES_MB, LUT_MB, resumoCobertura, createRasterMB, usoMapBiomas, LAVOURA_MB, AGRICULTAVEL_MB, mascaraPerimetro, resumoAgricola, talhoesAgricultaveis } from '../server/geo-mapbiomas.js'
 
 const id = k => CLASSES_MB.findIndex(c => c.id === k) + 1
 // imóvel de ~111 ha em Santo Ângelo
@@ -111,4 +111,89 @@ test('MapBiomas na base: cartão, detalhe, filtros da IA, ranking e arquivos do 
   // pedido explícito do PRODES do INPE
   const inpe = await chamar('/api/geo/exportar/CAR%3AA?formato=resumo&uso=inpe')
   assert.ok(pedidos > 0); assert.notEqual(inpe.body.uso?.titulo, 'MapBiomas 2025')
+})
+
+// grade de 30 m (pixel de ~0,08 ha) cobrindo o perímetro todo; celulas(c, r) devolve o id da classe de cada pixel
+const D30 = 0.00026949458523585647
+function gradeFalsa(celulas, { x0 = -54.27, y0 = -28.30, cols = 10, rows = 10 } = {}) {
+  const px = new Uint8Array(cols * rows)
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) px[r * cols + c] = id(celulas(c, r))
+  const raster = { janela: () => ({ px, cols, rows, x0, y0, dx: D30, dy: D30 }) }
+  const geom = { type: 'Polygon', coordinates: [[[x0, y0], [x0, y0 - rows * D30], [x0 + cols * D30, y0 - rows * D30], [x0 + cols * D30, y0], [x0, y0]]] }
+  return { raster, geom, x0, y0 }
+}
+const dentroDoBloco = (centro, { x0, y0 }, c0, c1, r0, r1) => centro[0] > x0 + c0 * D30 && centro[0] < x0 + (c1 + 1) * D30 && centro[1] < y0 - r0 * D30 && centro[1] > y0 - (r1 + 1) * D30
+
+test('MapBiomas: agricultável e lavoura seguem as classes combinadas', () => {
+  assert.deepEqual([...AGRICULTAVEL_MB].sort(), ['arroz', 'mosaico', 'pastagem', 'perene', 'soja', 'temporaria'])
+  assert.deepEqual([...LAVOURA_MB].sort(), ['arroz', 'perene', 'soja', 'temporaria'])
+})
+
+test('MapBiomas: resumo agrícola soma pastagem e mosaico no agricultável e não na lavoura', () => {
+  const r = resumoAgricola([
+    { id: 'soja', areaHa: 10 }, { id: 'arroz', areaHa: 5 }, { id: 'pastagem', areaHa: 4 }, { id: 'mosaico', areaHa: 2 },
+    { id: 'mata', areaHa: 7 }, { id: 'campo', areaHa: 3 }, { id: 'agua', areaHa: 1 }, { id: 'silvicultura', areaHa: 6 }, { id: 'urbano', areaHa: 0.5 }, { id: 'outras', areaHa: 0.25 }
+  ])
+  assert.deepEqual(r, { lavouraHa: 15, agricultavelHa: 21, mataHa: 7, campoHa: 3, aguaHa: 1, silviculturaHa: 6, outrosHa: 0.75 })
+  assert.deepEqual(resumoAgricola([]), { lavouraHa: 0, agricultavelHa: 0, mataHa: 0, campoHa: 0, aguaHa: 0, silviculturaHa: 0, outrosHa: 0 })
+})
+
+test('MapBiomas: máscara do perímetro marca só os pixels dentro, com furo', () => {
+  const g = gradeFalsa(() => 'soja')
+  const j = g.raster.janela()
+  const m = mascaraPerimetro(g.geom, j)
+  assert.equal(m.length, 100); assert.equal(m.reduce((s, v) => s + v, 0), 100)
+  const furo = { type: 'Polygon', coordinates: [g.geom.coordinates[0], [[g.x0 + 3 * D30, g.y0 - 3 * D30], [g.x0 + 6 * D30, g.y0 - 3 * D30], [g.x0 + 6 * D30, g.y0 - 6 * D30], [g.x0 + 3 * D30, g.y0 - 6 * D30], [g.x0 + 3 * D30, g.y0 - 3 * D30]]] }
+  assert.equal(mascaraPerimetro(furo, j).reduce((s, v) => s + v, 0), 91)
+})
+
+test('MapBiomas: talhões = blocos de agricultável com 4 vizinhos, o maior primeiro, centro dentro do bloco', () => {
+  // soja nas colunas 0-2 (30 px, ~2,4 ha) e 6-9 (40 px, ~3,1 ha), mata no meio
+  const g = gradeFalsa((c) => (c <= 2 || c >= 6 ? 'soja' : 'mata'))
+  const t = talhoesAgricultaveis(g.geom, g.raster)
+  assert.equal(t.length, 2)
+  assert.deepEqual(t.map(x => x.n), [1, 2])
+  assert.ok(t[0].areaHa > t[1].areaHa)
+  assert.ok(Math.abs(t[0].areaHa - 40 * 0.0809) < 0.05 * 40 * 0.0809, `área ${t[0].areaHa}`)
+  assert.ok(dentroDoBloco(t[0].centro, g, 6, 9, 0, 9)); assert.ok(dentroDoBloco(t[1].centro, g, 0, 2, 0, 9))
+  assert.equal(t[0].geom.type, 'MultiPolygon'); assert.equal(t[0].geom.coordinates.length, 1)
+  assert.equal(t[0].geom.coordinates[0].length, 1) // um anel só: sem arestas internas nem furos
+  assert.equal(t[0].geom.coordinates[0][0].length, 5) // retângulo emendado
+  assert.equal(t[0].lavouraHa, t[0].areaHa)
+})
+
+test('MapBiomas: talhão abaixo de minHa some; pastagem conta no talhão mas não na lavoura', () => {
+  // soja 1 pixel isolado (0,08 ha) no canto; pastagem 3 × 3 (0,73 ha) + soja 2 pixels vizinhos = bloco de 11 px
+  const g = gradeFalsa((c, r) => (c === 0 && r === 0 ? 'soja' : c >= 4 && c <= 6 && r >= 4 && r <= 6 ? 'pastagem' : c === 7 && r === 4 ? 'soja' : c === 7 && r === 5 ? 'soja' : 'mata'))
+  assert.equal(talhoesAgricultaveis(g.geom, g.raster).length, 0) // o pixel de soja (0,08 ha) e o bloco de 11 px (0,87 ha) estão abaixo de 1 ha
+  const t2 = talhoesAgricultaveis(g.geom, g.raster, { minHa: 0.5 })
+  assert.equal(t2.length, 1)
+  assert.ok(Math.abs(t2[0].lavouraHa - 2 * t2[0].areaHa / 11) < 0.01) // só os 2 pixels de soja são lavoura
+  assert.ok(t2[0].lavouraHa < t2[0].areaHa)
+  // diagonal não une: dois pixels que só se tocam no canto são talhões separados
+  const d = gradeFalsa((c, r) => ((c === 0 && r === 0) || (c === 1 && r === 1) ? 'soja' : 'mata'))
+  assert.equal(talhoesAgricultaveis(d.geom, d.raster, { minHa: 0 }).length, 2)
+})
+
+test('MapBiomas: talhão em L tem centro dentro do bloco, e a área acompanha o ajuste de usoMapBiomas', () => {
+  const g = gradeFalsa((c, r) => (c === 0 || r === 9 ? 'soja' : 'mata')) // L: coluna 0 + linha 9 (19 px)
+  const t = talhoesAgricultaveis(g.geom, g.raster, { minHa: 0, areaHa: 50 })
+  assert.equal(t.length, 1)
+  const [lng, lat] = t[0].centro
+  const noL = lng > g.x0 && lng < g.x0 + D30 && lat < g.y0 && lat > g.y0 - 10 * D30 || lng > g.x0 && lng < g.x0 + 10 * D30 && lat < g.y0 - 9 * D30 && lat > g.y0 - 10 * D30
+  assert.ok(noL, `centro ${t[0].centro} fora do L`)
+  // mesmo fator de usoMapBiomas: com areaHa 50, a soma de todas as classes é 50 e o L tem 19/100 do perímetro
+  const uso = usoMapBiomas(g.geom, g.raster, { areaHa: 50 })
+  const soja = uso.classes.find(c => c.id === 'soja').areaHa
+  assert.ok(Math.abs(t[0].areaHa - soja) < 0.02, `${t[0].areaHa} x ${soja}`)
+})
+
+test('MapBiomas: classes escolhe o que vira talhão (lavoura sem pastagem, sem mínimo)', () => {
+  const g = gradeFalsa((c, r) => (c < 5 ? 'pastagem' : c < 7 && r < 2 ? 'soja' : 'mata'))
+  const todos = talhoesAgricultaveis(g.geom, g.raster)
+  assert.equal(todos.length, 1); assert.ok(dentroDoBloco(todos[0].centro, g, 0, 6, 0, 9))
+  const lav = talhoesAgricultaveis(g.geom, g.raster, { classes: LAVOURA_MB, minHa: 0 })
+  assert.equal(lav.length, 1)
+  assert.ok(dentroDoBloco(lav[0].centro, g, 5, 6, 0, 1))
+  assert.ok(lav[0].areaHa < 0.5)
 })

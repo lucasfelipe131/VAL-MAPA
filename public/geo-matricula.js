@@ -52,7 +52,9 @@ function fechar() {
 }
 const corpo = () => document.querySelector('.mt-dialogo .mt-corpo')
 
-// abrir({ imovel, producerId, documentoId, nome, leituraId })
+// abrir({ imovel, producerId, documentoId, nome, leituraId, divisao, aoEnviar, aoTerminar }): divisao = leitura pedida pela
+// gaveta Matrículas do CAR (lê também o perímetro); aoEnviar(id) = a leitura foi aceita (a gaveta já a põe na lista, mesmo
+// que a janela feche no meio); aoTerminar(m) = o laudo pronto mostra "Voltar às matrículas do CAR"
 async function abrir(ctx = {}) {
   const el = janela()
   if (ctx.leituraId) return mostrarLeitura(ctx.leituraId, ctx)
@@ -62,6 +64,7 @@ async function abrir(ctx = {}) {
     <h3 class="mt-titulo">Dono, ônus e enroscos da área</h3>
     ${ctx.imovel ? `<p class="mt-ctx">Imóvel: <b>${esc(window.valGeo?.rotulo?.(ctx.imovel) || ctx.imovel.nome || ctx.imovel.id)}</b> · ${esc(ctx.imovel.fonte)} · ${esc(ctx.imovel.municipio)}${ctx.imovel.matricula ? ` · matrícula ${esc(ctx.imovel.matricula.length > 40 ? `${ctx.imovel.matricula.slice(0, 40)}…` : ctx.imovel.matricula)}` : ''}</p>` : ''}
     ${produtor ? `<p class="mt-ctx">Produtor: <b>${esc(produtor.name)}</b> · ${esc(produtor.municipality || '')}</p>` : ''}
+    ${ctx.divisao ? '<p class="mt-ctx">Para as matrículas do CAR: lê também o perímetro da certidão (coordenadas, rumos e confrontações) para encaixar a matrícula no mapa. Conta como uma leitura.</p>' : ''}
     <div class="mt-aviso-status" data-mt-status hidden></div>
     ${ctx.documentoId ? `<div class="mt-arq-doc"><b>${esc(ctx.nome || 'Documento')}</b><span>dos documentos do produtor</span></div>`
       : `<label class="mt-soltar" data-mt-soltar>
@@ -131,13 +134,16 @@ async function enviar(ctx, arquivos, salvar) {
     if (arquivos.reduce((s, f) => s + f.size, 0) > MAX_MB * 1048576) return V.toast(`Os arquivos passam de ${MAX_MB} MB somados. Mande um PDF mais leve ou menos fotos.`, true)
   }
   const btn = el.querySelector('[data-mt-ler]'); btn.disabled = true; btn.textContent = 'Enviando…'
+  let r
   try {
-    const body = { imovelId: ctx.imovel?.id || '', producerId: ctx.producerId || '', salvar }
+    const body = { imovelId: ctx.imovel?.id || '', producerId: ctx.producerId || '', salvar, ...(ctx.divisao ? { divisao: true } : {}) }
     if (ctx.documentoId) body.documentoId = ctx.documentoId
     else body.arquivos = await Promise.all(arquivos.map(async f => ({ nome: f.name, dados: await base64(f) })))
-    const r = await V.api('/api/geo/matriculas', { method: 'POST', body })
-    acompanhar(r.id, ctx)
-  } catch (e) { V.toast(e.message, true); btn.disabled = false; btn.textContent = 'Ler matrícula' }
+    r = await V.api('/api/geo/matriculas', { method: 'POST', body })
+  } catch (e) { V.toast(e.message, true); btn.disabled = false; btn.textContent = 'Ler matrícula'; return }
+  acompanhar(r.id, ctx)
+  // quem abriu a janela (a gaveta do CAR) fica sabendo do envio; um erro dele não pode parecer falha do envio
+  try { ctx.aoEnviar?.(r.id) } catch (e) { console.error('Leitura enviada, mas quem abriu a janela falhou ao receber:', e) }
 }
 function acompanhar(id, ctx) {
   const el = corpo(); if (!el) return
@@ -151,7 +157,7 @@ function acompanhar(id, ctx) {
       const m = await V.api(`/api/geo/matriculas/${encodeURIComponent(id)}`)
       if (seq !== M.seq) return
       if (m.status === 'pronto' || m.status === 'erro') return renderizar(m, ctx)
-    } catch (e) { if (seq === M.seq) return erro(e.message) }
+    } catch (e) { if (seq === M.seq) return erro(e.message, ctx) }
     M.timer = setTimeout(passo, 3000)
   }
   M.timer = setTimeout(passo, 2000)
@@ -163,17 +169,19 @@ async function mostrarLeitura(id, ctx = {}) {
     const m = await V.api(`/api/geo/matriculas/${encodeURIComponent(id)}`)
     if (m.status === 'lendo') return acompanhar(m.id, ctx)
     renderizar(m, ctx)
-  } catch (e) { erro(e.message) }
+  } catch (e) { erro(e.message, ctx) }
 }
-const erro = msg => { const el = corpo(); if (el) el.innerHTML = `<span class="mt-eyebrow">Leitura de matrícula</span><p class="im-fm-erro"><span>${esc(msg)}</span></p><div class="mt-acoes"><button type="button" class="btn" data-mt-nova>Nova leitura</button></div>`; ligarAcoes(null, {}) }
+const erro = (msg, ctx = {}) => { const el = corpo(); if (el) el.innerHTML = `<span class="mt-eyebrow">Leitura de matrícula</span><p class="im-fm-erro"><span>${esc(msg)}</span></p><div class="mt-acoes"><button type="button" class="btn" data-mt-nova>Nova leitura</button></div>`; ligarAcoes(null, ctx) }
 
 // --- laudo ---------------------------------------------------------------------------------------
 function renderizar(m, ctx) {
   const el = corpo(); if (!el) return
-  if (m.status === 'erro') return erro(`A leitura falhou: ${m.erro || 'erro desconhecido'}`)
-  el.innerHTML = htmlLaudo(m)
+  if (m.status === 'erro') return erro(`A leitura falhou: ${m.erro || 'erro desconhecido'}`, ctx)
+  el.innerHTML = (ctx.aoTerminar ? htmlVoltar(m) : '') + htmlLaudo(m)
   ligarAcoes(m, ctx)
 }
+// leitura pedida pela gaveta Matrículas do CAR: o que saiu do perímetro e a volta para a gaveta
+const htmlVoltar = m => `<div class="mt-voltar"><span>${m.perimetro?.vertices?.length ? `Perímetro lido: ${fmt(m.perimetro.vertices.length)} vértices. A matrícula entra no mapa pelas coordenadas quando elas conferem com a área.` : esc(m.perimetroErro || 'Sem as coordenadas do perímetro: a matrícula entra na divisão do CAR pela área.')}</span><button type="button" class="btn primary" data-mt-voltar>Voltar às matrículas do CAR</button></div>`
 export function htmlLaudo(m) {
   const l = m.laudo, im = l.imovel, [sitTxt, sitCls] = SIT[l.situacao] || SIT.ok
   const ativos = l.onus.ativos, canc = l.onus.cancelados
@@ -221,7 +229,7 @@ export function htmlLaudo(m) {
     ${canc.length ? `<details class="mt-mais"><summary>Ônus cancelados (${canc.length})</summary><div class="mt-rolar"><table class="mt-tab">${cabOnus}<tbody>${canc.map(linhaOnus).join('')}</tbody></table></div></details>` : ''}
     <details class="mt-mais"><summary>Dados do imóvel</summary><dl class="mt-dados">${dados.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl></details>
     <details class="mt-mais"><summary>Todos os atos (${l.atos.length})</summary><ol class="mt-atos">${l.atos.map(a => `<li><b>${esc(a.ato)}</b><span>${dataBr(a.data) || 's/ data'}</span><p>${esc(a.resumo)}${a.valor ? ` <small>${a.moeda && !/^r\$$/i.test(a.moeda) ? esc(a.moeda) : 'R$'} ${fmt(a.valor, 2)}</small>` : ''}</p></li>`).join('')}</ol></details>
-    <p class="mt-nota">Leitura automática da certidão por IA (${esc(m.modelo || 'Claude')}), com regras fixas e o cruzamento com a base pública. Confira na certidão de inteiro teor atualizada e com o jurídico antes de fechar negócio.</p>
+    <p class="mt-nota">Leitura automática da certidão pela IA da VAL, com regras fixas e o cruzamento com a base pública. Confira na certidão de inteiro teor atualizada e com o jurídico antes de fechar negócio.</p>
     <div class="mt-acoes"><button type="button" class="btn" data-mt-imprimir>Imprimir / PDF</button><button type="button" class="btn ghost" data-mt-nova>Nova leitura</button><button type="button" class="btn ghost danger" data-mt-apagar>Apagar leitura</button></div>`
 }
 // --- garantia: terra nua pelo VTN × uso do solo, ônus que pesam, margem livre e o que impede ou pede cuidado ------
@@ -310,11 +318,12 @@ function ligarAcoes(m, ctx) {
       return copiar(campos.filter(x => x.valor).map(x => `${x.campo}: ${x.valor}`).join('\n'), cb)
     }
     if (m && e.target.closest('[data-mt-planilha]')) return baixarPlanilha(m)
-    if (e.target.closest('[data-mt-nova]')) return abrir({ imovel: ctx.imovel, producerId: ctx.producerId || m?.producerId || '' })
+    if (m && ctx.aoTerminar && e.target.closest('[data-mt-voltar]')) { fechar(); ctx.aoTerminar(m); return }
+    if (e.target.closest('[data-mt-nova]')) return abrir({ imovel: ctx.imovel, producerId: ctx.producerId || m?.producerId || '', divisao: ctx.divisao, aoEnviar: ctx.aoEnviar, aoTerminar: ctx.aoTerminar })
     if (m && e.target.closest('[data-mt-imprimir]')) return imprimir(m)
     if (m && e.target.closest('[data-mt-apagar]')) {
       if (!confirm('Apagar esta leitura? O laudo some da lista (o arquivo nos documentos do produtor fica).')) return
-      try { await V.api(`/api/geo/matriculas/${encodeURIComponent(m.id)}`, { method: 'DELETE' }); V.toast('Leitura apagada.'); abrir({ imovel: ctx.imovel, producerId: ctx.producerId }) } catch (er) { V.toast(er.message, true) }
+      try { await V.api(`/api/geo/matriculas/${encodeURIComponent(m.id)}`, { method: 'DELETE' }); V.toast('Leitura apagada.'); abrir({ imovel: ctx.imovel, producerId: ctx.producerId, divisao: ctx.divisao, aoEnviar: ctx.aoEnviar, aoTerminar: ctx.aoTerminar }) } catch (er) { V.toast(er.message, true) }
       return
     }
     const mapa = e.target.closest('[data-mt-mapa]')

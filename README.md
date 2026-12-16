@@ -143,6 +143,37 @@ Detalhes:
   - O resto do perímetro é **vegetação nativa remanescente** (mata ou campo nativo).
   - O cálculo é feito numa grade de 10 m ou mais, e as áreas fecham com a área do perímetro.
   - Se o INPE não responder, os arquivos saem só com o perímetro. Sem o raster do MapBiomas no servidor, o PRODES é o padrão.
+- **Croqui sobre satélite:** o croqui da página do memorial é desenhado sobre a imagem de satélite (Esri World Imagery), com o crédito "Imagem: Esri, Maxar, Earthstar Geographics". Sem a imagem, o croqui sai só com o desenho.
+
+### Matrículas do CAR (`server/geo-divisao.js`, `public/geo-divisao.js`)
+
+Um CAR costuma juntar várias matrículas. No cartão de um CAR (ou de uma parcela SIGEF dentro dele), **Matrículas do CAR** abre uma gaveta que divide o CAR em uma peça por matrícula e gera os memoriais de cada uma.
+
+O que a pessoa vê:
+- **Peças no mapa**, por ordem de confiança: primeiro as parcelas **SIGEF** (o desenho do registro, que nunca é alterado), depois as **certidões lidas pela IA** que trazem coordenadas, e por fim uma **proposta cortada por área** para as matrículas que só têm a área. A proposta é ajustada na imagem de satélite, arrastando as divisas; o que sobra aparece como área livre.
+- **A conferir:** toda peça que não vem do SIGEF nem de uma certidão com coordenadas e sistema geodésico conhecido (proposta, desenhada à mão, parte separada de uma parcela SIGEF) sai marcada "a conferir".
+- **Certidão pela gaveta:** o PDF ou as fotos são lidos na hora, o laudo e o perímetro juntos, e contam como **uma** leitura no limite diário.
+- **Memorial por matrícula:** botão de memoriais em HTML (para imprimir), ZIP ou TXT, simples ou técnico. Em todos, o memorial em texto de cada matrícula traz o perímetro e os confrontantes. Só a **página HTML** traz a capa (croqui do CAR, quadro resumo e avisos) e, em cada matrícula, o croqui sobre satélite e a **área agricultável** (soja, arroz, outras temporárias, perenes, mosaico e pastagem; os talhões são os blocos contínuos com 1 ha ou mais). O **TXT** traz só os memoriais em texto. O **ZIP** traz um TXT por matrícula e os desenhos em KMZ, Shapefile e GeoJSON, com os polígonos da área agricultável e os talhões.
+
+Regras:
+- As peças não se sobrepõem (tolerância de 0,01 ha) e a soma das partes dentro do CAR mais a área livre fecha com a área do CAR (± 0,5%).
+- Uma parcela SIGEF entra se cruzar o CAR com 1 ha ou mais, ou 5% ou mais da parcela. Duas parcelas sobrepostas: a menor perde a sobreposição, com aviso.
+- Uma certidão com coordenadas só é aceita se a área do polígono diferir até 10% da área da certidão e pelo menos metade dele cair sobre o CAR; senão a matrícula entra pela área, com o motivo.
+- Coordenadas em SAD 69 ou Córrego Alegre são convertidas para SIRGAS 2000 pela translação geocêntrica do IBGE (R.PR 1/2005); as UTM são desfeitas no elipsoide do próprio datum (UGGI-67 ou Hayford). O memorial da matrícula avisa que as coordenadas da certidão foram convertidas.
+- Separar uma parcela SIGEF que passa para fora do CAR: o que sobra dela e as partes recortadas ficam só com a parte dentro do CAR, com o aviso de quantos hectares ficam fora e de que a borda do CAR não é certificada.
+- A mesma matrícula duas vezes na lista (mesmo número e cartório compatível) vira uma peça só, a que tem a leitura, com aviso.
+- Todo memorial traz o aviso de que **precisa de responsável técnico (ART/TRT) antes do protocolo**. Sem CPF/RG.
+- A divisão salva fica guardada por CAR. O servidor refaz as peças SIGEF e de certidão a partir da base e recusa, com erro 422 e sem salvar nada, peça fora do CAR ou sobreposta. Se a base mudou depois de salvar, o memorial avisa.
+
+Rotas (`:id` é o CAR, ou uma parcela SIGEF dentro dele):
+- `GET /api/geo/divisao/:id`: a divisão salva, ou o rascunho só com as parcelas SIGEF.
+- `POST /api/geo/divisao/:id/propor`: junta as matrículas pendentes (`pendentes[]`, com `leituraId` ou número e área) e propõe os cortes.
+- `POST /api/geo/divisao/:id/cortes`: refaz só os fragmentos cujas divisas foram movidas (ou `ajustar` para a área da certidão).
+- `PUT /api/geo/divisao/:id`: salva. `DELETE`: apaga a divisão salva.
+- `GET /api/geo/divisao/:id/memorial?formato=html|zip|txt&estilo=simples|tecnico[&saida=norte|sul|leste|oeste]`.
+- `POST /api/geo/matriculas` com `divisao: true`: lê a certidão e o perímetro (uma leitura no limite).
+
+Biblioteca nova: `polygon-clipping` (recortes em lng/lat, como o GeoJSON, o SIGEF e o CAR definem as bordas; as áreas são medidas em UTM, com os lados longos subdivididos na reta lng/lat). As variáveis de ambiente não mudam.
 
 ### Qualidade dos dados (`server/geo-qualidade.js`)
 
@@ -792,4 +823,12 @@ Aceita `.xlsx` ou CSV (separador `;` ou `,`). O cabeçalho é detectado automati
   - toque e teclado;
   - no celular (e em tela baixa, com o celular deitado): o cartão do imóvel abre numa gaveta que desce arrastando e as tabelas viram cartões;
   - em tablets, a ficha do município recolhe o painel e o devolve ao fechar.
+- Matrículas do CAR:
+  - `server/geo-divisao.js`: monta e corta as peças (SIGEF, certidão, proposta), com `polygon-clipping`.
+  - `server/geo-divisao-motor.js`: junta base, leituras e rotas `/api/geo/divisao`.
+  - `server/geo-perimetro.js`: perímetro lido da certidão (coordenadas e datum).
+  - `server/geo-croqui.js`: croqui sobre imagem de satélite.
+  - `server/geo-memorial-car.js`: memoriais por matrícula (HTML, ZIP, TXT).
+  - `server/geo-texto.js`: textos compartilhados dos memoriais.
+  - `public/geo-divisao.js` e `public/geo-divisao.css`: a gaveta e as camadas no mapa.
 - `test/`: testes do motor (`node --test`).

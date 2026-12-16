@@ -4,6 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
+import polygonClipping from 'polygon-clipping'
 
 // classes do Geomap (índice 1…12 no raster compacto); grupo = como aparecem nos resumos
 export const CLASSES_MB = [
@@ -76,15 +77,18 @@ export function createRasterMB(dir) {
   return { disponivel: () => Boolean(abrir()), info: () => (abrir() ? { fonte: meta.fonte, ano: meta.ano, colecao: meta.colecao } : null), janela }
 }
 
-// Uso do solo de um imóvel pelo MapBiomas: área de cada classe e os polígonos (pixels de 30 m emendados em
-// retângulos), recortados pelo perímetro
-export function usoMapBiomas(geom, raster, { areaHa = null } = {}) {
+// janela do raster que cobre o perímetro (null se não há desenho ou raster)
+function janelaDoPerimetro(geom, raster) {
   const polis = geom.type === 'Polygon' ? [geom.coordinates] : geom.type === 'MultiPolygon' ? geom.coordinates : []
   const pts = polis.flatMap(p => p[0]); if (!pts.length) return null
-  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1])
-  const j = raster.janela([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]); if (!j) return null
-  const { px, cols, rows, x0, y0, dx, dy } = j
-  // máscara do perímetro: centro do pixel dentro (par-ímpar, com furos)
+  const c = [Infinity, Infinity, -Infinity, -Infinity]   // laço, não Math.min(...): perímetro enorme estouraria a pilha
+  for (const [x, y] of pts) { if (x < c[0]) c[0] = x; if (y < c[1]) c[1] = y; if (x > c[2]) c[2] = x; if (y > c[3]) c[3] = y }
+  return raster.janela(c)
+}
+
+// máscara do perímetro: 1 onde o centro do pixel está dentro (par-ímpar, com furos); j = janela do raster
+export function mascaraPerimetro(geom, { cols, rows, x0, y0, dx, dy }) {
+  const polis = geom.type === 'Polygon' ? [geom.coordinates] : geom.type === 'MultiPolygon' ? geom.coordinates : []
   const mask = new Uint8Array(cols * rows)
   for (const p of polis) {
     const ar = []
@@ -99,9 +103,21 @@ export function usoMapBiomas(geom, raster, { areaHa = null } = {}) {
       for (let k = 0; k + 1 < cortes.length; k += 2) { const c0 = Math.max(0, Math.ceil(cortes[k] - 0.5)), c1 = Math.min(cols - 1, Math.floor(cortes[k + 1] - 0.5)); for (let c = c0; c <= c1; c++) mask[r * cols + c] ^= 1 }
     }
   }
+  return mask
+}
+
+// hectares de um pixel da linha r da janela
+const haDoPixel = (y0, dx, dy, r) => dx * 111320 * Math.cos((y0 - (r + 0.5) * dy) * Math.PI / 180) * dy * 110574 / 10000
+
+// Uso do solo de um imóvel pelo MapBiomas: área de cada classe e os polígonos (pixels de 30 m emendados em
+// retângulos), recortados pelo perímetro
+export function usoMapBiomas(geom, raster, { areaHa = null } = {}) {
+  const j = janelaDoPerimetro(geom, raster); if (!j) return null
+  const { px, cols, rows, x0, y0, dx, dy } = j
+  const mask = mascaraPerimetro(geom, j)
   const ha = new Float64Array(CLASSES_MB.length + 1)
   for (let r = 0; r < rows; r++) {
-    const lat = y0 - (r + 0.5) * dy, haPx = dx * 111320 * Math.cos(lat * Math.PI / 180) * dy * 110574 / 10000
+    const haPx = haDoPixel(y0, dx, dy, r)
     for (let c = 0; c < cols; c++) if (mask[r * cols + c]) ha[px[r * cols + c]] += haPx
   }
   const dentro = ha.reduce((s, v, k) => (k ? s + v : s), 0); if (!dentro) return null
@@ -126,4 +142,80 @@ export function usoMapBiomas(geom, raster, { areaHa = null } = {}) {
     geom: { type: 'MultiPolygon', coordinates: rets[i].map(([c0, c1, r0, r1]) => [[ll(c0, r0), ll(c0, r1 + 1), ll(c1 + 1, r1 + 1), ll(c1 + 1, r0), ll(c0, r0)]]) }
   })).filter(c => c.areaHa > 0).sort((a, b) => b.areaHa - a.areaHa)
   return { classes, celulaM: 30 }
+}
+
+// o que conta como lavoura e como área agricultável (talhão = bloco contínuo de agricultável)
+export const LAVOURA_MB = ['soja', 'arroz', 'temporaria', 'perene']
+export const AGRICULTAVEL_MB = [...LAVOURA_MB, 'mosaico', 'pastagem']
+
+// resumo agrícola a partir das classes de usoMapBiomas ({ id, areaHa })
+export function resumoAgricola(classes) {
+  const ha = id => (classes || []).filter(c => c.id === id).reduce((s, c) => s + (c.areaHa || 0), 0)
+  const soma = ids => Math.round(ids.reduce((s, id) => s + ha(id), 0) * 100) / 100
+  return {
+    lavouraHa: soma(LAVOURA_MB), agricultavelHa: soma(AGRICULTAVEL_MB), mataHa: soma(['mata']), campoHa: soma(['campo']),
+    aguaHa: soma(['agua']), silviculturaHa: soma(['silvicultura']), outrosHa: soma(['urbano', 'outras'])
+  }
+}
+
+// Talhões: blocos contínuos (4 vizinhos) das classes escolhidas dentro do perímetro, com pelo menos minHa; o maior
+// primeiro. A área usa o mesmo ajuste de usoMapBiomas (areaHa do imóvel); lavouraHa é a parte do bloco em lavoura;
+// centro é o centro do pixel do bloco mais perto do centroide (sempre dentro, mesmo em talhão em L).
+export function talhoesAgricultaveis(geom, raster, { minHa = 1, areaHa = null, classes = AGRICULTAVEL_MB } = {}) {
+  const j = janelaDoPerimetro(geom, raster); if (!j) return []
+  const { px, cols, rows, x0, y0, dx, dy } = j
+  const mask = mascaraPerimetro(geom, j)
+  const alvo = new Uint8Array(CLASSES_MB.length + 1), lav = new Uint8Array(CLASSES_MB.length + 1)
+  CLASSES_MB.forEach((c, i) => { if ([...classes].includes(c.id)) alvo[i + 1] = 1; if (LAVOURA_MB.includes(c.id)) lav[i + 1] = 1 })
+  const haLinha = Array.from({ length: rows }, (_, r) => haDoPixel(y0, dx, dy, r))
+  let dentro = 0
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (mask[r * cols + c] && px[r * cols + c]) dentro += haLinha[r]
+  if (!dentro) return []
+  const fator = areaHa ? areaHa / dentro : 1
+  const ll = (c, r) => [Math.round((x0 + c * dx) * 1e6) / 1e6, Math.round((y0 - r * dy) * 1e6) / 1e6]
+  const visto = new Uint8Array(cols * rows), blocos = []
+  for (let i0 = 0; i0 < cols * rows; i0++) {
+    if (visto[i0] || !mask[i0] || !alvo[px[i0]]) continue
+    // inundação 4-vizinhos (pilha explícita)
+    const pix = [], pilha = [i0]; visto[i0] = 1
+    while (pilha.length) {
+      const i = pilha.pop(); pix.push(i)
+      const r = (i / cols) | 0, c = i - r * cols
+      for (const k of [c > 0 ? i - 1 : -1, c < cols - 1 ? i + 1 : -1, r > 0 ? i - cols : -1, r < rows - 1 ? i + cols : -1]) {
+        if (k >= 0 && !visto[k] && mask[k] && alvo[px[k]]) { visto[k] = 1; pilha.push(k) }
+      }
+    }
+    let ha = 0, haLav = 0, sc = 0, sr = 0
+    for (const i of pix) { const r = (i / cols) | 0, h = haLinha[r]; ha += h; if (lav[px[i]]) haLav += h; sc += (i - r * cols + 0.5) * h; sr += (r + 0.5) * h }
+    const area = ha * fator
+    if (area < minHa) continue
+    // pixel mais perto do centroide (ponderado pela área)
+    let melhor = pix[0], dist = Infinity
+    for (const i of pix) { const r = (i / cols) | 0, d = (i - r * cols + 0.5 - sc / ha) ** 2 + (r + 0.5 - sr / ha) ** 2; if (d < dist) { dist = d; melhor = i } }
+    const rc = (melhor / cols) | 0, cc = melhor - rc * cols
+    // contorno: corridas por linha, emendadas na vertical quando têm a mesma largura, e unidas
+    const porLinha = new Map()
+    for (const i of pix) { const r = (i / cols) | 0; if (!porLinha.has(r)) porLinha.set(r, []); porLinha.get(r).push(i - r * cols) }
+    const rets = []; let abertos = new Map()
+    const linhas = [...porLinha.keys()].sort((a, b) => a - b)
+    for (let r = linhas[0]; r <= linhas[linhas.length - 1] + 1; r++) {
+      const agora = new Map(), cs = (porLinha.get(r) || []).sort((a, b) => a - b)
+      for (let k = 0; k < cs.length;) {
+        let f = k; while (f + 1 < cs.length && cs[f + 1] === cs[f] + 1) f++
+        const chave = `${cs[k]}|${cs[f]}`
+        agora.set(chave, { c0: cs[k], c1: cs[f], r0: abertos.has(chave) ? abertos.get(chave).r0 : r })
+        k = f + 1
+      }
+      for (const [k, a] of abertos) if (!agora.has(k)) rets.push([a.c0, a.c1, a.r0, r - 1])
+      abertos = agora
+    }
+    const uniao = polygonClipping.union(...rets.map(([c0, c1, r0, r1]) => [[ll(c0, r0), ll(c0, r1 + 1), ll(c1 + 1, r1 + 1), ll(c1 + 1, r0), ll(c0, r0)]]))
+    blocos.push({
+      area, lavouraHa: haLav * fator, centro: [Math.round((x0 + (cc + 0.5) * dx) * 1e6) / 1e6, Math.round((y0 - (rc + 0.5) * dy) * 1e6) / 1e6],
+      geom: { type: 'MultiPolygon', coordinates: uniao }
+    })
+  }
+  return blocos.sort((a, b) => b.area - a.area).map((b, i) => ({
+    n: i + 1, areaHa: Math.round(b.area * 100) / 100, lavouraHa: Math.round(b.lavouraHa * 100) / 100, centro: b.centro, geom: b.geom
+  }))
 }

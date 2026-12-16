@@ -6,7 +6,7 @@ import path from 'node:path'
 import {randomUUID} from 'node:crypto'
 import pg from 'pg'
 
-export const collections=['producers','intents','market_refs','interactions','geo_links','matriculas','unidades','aprendizado']
+export const collections=['producers','intents','market_refs','interactions','geo_links','matriculas','unidades','aprendizado','divisoes']
 const tableFor=name=>`mapa_${name}`
 
 export function createStore({databaseUrl,dataDir}){
@@ -26,6 +26,8 @@ function createPostgresStore(connectionString){
   async health(){try{await pool.query('SELECT 1');return {configured:true,ready:true,mode:'postgresql'}}catch{return {configured:true,ready:false,mode:'postgresql'}}},
   async all(name){const {rows}=await pool.query(`SELECT id,data,created_at,updated_at FROM ${tableFor(name)} ORDER BY created_at`);return rows.map(row)},
   async get(name,id){const {rows}=await pool.query(`SELECT id,data,created_at,updated_at FROM ${tableFor(name)} WHERE id=$1`,[id]);return rows[0]?row(rows[0]):null},
+  // só os documentos com data.campo = valor (o índice data->>'campo' da tabela vale aqui), sem ler a tabela inteira
+  async findBy(name,field,value){const {rows}=await pool.query(`SELECT id,data,created_at,updated_at FROM ${tableFor(name)} WHERE data->>$1=$2 ORDER BY created_at`,[field,String(value)]);return rows.map(row)},
   async insert(name,data){const id=randomUUID();const {rows}=await pool.query(`INSERT INTO ${tableFor(name)} (id,data) VALUES ($1,$2::jsonb) RETURNING id,data,created_at,updated_at`,[id,JSON.stringify(data)]);return row(rows[0])},
   async update(name,id,data){const {rows}=await pool.query(`UPDATE ${tableFor(name)} SET data=$2::jsonb,updated_at=NOW() WHERE id=$1 RETURNING id,data,created_at,updated_at`,[id,JSON.stringify(data)]);return rows[0]?row(rows[0]):null},
   async remove(name,id){const {rowCount}=await pool.query(`DELETE FROM ${tableFor(name)} WHERE id=$1`,[id]);return rowCount>0},
@@ -61,6 +63,7 @@ function createJsonStore(dataDir){
   async health(){return {configured:false,ready:true,mode:'json'}},
   async all(name){return db[name].map(item=>({...item}))},
   async get(name,id){const found=db[name].find(item=>item.id===id);return found?{...found}:null},
+  async findBy(name,field,value){return db[name].filter(item=>item[field]===value).map(item=>({...item}))},
   async insert(name,data){const item={id:randomUUID(),...data,createdAt:now(),updatedAt:now()};db[name].push(item);persist();return {...item}},
   async update(name,id,data){const index=db[name].findIndex(item=>item.id===id);if(index<0)return null;db[name][index]={id,...data,createdAt:db[name][index].createdAt,updatedAt:now()};persist();return {...db[name][index]}},
   async remove(name,id){const before=db[name].length;db[name]=db[name].filter(item=>item.id!==id);persist();return db[name].length<before},
