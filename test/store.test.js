@@ -29,3 +29,48 @@ test('findBy (PostgreSQL): uma consulta só, com o campo e o valor como parâmet
     await st.close()
   } finally { pg.Pool.prototype.query = original }
 })
+
+// leituras de matrícula: a lida a partir do imóvel (imovelId) e as que o acharam na base (imoveis[])
+const LEITURAS = [
+  { n: 1, imovelId: 'CAR:A', status: 'pronto', laudo: { imovel: { matricula: '1' }, atos: ['longo'] }, perimetro: { areaHa: 10, vertices: [{ nome: 'P1' }, { nome: 'P2' }] } },
+  { n: 2, imovelId: 'CAR:Z', imoveis: [{ id: 'CAR:Y' }, { id: 'SIGEF:P1', nome: 'x' }], status: 'pronto', laudo: { imovel: { matricula: '2' } }, perimetro: { areaHa: 5, vertices: [] } },
+  { n: 3, imovelId: 'CAR:Z', imoveis: [{ id: 'CAR:Y' }], status: 'lendo' },
+  { n: 4, imovelId: 'CAR:A', status: 'erro', perimetroErro: 'falhou' }
+]
+const CAMPOS = ['status', 'laudo.imovel', 'perimetro.areaHa', 'perimetro.vertices.0', 'perimetroErro']
+
+test('findLinked (arquivo JSON): pelo campo ou pela lista, os mais novos primeiro, até o limite, só os campos pedidos', async () => {
+  const st = createStore({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'store-')) }); await st.migrate()
+  for (const l of LEITURAS) { await st.insert('matriculas', l); await new Promise(r => setTimeout(r, 3)) }
+  const ids = ['CAR:A', 'SIGEF:P1']
+  assert.deepEqual((await st.findLinked('matriculas', ids, { field: 'imovelId', list: 'imoveis' })).map(x => x.n), [4, 2, 1])
+  assert.deepEqual((await st.findLinked('matriculas', ids, { field: 'imovelId', list: 'imoveis', limit: 2 })).map(x => x.n), [4, 2])
+  assert.deepEqual((await st.findLinked('matriculas', ['CAR:Y'], { list: 'imoveis' })).map(x => x.n), [3, 2])
+  assert.deepEqual(await st.findLinked('matriculas', [], { field: 'imovelId' }), [])
+  const [quatro, dois, um] = await st.findLinked('matriculas', ids, { field: 'imovelId', list: 'imoveis', fields: CAMPOS })
+  const sem = ({ id, createdAt, updatedAt, ...x }) => (assert.ok(id && createdAt && updatedAt), x)
+  assert.deepEqual(sem(um), { status: 'pronto', laudo: { imovel: { matricula: '1' } }, perimetro: { areaHa: 10, vertices: [{ nome: 'P1' }] } })
+  assert.deepEqual(sem(dois), { status: 'pronto', laudo: { imovel: { matricula: '2' } }, perimetro: { areaHa: 5 } })
+  assert.deepEqual(sem(quatro), { status: 'erro', perimetroErro: 'falhou' })
+})
+
+test('findLinked (PostgreSQL): uma consulta só, filtrada, ordenada e limitada no banco, com os campos pedidos', async () => {
+  const chamadas = [], original = pg.Pool.prototype.query
+  pg.Pool.prototype.query = async function (sql, params) {
+    chamadas.push({ sql, params })
+    return { rows: [{ id: 'u1', c0: 'pronto', c1: { matricula: '1' }, c2: 10, c3: { nome: 'P1' }, c4: null, created_at: 't0', updated_at: 't1' }] }
+  }
+  try {
+    const st = createStore({ databaseUrl: 'postgres://teste@localhost/teste' })
+    const r = await st.findLinked('matriculas', ['CAR:A', 'SIGEF:P1', 'CAR:A'], { field: 'imovelId', list: 'imoveis', limit: 60, fields: CAMPOS })
+    assert.equal(chamadas.length, 1)
+    const { sql, params } = chamadas[0]
+    assert.equal(sql, 'SELECT id,data#>$6::text[] AS c0,data#>$7::text[] AS c1,data#>$8::text[] AS c2,data#>$9::text[] AS c3,data#>$10::text[] AS c4,created_at,updated_at FROM mapa_matriculas ' +
+      'WHERE (data->>$1::text)=ANY($2::text[]) OR (data->$3::text)@>$4::jsonb OR (data->$3::text)@>$5::jsonb ORDER BY created_at DESC LIMIT $11')
+    assert.deepEqual(params, ['imovelId', ['CAR:A', 'SIGEF:P1'], 'imoveis', '[{"id":"CAR:A"}]', '[{"id":"SIGEF:P1"}]',
+      ['status'], ['laudo', 'imovel'], ['perimetro', 'areaHa'], ['perimetro', 'vertices', '0'], ['perimetroErro'], 60])
+    assert.deepEqual(r, [{ id: 'u1', status: 'pronto', laudo: { imovel: { matricula: '1' } }, perimetro: { areaHa: 10, vertices: [{ nome: 'P1' }] }, createdAt: 't0', updatedAt: 't1' }])
+    assert.deepEqual(await st.findLinked('matriculas', [], { field: 'imovelId' }), []); assert.equal(chamadas.length, 1, 'sem ids, nem vai ao banco')
+    await st.close()
+  } finally { pg.Pool.prototype.query = original }
+})

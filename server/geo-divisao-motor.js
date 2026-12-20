@@ -7,7 +7,7 @@
 // sobrepostas → 422, nada salvo). Mensagens técnicas (erros de recorte, falha da IA) vão para o log, nunca para a tela.
 import { createHash } from 'node:crypto'
 import Anthropic from '@anthropic-ai/sdk'
-import { montarDivisao, pedidoOrdem, validarOrdem, createOrdenadorIA, aplicarCortes, ajustarCorte, areaHaGeom, recortar, tirar, unir, cortarNaCaixa, confrontantesDaPeca, impressaoDivisao, coordenadasDaCertidao, outroCartorio, cnsTexto, motivoParcelaFora, MOTIVO_PARCELA_FORA } from './geo-divisao.js'
+import { montarDivisao, pedidoOrdem, validarOrdem, createOrdenadorIA, aplicarCortes, ajustarCorte, areaHaGeom, recortar, tirar, unir, recortarNoContorno, tirarDoContorno, confrontantesDaPeca, impressaoDivisao, coordenadasDaCertidao, outroCartorio, cnsTexto, motivoParcelaFora, MOTIVO_PARCELA_FORA } from './geo-divisao.js'
 import { memoriaisCarHtml, memoriaisCarZip, memoriaisCarTxt } from './geo-memorial-car.js'
 import { usoMapBiomas, resumoAgricola, talhoesAgricultaveis, LAVOURA_MB, AGRICULTAVEL_MB } from './geo-mapbiomas.js'
 import { perimetro, listaMatriculas } from './geo-exportar.js'
@@ -51,10 +51,11 @@ const agricDe = classes => { const ps = classes.filter(c => AGRICULTAVEL_MB.incl
 
 // carregar/naJanela/contemPonto: base do motor; leitor: leitura de matrícula (status); usoDoDesenho(geom, areaHa): uso do
 // MapBiomas no formato do memorial; localDe(r): região e localidade do CAR para o memorial simples
-export function createMotorDivisao({ carregar, naJanela, contemPonto, store, domainError, leitor, clienteIA = null, rasterMB = null, usoDoDesenho = null, localDe = null, nomeArquivo = s => s, log = console }) {
+export function createMotorDivisao({ carregar, naJanela, contemPonto, store, domainError, leitor, clienteIA = null, rasterMB = null, usoDoDesenho = null, localDe = null, nomeArquivo = s => s, log = console, prazoOrdemIAms = 45000 }) {
   // a ordem pela IA usa o mesmo cliente da leitura (ou a chave do servidor, como o leitor); não conta no limite diário
-  // (tempo limite: sem resposta em 45 s, e sem nova tentativa, a proposta sai pelas regras)
-  const ordenador = createOrdenadorIA({ cliente: clienteIA || (process.env.ANTHROPIC_API_KEY ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 45000, maxRetries: 0 }) : null) })
+  // (prazo: a ordem inteira, resposta em stream incluída, em 45 s e sem nova tentativa; depois disso, a proposta sai
+  // pelas regras com AVISO_IA_FALHOU)
+  const ordenador = createOrdenadorIA({ cliente: clienteIA || (process.env.ANTHROPIC_API_KEY ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 45000, maxRetries: 0 }) : null), prazoMs: prazoOrdemIAms })
   const comRaster = () => Boolean(rasterMB?.disponivel())
   const registrar = (onde, e) => log.error(`Divisão do CAR ${onde}: ${e?.message || e}`)
   // recorte de desenho que veio da tela e quebra o polygon-clipping: 422 com texto simples, o técnico no log
@@ -89,8 +90,7 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
   }
   // as ligadas ao CAR na base e as outras da grade na caixa dele: entram as que cruzam o contorno com ≥ 1 ha ou ≥ 5% da
   // parcela (a ligação da base aponta para um CAR só). Cada parcela é recortada contra o contorno do CAR só na caixa dela
-  // (com folga): num CAR de 30 mil vértices, recortar o contorno inteiro contra cada parcela travava o servidor. Se o
-  // recorte na caixa falhar, refaz com o contorno inteiro.
+  // (recortarNoContorno): num CAR de 30 mil vértices, recortar o contorno inteiro contra cada parcela travava o servidor.
   function parcelasQueCruzam(b, car, carGeom) {
     const ids = new Set([...(car.parcelas || []), ...naJanela(car.b, Infinity).itens.filter(x => x.f === 'SIGEF').map(x => x.id)])
     const out = []
@@ -100,9 +100,9 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
       const geom = JSON.parse(txt)
       let area = 0, dentro = 0
       try {
-        const g = consertado(geom), [x0, y0, x1, y1] = caixa(g), folga = Math.max(1e-4, 0.01 * Math.hypot(x1 - x0, y1 - y0))
+        const g = consertado(geom)
         area = areaHaGeom(g)
-        try { const naCaixa = cortarNaCaixa(carGeom, [x0 - folga, y0 - folga, x1 + folga, y1 + folga]); dentro = naCaixa ? areaHaGeom(recortar(g, naCaixa)) : 0 } catch { dentro = areaHaGeom(recortar(g, carGeom)) }
+        dentro = areaHaGeom(recortarNoContorno(g, carGeom))
       } catch (e) { registrar(`${car.id}, parcela ${id}`, e); continue }
       if (dentro > 0 && (dentro >= 1 || dentro >= 0.05 * area)) out.push({ id: x.parcela || x.id, registro: x, mats: x.mats || [], cns: x.cns || '', nome: x.nome || '', geom, marca: marca(txt) })
     }
@@ -127,13 +127,13 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
   // --- leituras de certidão ---------------------------------------------------------------------------------------
   // o id vem da tela: só vai ao banco se tiver a forma de um id (no PostgreSQL, outro texto derrubaria a consulta)
   const leitura = async id => (UUID.test(String(id || '')) ? store.get('matriculas', String(id)) : null)
-  // ligadas ao CAR: lidas a partir dele ou de uma parcela dele, ou que acharam o CAR ou uma parcela dele na base. Lê as
-  // leituras todas: a ligação pela base fica em imoveis[] (lista de imóveis achados pela matrícula, de leitura mandada
-  // de outro lugar), que data->>campo não alcança
+  // ligadas ao CAR: lidas a partir dele ou de uma parcela dele (imovelId), ou que acharam o CAR ou uma parcela dele na
+  // base (imoveis[], a lista de imóveis achados pela matrícula, de leitura mandada de outro lugar). O banco filtra (índices
+  // data->>'imovelId' e GIN em data->'imoveis') e devolve só as 60 mais novas, com os campos da lista
+  const CAMPOS_LEITURA = ['status', 'laudo.imovel', 'perimetro.areaHa', 'perimetro.vertices.0', 'perimetroErro']
   async function leiturasDe(ctx) {
-    const ids = new Set([ctx.r.id, ...(ctx.r.parcelas || []), ...ctx.sigef.map(s => s.registro.id)])
-    return (await store.all('matriculas')).filter(m => ids.has(m.imovelId) || m.imoveis?.some(x => ids.has(x.id)))
-      .sort((a, c) => String(c.createdAt).localeCompare(String(a.createdAt))).slice(0, 60)
+    const ids = [ctx.r.id, ...(ctx.r.parcelas || []), ...ctx.sigef.map(s => s.registro.id)]
+    return (await store.findLinked('matriculas', ids, { field: 'imovelId', list: 'imoveis', limit: 60, fields: CAMPOS_LEITURA }))
       .map(m => {
         const im = m.laudo?.imovel || {}
         return { id: m.id, status: m.status, matricula: im.matricula || '', cns: im.cns || '', cartorio: im.cartorio || '', municipio: im.municipio || '', areaHa: numero(im.areaHa) || numero(m.perimetro?.areaHa),
@@ -255,7 +255,7 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
     return { car: null, pecas, fragmentos, livre: null, avisos, ordem }
   }
   // quanto da parcela SIGEF (o desenho certificado, consertado para medir) fica fora do CAR: só da base, guardado
-  const foraDaParcela = (ctx, id) => { const s = ctx.sigef.find(x => x.id === id); return s ? (s.foraHa ??= r4(areaHaGeom(tirar(consertado(s.geom), ctx.geom)))) : 0 }
+  const foraDaParcela = (ctx, id) => { const s = ctx.sigef.find(x => x.id === id); return s ? (s.foraHa ??= r4(areaHaGeom(tirarDoContorno(consertado(s.geom), ctx.geom)))) : 0 }
   // Uma peça só sai certa se o servidor a refez agora: a SIGEF inteira a partir do rascunho (a base), a certidão a partir
   // da leitura guardada, com a mesma conferência da montagem (coordenadasDaCertidao). Parte separada de parcela SIGEF
   // tem de caber nela e sai a conferir; o resto que veio da tela é proposta ou desenhada, a conferir. Donos só da
@@ -415,7 +415,7 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
     for (const p of d.pecas) {
       const area = areaHaGeom(p.geomNoCar), nome = nomeDe(p)
       if (area < LASCA_HA) throw domainError(`A ${nome} ficou sem área. Refaça a divisão.`, 422)
-      const fora = areaHaGeom(tirar(p.geomNoCar, ctx.geom))
+      const fora = areaHaGeom(tirarDoContorno(p.geomNoCar, ctx.geom))
       if (fora > FORA_MAX * area) throw domainError(`A ${nome} passa ${fmtHa(fora)} para fora do contorno do CAR. Refaça a divisão.`, 422)
     }
     const caixas = d.pecas.map(p => caixa(p.geomNoCar))

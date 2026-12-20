@@ -52,6 +52,9 @@ CREATE TABLE IF NOT EXISTS mapa_matriculas (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_mapa_matriculas_producer ON mapa_matriculas ((data->>'producerId'));
+-- Leituras ligadas a um imóvel (gaveta "Matrículas do CAR"): a lida a partir dele e as que o acharam na base (imoveis[])
+CREATE INDEX IF NOT EXISTS idx_mapa_matriculas_imovel ON mapa_matriculas ((data->>'imovelId'));
+CREATE INDEX IF NOT EXISTS idx_mapa_matriculas_imoveis ON mapa_matriculas USING GIN ((data->'imoveis') jsonb_path_ops);
 -- Unidades de referência do Geomap: as do VAL e as de concorrentes (centro do raio de captação e da pesquisa com IA)
 CREATE TABLE IF NOT EXISTS mapa_unidades (
   id UUID PRIMARY KEY,

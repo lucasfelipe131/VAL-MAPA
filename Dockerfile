@@ -2,6 +2,8 @@
 FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production
+# polygon-clipping: desiste do laço infinito em menos de 1 s, não em ~7 s (lido ao carregar; veja server/limite-recorte.js)
+ENV POLYGON_CLIPPING_MAX_SWEEPLINE_SEGMENTS=100000
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY server.js ./

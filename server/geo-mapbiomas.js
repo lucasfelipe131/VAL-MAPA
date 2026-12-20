@@ -4,6 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
+import './limite-recorte.js'   // antes do polygon-clipping: ele lê o limite ao carregar
 import polygonClipping from 'polygon-clipping'
 
 // classes do Geomap (índice 1…12 no raster compacto); grupo = como aparecem nos resumos

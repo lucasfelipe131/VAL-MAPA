@@ -268,7 +268,7 @@ export function juntarCabecalhos(cabs) {
   return c
 }
 
-export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer = false, malhasDir = dataDir ? path.join(dataDir, '..', 'malhas') : null, fetchImpl = fetch, clienteIA = null, motorIA = null }) {
+export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer = false, malhasDir = dataDir ? path.join(dataDir, '..', 'malhas') : null, fetchImpl = fetch, clienteIA = null, motorIA = null, prazoOrdemIAms = 45000 }) {
   // dados da ficha calculados antes (scripts/geo-municipios.mjs), embarcados ao lado da base
   const lerPre = nome => { try { return dataDir ? JSON.parse(fs.readFileSync(path.join(dataDir, `municipios-${nome}.json`), 'utf8')) : null } catch { return null } }
   const pre = { relevo: lerPre('relevo')?.itens || null, credito: lerPre('credito'), estrutura: lerPre('estrutura') }
@@ -3459,7 +3459,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   const leitor = createLeitorMatricula({ cliente: clienteIA })
   const leituras = new Map()   // id → leitura em andamento (promessa)
   // divisão do CAR por matrícula (geo-divisao-motor.js): base, leituras e MapBiomas por injeção
-  const divisoes = createMotorDivisao({ carregar, naJanela, contemPonto, store, domainError, leitor, clienteIA, rasterMB, usoDoDesenho: usoMBdoDesenho, localDe: localDoImovel, nomeArquivo: slugArq })
+  const divisoes = createMotorDivisao({ carregar, naJanela, contemPonto, store, domainError, leitor, clienteIA, rasterMB, usoDoDesenho: usoMBdoDesenho, localDe: localDoImovel, nomeArquivo: slugArq, prazoOrdemIAms })
   const digitos = s => String(s || '').replace(/\D/g, '')
   // imóveis da base ligados à matrícula (o escolhido e os do mesmo número no município/cartório) e o que eles mostram
   async function cruzarMatricula(laudo, { imovelId = '', producerId = '' } = {}) {

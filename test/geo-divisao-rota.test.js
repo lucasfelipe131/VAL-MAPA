@@ -92,12 +92,12 @@ function iaFalsa() {
   return { cliente, modo, pedidos }
 }
 
-function preparar({ carA } = {}, store = null, ia = iaFalsa()) {
+function preparar({ carA, prazoOrdemIAms } = {}, store = null, ia = iaFalsa()) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'geo-div-'))
   escreverBase(dir, { carA }); escreverRaster(dir)
   return (async () => {
     const st = store || createStore({ dataDir: path.join(dir, 'dados') }); if (!store) await st.migrate()
-    const geo = createGeoIntel({ dataDir: dir, store: st, domainError, clienteIA: ia.cliente })
+    const geo = createGeoIntel({ dataDir: dir, store: st, domainError, clienteIA: ia.cliente, ...(prazoOrdemIAms ? { prazoOrdemIAms } : {}) })
     const chamar = async (metodo, caminho, corpo) => {
       const url = new URL(caminho, 'http://localhost'), request = Readable.from(corpo ? [Buffer.from(JSON.stringify(corpo))] : []); request.method = metodo
       const res = { status: 0, headers: {}, body: null, raw: null, writeHead(s, h) { this.status = s; this.headers = h }, end(b) { this.raw = b } }
@@ -188,6 +188,29 @@ test('a VAL falha ou devolve ordem que não fecha: a ordem sai pelas regras, com
   ia.modo.ordem = 'invalida'
   const d2 = (await chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS)).body.divisao
   assert.equal(d2.ordem.fonte, 'regras'); assert.ok(d2.avisos.some(x => /não fecha/.test(x) && /regras/.test(x)), d2.avisos.join(' | '))
+})
+
+test('a VAL começa a responder e não para: passado o prazo, o pedido é abortado e a ordem sai pelas regras, com o aviso simples', { timeout: 15000 }, async () => {
+  // como no SDK: a resposta da ordem segue chegando em stream, sem fim, e só para quando o sinal do pedido aborta
+  const ia = iaFalsa(), sinais = [], stream = ia.cliente.beta.messages.stream
+  ia.cliente.beta.messages.stream = (params, opcoes) => {
+    if (params.system !== SISTEMA_ORDEM) return stream(params, opcoes)
+    sinais.push(opcoes?.signal)
+    return { finalMessage: () => new Promise((_, rejeitar) => {
+      const chegando = setInterval(() => {}, 20)
+      opcoes?.signal?.addEventListener('abort', () => { clearInterval(chegando); rejeitar(Object.assign(new Error('Request was aborted.'), { name: 'APIUserAbortError' })) })
+    }) }
+  }
+  const { chamar } = await preparar({ prazoOrdemIAms: 300 }, null, ia)
+  const t0 = Date.now()
+  let d
+  const log = await comLog(async () => { d = (await chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS)).body.divisao })
+  assert.ok(Date.now() - t0 < 10000, 'a proposta não fica esperando a resposta sem fim')
+  assert.equal(sinais.length, 1, 'uma tentativa só'); assert.ok(sinais[0]?.aborted, 'o pedido leva o sinal do prazo, e ele abortou')
+  assert.match(log, /não respondeu no prazo \(300 ms\)/)
+  assert.equal(d.ordem.fonte, 'regras'); assert.ok(d.avisos.includes('A VAL não respondeu; a ordem saiu pelas regras.'), d.avisos.join(' | '))
+  assert.doesNotMatch(JSON.stringify(d), /aborted|prazo|Anthropic|Claude/)
+  assert.equal(d.pecas.length, 3); conferirInvariantes(d)
 })
 
 test('cortes: mover um corte deixa as peças desenhadas, a soma igual; ajustar volta a 20 ha', async () => {
@@ -531,6 +554,6 @@ test('a divisão salva vem do banco pelo CAR (findBy), sem ler a tabela de divis
   const g = (await chamar('GET', '/api/geo/divisao/CAR%3AA')).body
   assert.equal(g.salva, true); assert.deepEqual(g.divisao.pecas.map(p => p.id).sort(), d.pecas.map(p => p.id).sort())
   assert.equal((await chamar('GET', '/api/geo/divisao/CAR%3AA/memorial?formato=html')).status, 200)
-  assert.equal(lidas.filter(n => n === 'divisoes').length, 0, `leu a tabela inteira: ${lidas.join(', ')}`)
+  assert.equal(lidas.filter(n => n === 'divisoes' || n === 'matriculas').length, 0, `leu a tabela inteira: ${lidas.join(', ')}`)
   assert.ok(buscas.length >= 4 && buscas.every(([n, campo, v]) => n === 'divisoes' && campo === 'carId' && v === 'CAR:A'), JSON.stringify(buscas))
 })
