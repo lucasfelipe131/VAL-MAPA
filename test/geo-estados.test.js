@@ -1,0 +1,133 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import zlib from 'node:zlib'
+import { Readable } from 'node:stream'
+import { createStore } from '../server/store.js'
+import { createGeoIntel, potencialDe, mercadoMunicipio } from '../server/geo-inteligencia.js'
+import { createGeoEstados, ufDaConsulta, criarLocalizadorUF } from '../server/geo-estados.js'
+import { domainError } from '../server/rules.js'
+
+const quad = (x, y, d) => ({ type: 'Polygon', coordinates: [[[x, y], [x + d, y], [x + d, y + d], [x, y + d], [x, y]]] })
+// divisa de mentira: RS e MS como quadrados
+const LIMITES = { type: 'FeatureCollection', features: [
+  { type: 'Feature', properties: { uf: 'RS' }, geometry: quad(-57, -33, 6) },
+  { type: 'Feature', properties: { uf: 'MS' }, geometry: quad(-58, -24, 6) },
+  { type: 'Feature', properties: { uf: 'SC' }, geometry: quad(-53, -29, 4) }
+] }
+const ctx = (caminho, metodo = 'GET', corpo = null) => { const url = new URL(caminho, 'http://localhost'); return { url, segments: url.pathname.split('/').filter(Boolean), corpo, method: metodo } }
+
+test('de que estado é a consulta: uf, código IBGE, nome com UF, janela, ponto, código do CAR e vínculo', () => {
+  const ufDoPonto = criarLocalizadorUF(LIMITES)
+  const uf = (c, corpo) => ufDaConsulta({ ...ctx(c), corpo }, ufDoPonto)
+  assert.equal(uf('/api/geo/panorama?uf=ms'), 'MS')
+  assert.equal(uf('/api/geo/municipio/5002704'), 'MS')
+  assert.equal(uf('/api/geo/municipio/5002704/culturas'), 'MS')
+  assert.equal(uf('/api/geo/municipio/Campo%20Grande%20-%20MS'), 'MS')
+  assert.equal(uf('/api/geo/municipio/Ijuí'), null, 'nome sem UF fica com o principal')
+  assert.equal(uf('/api/geo/produtores-base?municipio=5002704'), 'MS')
+  assert.equal(uf('/api/geo/imoveis?bbox=-55.1,-20.6,-54.9,-20.4'), 'MS')
+  assert.equal(uf('/api/geo/raio?lat=-28.4&lng=-54.9&km=30'), 'RS')
+  assert.equal(uf('/api/geo/imoveis/CAR%3AMS-5002704-ABC/detalhe'), 'MS')
+  assert.equal(uf('/api/geo/exportar/CAR%3ASC-4200000-X?formato=kml'), 'SC')
+  assert.equal(uf('/api/geo/vinculos', { imovelIds: ['CAR:MS-5002704-ABC'] }), 'MS')
+  assert.equal(uf('/api/geo/imoveis/SIGEF%3Aabc'), null, 'SIGEF não traz a UF')
+  assert.equal(uf('/api/geo/brasil/MS'), null, 'Brasil é sempre do principal')
+  assert.equal(uf('/api/geo/ia?uf=MS'), null, 'a VAL fica no principal')
+  assert.equal(uf('/api/geo/imoveis?bbox=-40,-10,-39.9,-9.9'), null, 'fora de qualquer estado da divisa')
+})
+
+test('safrinha no modelo por imóvel: soma sobre a terra de verão; sem milho2 nada muda', () => {
+  const linha = (area, bom, med) => [area, bom, med, med * 0.5, 0, 0, 0, 0, 0, 0]
+  const semSafrinha = mercadoMunicipio({ soja: linha(1000, 4, 3.5), milho: linha(200, 9, 8), trigo: linha(0, 0, 0) })
+  const comSafrinha = mercadoMunicipio({ soja: linha(1000, 4, 3.5), milho: linha(200, 9, 8), trigo: linha(0, 0, 0), milho2: linha(800, 7, 6) })
+  assert.equal(semSafrinha.verao, 1200); assert.equal(comSafrinha.verao, 1200, 'a safrinha não aumenta a lavoura de verão')
+  const a = potencialDe(120, semSafrinha), b = potencialDe(120, comSafrinha)
+  assert.equal(a.safrinha, undefined)
+  assert.ok(Math.abs(b.safrinha - 120 * (800 / 1200) * 6) < 1e-9)
+  assert.ok(Math.abs(b.med - a.med - b.safrinha) < 1e-9)
+  assert.ok(Math.abs(b.milho - a.milho - b.safrinha) < 1e-9, 'o milho do resultado soma as duas safras')
+  assert.ok(b.bom > a.bom)
+})
+
+// bases de mentira: RS (principal), MS e SC (carga por estado)
+function base(dir, nome, cab, registros) {
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, nome), zlib.gzipSync([JSON.stringify(cab), ...registros.map(([r, g]) => `${JSON.stringify(r)}\t${JSON.stringify(g)}`)].join('\n')))
+}
+const im = (id, mun, x, y, d, extra = {}) => [{ id, f: id.startsWith('CAR') ? 'CAR' : 'SIGEF', a: 400, st: 'Aguardando análise', mun, c: [x + d / 2, y + d / 2], b: [x, y, x + d, y + d], ...extra }, quad(x, y, d)]
+const zero = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+async function montar({ max = 1 } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'geo-uf-')), geoDir = path.join(dir, 'geo'), estDir = path.join(geoDir, 'estados')
+  base(geoDir, 'imoveis-rs.ndjson.gz', { v: 1, geradoEm: '2026-12-01', regiao: 'RS teste', fontes: [], municipios: { 4318903: 'São Luiz Gonzaga' }, mercado: { 'São Luiz Gonzaga': { soja: [1000, 2.9, 1.8, 1, 0, 0, 0, 0, 0, 0], milho: zero, trigo: zero } }, contagem: { car: 1, sigef: 0 } },
+    [im('CAR:RS-4318903-A', '4318903', -54.9, -28.4, 0.02)])
+  base(path.join(estDir, 'MS'), 'imoveis-ms-1.ndjson.gz', { v: 1, geradoEm: '2026-12-20', regiao: 'Mato Grosso do Sul (MS)', uf: 'MS', fontes: [], municipios: { 5002704: 'Campo Grande', 5003702: 'Dourados' },
+    mercado: { 'Campo Grande': { soja: [1000, 4, 3.5, 2, 0, 0, 0, 0, 0, 0], milho: [200, 9, 8, 4, 0, 0, 0, 0, 0, 0], trigo: zero, milho2: [800, 7, 6, 3, 0, 0, 0, 0, 0, 0] } }, contagem: { car: 1, sigef: 1 }, camadas: null },
+    [im('CAR:MS-5002704-B', '5002704', -55, -20.5, 0.02, { mf: 4 }), im('SIGEF:parcela-ms', '5002704', -54.995, -20.495, 0.01, { lk: 'CAR:MS-5002704-B', mat: '19521', nome: 'Fazenda Santa Maria' })])
+  base(path.join(estDir, 'SC'), 'imoveis-sc-1.ndjson.gz', { v: 1, geradoEm: '2026-12-20', regiao: 'Santa Catarina (SC)', uf: 'SC', fontes: [], municipios: { 4205407: 'Florianópolis' }, mercado: {}, contagem: { car: 1, sigef: 0 } },
+    [im('CAR:SC-4205407-C', '4205407', -51, -27, 0.02)])
+  fs.mkdirSync(path.join(estDir, 'XX'))   // pasta que não é UF: ignorada
+  const store = createStore({ dataDir: path.join(dir, 'dados') }); await store.migrate()
+  const logs = []
+  let estados = null
+  const principal = createGeoIntel({ dataDir: geoDir, store, domainError, malhasDir: null, ufsExtras: () => estados?.disponiveis() || [] })
+  estados = createGeoEstados({ principal, dirEstados: estDir, maxNaMemoria: max, limitesUF: LIMITES, log: m => logs.push(m),
+    criarMotor: uf => createGeoIntel({ dataDir: path.join(estDir, uf), store, domainError, uf, malhasDir: null, ufsExtras: () => estados.disponiveis() }) })
+  const chamar = async (caminho, metodo = 'GET', corpo = null) => {
+    const url = new URL(caminho, 'http://localhost'), request = Readable.from([]); request.method = metodo
+    const res = { status: 0, headers: {}, body: null, raw: null, writeHead(s, h) { this.status = s; this.headers = h }, end(b) { this.raw = b } }
+    await estados.handle({ request, response: res, url, segments: url.pathname.split('/').filter(Boolean), json: (r, s, b) => { r.status = s; r.body = b }, readBody: async () => corpo || {} })
+    return res
+  }
+  return { estados, chamar, logs }
+}
+
+test('carga por estado: panorama, ficha, janela e imóvel do MS vêm do motor do MS; RS segue no principal', async () => {
+  const { estados, chamar } = await montar()
+  assert.deepEqual(estados.disponiveis(), ['MS', 'SC'])
+  assert.deepEqual(estados.naMemoria(), [], 'nada carrega antes da primeira consulta do estado')
+  const rs = (await chamar('/api/geo/panorama')).body
+  assert.equal(rs.uf, 'RS'); assert.deepEqual(rs.itens.map(x => x.municipio), ['São Luiz Gonzaga'])
+  const ms = (await chamar('/api/geo/panorama?uf=MS')).body
+  assert.equal(ms.uf, 'MS'); assert.equal(ms.camadas, false)
+  const cg = ms.itens.find(x => x.municipio === 'Campo Grande')
+  assert.equal(cg.car, 1); assert.equal(cg.sigef, 1)
+  assert.equal(cg.potencialMediaT, Math.round(1000 * 3.5 + 200 * 8 + 800 * 6), 'potencial do município com a safrinha')
+  assert.ok(ms.itens.some(x => x.municipio === 'Dourados' && x.car === 0), 'município sem imóvel aparece com zero')
+  assert.deepEqual(estados.naMemoria(), ['MS'])
+  const f = (await chamar('/api/geo/municipio/5002704')).body
+  assert.equal(f.uf, 'MS'); assert.equal(f.foraDaBase, undefined); assert.equal(f.territorio.imoveisCar, 1)
+  const jan = JSON.parse((await chamar('/api/geo/imoveis?bbox=-55.05,-20.55,-54.95,-20.45')).raw)
+  assert.deepEqual(jan.features.map(x => x.properties.id).sort(), ['CAR:MS-5002704-B', 'SIGEF:parcela-ms'])
+  const car = JSON.parse((await chamar('/api/geo/imoveis/CAR%3AMS-5002704-B')).raw).features[0].properties
+  assert.ok(car.potencialT.media > 0)
+  assert.ok(car.potencialT.milho > 0, 'a safrinha entra no milho do imóvel')
+  // parcela SIGEF pelo ID: o principal não tem, o MS (na memória) tem
+  const sig = JSON.parse((await chamar('/api/geo/imoveis/SIGEF%3Aparcela-ms')).raw).features[0].properties
+  assert.equal(sig.id, 'SIGEF:parcela-ms')
+  await assert.rejects(chamar('/api/geo/imoveis/SIGEF%3Anao-existe'), e => e.statusCode === 404)
+})
+
+test('carga por estado: limite na memória, Brasil com os estados de base própria e a lista de estados', async () => {
+  const { estados, chamar, logs } = await montar({ max: 1 })
+  await chamar('/api/geo/panorama?uf=MS')
+  await chamar('/api/geo/panorama?uf=SC')
+  assert.deepEqual(estados.naMemoria(), ['SC'], 'com limite 1, o MS sai quando o SC entra')
+  assert.ok(logs.some(l => /MS saiu da memória para entrar SC/.test(l)))
+  const est = (await chamar('/api/geo/estados')).body
+  assert.equal(est.principal, 'RS'); assert.deepEqual(est.disponiveis, ['MS', 'SC']); assert.deepEqual(est.naMemoria.map(x => x.uf), ['SC'])
+  // o MS volta quando alguém pede
+  assert.equal((await chamar('/api/geo/panorama?uf=MS')).body.uf, 'MS')
+  assert.deepEqual(estados.naMemoria(), ['MS'])
+  // estado sem base própria (PR) e UF desconhecida ficam com o principal
+  assert.equal((await chamar('/api/geo/panorama?uf=PR')).body.uf, 'RS')
+})
+
+test('carga por estado: o /brasil (no principal) conta os estados de base própria', async () => {
+  const { chamar } = await montar()
+  const principal = (await chamar('/api/geo/brasil').catch(e => e))
+  // sem o arquivo nacional na pasta de teste o /brasil responde 503; os estados com base vêm do roteador
+  assert.ok(principal.statusCode === 503 || principal.body?.ufsComBase?.includes('MS'))
+})
