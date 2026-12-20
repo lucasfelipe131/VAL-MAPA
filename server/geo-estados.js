@@ -110,5 +110,11 @@ export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipa
       throw e
     }
   }
-  return { handle, disponiveis, naMemoria: () => [...motores.keys()], motor, ufDaConsulta: ctx => ufDaConsulta(ctx, ufDoPonto) }
+  // para a VAL do motor principal: o motor de um estado com base própria, já carregado (soCarregado: só se já estiver
+  // na memória, para não carregar um estado inteiro atrás de uma marcação)
+  async function outroEstado(uf, { soCarregado = false } = {}) {
+    if (!disponiveis().includes(uf) || (soCarregado && !motores.has(uf))) return null
+    const g = motor(uf); await g.carregarAsync(); return g
+  }
+  return { handle, disponiveis, naMemoria: () => [...motores.keys()], motor, outroEstado, ufDoPonto, ufDaConsulta: ctx => ufDaConsulta(ctx, ufDoPonto) }
 }

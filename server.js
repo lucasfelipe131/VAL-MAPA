@@ -23,7 +23,7 @@ await store.migrate()
 // no máximo GEO_ESTADOS_NA_MEMORIA de cada vez (server/geo-estados.js).
 const dirGeo=path.join(root,'data','geo'),dirEstados=path.join(dirGeo,'estados')
 let estados=null
-const geoPrincipal=createGeoIntel({dataDir:dirGeo,store,domainError,aquecer:true,ufsExtras:()=>estados?.disponiveis()||[]})
+const geoPrincipal=createGeoIntel({dataDir:dirGeo,store,domainError,aquecer:true,ufsExtras:()=>estados?.disponiveis()||[],outroEstado:(uf,o)=>estados?.outroEstado(uf,o),localizarUF:(lng,lat)=>estados?.ufDoPonto(lng,lat)})
 estados=createGeoEstados({
  principal:geoPrincipal,dirEstados,maxNaMemoria:Math.max(1,Number(process.env.GEO_ESTADOS_NA_MEMORIA||1)),
  limitesUF:(()=>{try{return JSON.parse(fs.readFileSync(path.join(root,'public','limites-uf.json'),'utf8'))}catch{return null}})(),

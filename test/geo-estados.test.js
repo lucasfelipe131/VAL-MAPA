@@ -59,7 +59,7 @@ function base(dir, nome, cab, registros) {
 }
 const im = (id, mun, x, y, d, extra = {}) => [{ id, f: id.startsWith('CAR') ? 'CAR' : 'SIGEF', a: 400, st: 'Aguardando análise', mun, c: [x + d / 2, y + d / 2], b: [x, y, x + d, y + d], ...extra }, quad(x, y, d)]
 const zero = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-async function montar({ max = 1 } = {}) {
+async function montar({ max = 1, clienteIA = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'geo-uf-')), geoDir = path.join(dir, 'geo'), estDir = path.join(geoDir, 'estados')
   base(geoDir, 'imoveis-rs.ndjson.gz', { v: 1, geradoEm: '2026-12-01', regiao: 'RS teste', fontes: [], municipios: { 4318903: 'São Luiz Gonzaga' }, mercado: { 'São Luiz Gonzaga': { soja: [1000, 2.9, 1.8, 1, 0, 0, 0, 0, 0, 0], milho: zero, trigo: zero } }, contagem: { car: 1, sigef: 0 } },
     [im('CAR:RS-4318903-A', '4318903', -54.9, -28.4, 0.02)])
@@ -72,12 +72,16 @@ async function montar({ max = 1 } = {}) {
   const store = createStore({ dataDir: path.join(dir, 'dados') }); await store.migrate()
   const logs = []
   let estados = null
-  const principal = createGeoIntel({ dataDir: geoDir, store, domainError, malhasDir: null, ufsExtras: () => estados?.disponiveis() || [] })
+  // PAM nacional de mentira, para a VAL achar o estado pelo nome do município
+  const pam = path.join(dir, 'pam.json.gz')
+  fs.writeFileSync(pam, zlib.gzipSync(JSON.stringify({ fonte: 'teste', anos: [2025], municipios: { 5002704: { n: 'Campo Grande', c: {} }, 5003702: { n: 'Dourados', c: {} }, 4318903: { n: 'São Luiz Gonzaga', c: {} } } })))
+  const principal = createGeoIntel({ dataDir: geoDir, store, domainError, malhasDir: null, clienteIA, arquivoBrasil: pam, ufsExtras: () => estados?.disponiveis() || [], outroEstado: (uf, o) => estados.outroEstado(uf, o), localizarUF: (lng, lat) => estados.ufDoPonto(lng, lat) })
   estados = createGeoEstados({ principal, dirEstados: estDir, maxNaMemoria: max, limitesUF: LIMITES, log: m => logs.push(m),
     criarMotor: uf => createGeoIntel({ dataDir: path.join(estDir, uf), store, domainError, uf, malhasDir: null, ufsExtras: () => estados.disponiveis() }) })
   const chamar = async (caminho, metodo = 'GET', corpo = null) => {
     const url = new URL(caminho, 'http://localhost'), request = Readable.from([]); request.method = metodo
-    const res = { status: 0, headers: {}, body: null, raw: null, writeHead(s, h) { this.status = s; this.headers = h }, end(b) { this.raw = b } }
+    const res = { status: 0, headers: {}, body: null, raw: null, partes: [], writableEnded: false, writableFinished: false, ouvintes: {},
+      writeHead(s, h) { this.status = s; this.headers = h }, write(t) { this.partes.push(t) }, end(b) { this.raw = b; this.writableEnded = this.writableFinished = true }, on(ev, f) { this.ouvintes[ev] = f } }
     await estados.handle({ request, response: res, url, segments: url.pathname.split('/').filter(Boolean), json: (r, s, b) => { r.status = s; r.body = b }, readBody: async () => corpo || {} })
     return res
   }
@@ -130,4 +134,27 @@ test('carga por estado: o /brasil (no principal) conta os estados de base própr
   const principal = (await chamar('/api/geo/brasil').catch(e => e))
   // sem o arquivo nacional na pasta de teste o /brasil responde 503; os estados com base vêm do roteador
   assert.ok(principal.statusCode === 503 || principal.body?.ufsComBase?.includes('MS'))
+})
+
+test('VAL no principal: consulta de município ou imóvel do MS roda no motor do MS e as marcações voltam', async () => {
+  const pedidos = []
+  const cliente = { beta: { messages: { create: async req => {
+    pedidos.push(structuredClone(req))
+    if (pedidos.length === 1) return { stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 }, content: [
+      { type: 'tool_use', id: 't1', name: 'buscar_imoveis', input: { municipios: ['Campo Grande'] } },
+      { type: 'tool_use', id: 't2', name: 'ficha_municipio', input: { municipio: 'Dourados' } },
+      { type: 'tool_use', id: 't3', name: 'detalhe_imovel', input: { id: 'CAR:MS-5002704-B' } },
+      { type: 'tool_use', id: 't4', name: 'buscar_imoveis', input: { municipios: ['São Luiz Gonzaga'] } }] }
+    return { stop_reason: 'end_turn', usage: { input_tokens: 20, output_tokens: 30 }, content: [{ type: 'text', text: 'No MS, o CAR [[i:CAR:MS-5002704-B]] e a parcela [[i:SIGEF:parcela-ms]]; no RS, [[i:CAR:RS-4318903-A]].' }] }
+  } } } }
+  const { chamar, estados } = await montar({ clienteIA: cliente })
+  const res = await chamar('/api/geo/ia', 'POST', { pergunta: 'Quais os imóveis de Campo Grande?' })
+  const r = Object.fromEntries(pedidos[1].messages.at(-1).content.map(x => [x.tool_use_id, JSON.parse(x.content)]))
+  assert.equal(r.t1.total, 1, 'Campo Grande vem do motor do MS (1 CAR; a parcela dentro dele não soma)')
+  assert.equal(r.t2.municipio, 'Dourados'); assert.equal(r.t2.foraDaBaseDeImoveis, undefined, 'ficha da base do MS, não a nacional')
+  assert.equal(r.t3.id || r.t3.imovel?.id, 'CAR:MS-5002704-B')
+  assert.equal(r.t4.total, 1, 'São Luiz Gonzaga continua no RS')
+  assert.deepEqual(estados.naMemoria(), ['MS'])
+  const fim = res.partes.filter(p => p.startsWith('event: fim')).map(p => JSON.parse(p.match(/data: (.+)/)[1]))[0]
+  assert.deepEqual(Object.keys(fim.referencias.i).sort(), ['CAR:MS-5002704-B', 'CAR:RS-4318903-A', 'SIGEF:parcela-ms'])
 })

@@ -275,7 +275,7 @@ export function juntarCabecalhos(cabs) {
 
 // uf: estado da base (embargos ao vivo do IBAMA e textos; padrão RS); arquivoBrasil: PAM nacional (padrão
 // <dataDir>/brasil); ufsExtras: estados com base em outros motores (carga por estado, server/geo-estados.js)
-export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer = false, malhasDir = dataDir ? path.join(dataDir, '..', 'malhas') : null, fetchImpl = fetch, clienteIA = null, motorIA = null, uf: ufBase = null, arquivoBrasil = null, ufsExtras = null, embargosAoCarregar = false }) {
+export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer = false, malhasDir = dataDir ? path.join(dataDir, '..', 'malhas') : null, fetchImpl = fetch, clienteIA = null, motorIA = null, uf: ufBase = null, arquivoBrasil = null, ufsExtras = null, embargosAoCarregar = false, outroEstado = null, localizarUF = null }) {
   // dados da ficha calculados antes (scripts/geo-municipios.mjs), embarcados ao lado da base
   const lerPre = nome => { try { return dataDir ? JSON.parse(fs.readFileSync(path.join(dataDir, `municipios-${nome}.json`), 'utf8')) : null } catch { return null } }
   const pre = { relevo: lerPre('relevo')?.itens || null, credito: lerPre('credito'), estrutura: lerPre('estrutura') }
@@ -3513,7 +3513,49 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   function matriculaIA({ numero = '', municipio = '' }) {
     return { itens: buscarMatricula(numero, municipio).itens.slice(0, 50).map(r => ({ id: r.id, nome: r.nome || '', fonte: r.f, municipio: r.municipio, areaHa: r.a, cns: r.cns || '', matricula: r.mat || '' })) }
   }
-  const ia = createGeoIA({ cliente: clienteIA, consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, rankingBrasil: rankingBrasilIA, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, raio: raioIA, produtoresRaio: produtoresRaioIA, lugares: lugaresIA, referencias, metricas: Object.keys(METRICAS_MUN), grupos: GRUPOS,
+  // VAL com a carga por estado: a consulta com município, imóvel do CAR ou ponto de outro estado com base própria
+  // roda no motor daquele estado (server/geo-estados.js); o resto fica aqui. Nome de município que existe nesta base
+  // fica aqui (Bom Jesus do RS e não o do PI).
+  const ufDaEntradaIA = e => {
+    const car = String(e?.id || '').match(/^CAR:([A-Z]{2})-/)?.[1]; if (car) return car
+    const lista = [].concat(e?.municipios || [], e?.municipio ? [e.municipio] : []).map(String).filter(Boolean)
+    if (lista.length) {
+      const b = carregar(), br = brasilDe(), ufs = new Set()
+      for (const t of lista) {
+        if (b.cab.municipios[codigoDe(b, t)]) { ufs.add(null); continue }
+        const x = /^\d{7}$/.test(t) ? { uf: ufDoCodigo(t)?.sigla } : br ? acharMunicipio(br, t) : null
+        ufs.add(x && !x.ambiguo ? x.uf || null : null)
+      }
+      return ufs.size === 1 ? [...ufs][0] : null
+    }
+    if (Number.isFinite(e?.lat) && Number.isFinite(e?.lng) && localizarUF) return localizarUF(e.lng, e.lat)
+    return null
+  }
+  const delegarIA = (nome, local) => async e => {
+    const uf = outroEstado ? ufDaEntradaIA(e) : null
+    if (uf && uf !== (ufBase || 'RS') && (ufsExtras?.() || []).includes(uf)) {
+      const g = await outroEstado(uf)
+      if (g?.consultas?.[nome]) return g.consultas[nome](e)
+    }
+    return local(e)
+  }
+  // marcações da resposta: o que esta base não conhece vai aos motores de estado (CAR pela UF; SIGEF e produtores
+  // da base nos estados que estão na memória)
+  async function referenciasIA(marcas) {
+    const r = await referencias(marcas)
+    if (!outroEstado) return r
+    const faltamI = (marcas.i || []).filter(id => !r.i[id]), faltamP = (marcas.p || []).filter(id => !r.p[id])
+    if (!faltamI.length && !faltamP.length) return r
+    for (const uf of ufsExtras?.() || []) {
+      const ids = faltamI.filter(id => { const m = id.match(/^CAR:([A-Z]{2})-/); return m ? m[1] === uf : true })
+      const temCar = ids.some(id => id.startsWith(`CAR:${uf}-`))
+      const g = await outroEstado(uf, { soCarregado: !temCar }); if (!g) continue
+      const x = await g.consultas.referencias({ i: ids, p: faltamP })
+      Object.assign(r.i, x.i || {}); Object.assign(r.p, x.p || {})
+    }
+    return r
+  }
+  const ia = createGeoIA({ cliente: clienteIA, consultas: { filtrarImoveis: delegarIA('filtrarImoveis', filtrarImoveis), buscarNomeGeral: delegarIA('buscarNomeGeral', buscarNomeGeral), fichaCompleta: delegarIA('fichaCompleta', fichaCompleta), rankingMunicipios: delegarIA('rankingMunicipios', rankingMunicipios), rankingBrasil: rankingBrasilIA, buscarEmpresas: buscarEmpresasIA, produtoresBase: delegarIA('produtoresBase', produtoresBaseIA), produtoresVal: produtoresValIA, imovel: delegarIA('imovel', imovelIA), raio: delegarIA('raio', raioIA), produtoresRaio: delegarIA('produtoresRaio', produtoresRaioIA), lugares: delegarIA('lugares', lugaresIA), referencias: referenciasIA, metricas: Object.keys(METRICAS_MUN), grupos: GRUPOS,
     // os agentes da VAL local e a base de conhecimento também servem à IA do Claude (quando ligada)
     agente: async e => { const r = await valLocal.perguntar({ pergunta: e.pedido, agente: e.agente }); return { agente: r.agente?.nome || '', texto: r.resposta, arquivos: r.arquivos.map(a => ({ rotulo: a.rotulo, url: a.url })) } },
     conhecimento: async e => { if (aprendizado) await aprendizado.preparar().catch(() => null); return { itens: buscarConhecimento(e.pergunta || '', { limite: 3 }).map(x => ({ titulo: x.e.titulo, texto: x.e.texto, fonte: x.e.fonte })) } } } })
@@ -4169,5 +4211,5 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
 
   return { handle, atualizarEmbargos, embargosAoVivo: () => embargosVivo, aguardarMatricula: idm => leituras.get(idm) || Promise.resolve(), carregar, carregarAsync, buscarMatricula, buscarNome, buscarTudo, buscarPonto, sugestoes, naJanela, potencialProdutor, prospectos, detalheImovel, ia,
-    consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, rankingBrasil: rankingBrasilIA, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, referencias } }
+    consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, rankingBrasil: rankingBrasilIA, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, raio: raioIA, produtoresRaio: produtoresRaioIA, lugares: lugaresIA, referencias } }
 }
