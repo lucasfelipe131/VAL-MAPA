@@ -104,6 +104,36 @@ Brasil inteiro:
 - Próximas fases (base de imóveis por estado e as fontes nacionais que ainda filtram o RS):
   `docs/superpowers/specs/2026-12-20-geomap-brasil-design.md`.
 
+### Carga por estado: imóveis de outros estados (`server/geo-estados.js`)
+
+O RS continua no motor principal, sempre na memória. Cada outro estado com base própria fica em
+`data/geo/estados/<UF>/` e ganha um motor só dele na primeira consulta daquele estado; quando passa do limite
+(`GEO_ESTADOS_NA_MEMORIA`, padrão 1), o estado usado há mais tempo sai da memória. Hoje: **MS** (piloto).
+
+- **De que estado é a consulta**: `?uf=`, o código IBGE do município, o centro da janela do mapa (`bbox`) ou o ponto
+  (`lat`/`lng`) pela divisa do IBGE (`public/limites-uf.json`), o código do CAR (`CAR:MS-…`) ou o imóvel do vínculo.
+  Parcela SIGEF pelo ID procura no RS e nos estados na memória. Brasil, VAL, carteira e cadastro ficam no principal.
+- **Tela**: no panorama, o estado com base própria mostra potencial, carteira e (com camadas) alertas; imóveis no mapa,
+  ficha do imóvel, ficha do município, produtores da base e busca de nome funcionam como no RS. A ficha diz o que a
+  base do estado ainda não tem.
+- **VAL**: as ferramentas de imóveis com município, CAR ou ponto de um estado com base própria rodam no motor dele.
+- `GET /api/geo/estados`: estados com base, os que estão na memória e o limite.
+- **O que a base de um estado novo ainda não tem** (o RS tem): área consolidada do CAR, camadas socioambientais
+  (PRODES, terras indígenas, UCs; sem elas o imóvel aparece "sem alerta", e a tela avisa que isso não quer dizer
+  livre), MapBiomas, relevo, solos, crédito por imóvel, empresas (CNPJ), armazéns, VTN e mercado de compra.
+- **Potencial com a safrinha** também por imóvel: o mercado do estado traz o milho de 1ª e de 2ª safra (PAM), e a
+  safrinha soma sobre a lavoura de verão do imóvel (no RS nada muda: o arquivo não tem `milho2`).
+
+**Montar um estado** (MS levou ~15 min para baixar e ~1 min para montar):
+
+```bash
+node scripts/geo-estado.mjs MS --baixar <pasta>   # CAR (SICAR) e SIGEF (INCRA) da UF inteira; retoma o que faltar
+node scripts/geo-estado.mjs MS --montar <pasta>   # data/geo/estados/MS/imoveis-ms-N.ndjson.gz (partes < 95 MB)
+```
+
+Em ambiente com proxy (sessão em nuvem), rode o Node com `NODE_USE_ENV_PROXY=1`. Memória: cada estado na memória soma
+ao RS; antes de subir o limite ou carregar estados grandes (BA, MG, PR), confira a memória do serviço no Railway.
+
 ### Ficha do município (`/api/geo/municipio/:codigo`)
 
 Painel à direita (gaveta de baixo no celular) que carrega por seções, cada uma com a fonte escrita embaixo:

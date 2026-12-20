@@ -39,7 +39,24 @@ pode ir já. A **base de imóveis** precisa de outra arquitetura antes de sair d
 Fica igual: tudo que depende da base de imóveis (alertas, armazém, terra, mercado, imóveis no mapa, produtores da
 base, empresas, raio, agentes) continua só no RS, e a tela diz isso.
 
-## Fase 2 — Imóveis por estado (decisão pendente)
+## Fase 2 — Imóveis por estado
+
+**Decidido em 20/12/2026: carga por estado (caminho 1).** Feito na branch `geomap-imoveis-por-estado`:
+
+- `server/geo-estados.js`: roteador com um motor por estado sob demanda (limite `GEO_ESTADOS_NA_MEMORIA`, padrão 1);
+  o RS segue no motor principal. A UF vem de `?uf=`, código IBGE, janela/ponto (divisa do IBGE), código do CAR ou
+  imóvel do vínculo; SIGEF pelo ID procura nos estados na memória.
+- `scripts/geo-estado.mjs`: baixa e monta a base de uma UF inteira (CAR sem cancelados, SIGEF ligado ao CAR que o
+  contém, mercado da PAM com a safrinha). Piloto: **MS** (90.853 CARs, 87.674 parcelas SIGEF).
+- Potencial por imóvel com a safrinha (`milho2` no mercado do estado; o RS não muda).
+- A VAL delega as ferramentas de imóveis ao motor do estado do município, do CAR ou do ponto.
+- Ainda não vêm na base de um estado novo: área consolidada, camadas socioambientais, MapBiomas, relevo, solos,
+  crédito por imóvel, empresas, armazéns, VTN e mercado de compra (a tela e a VAL avisam).
+
+Próximos estados sugeridos: PR, MT, GO, SC, SP. Antes de subir o limite na memória ou carregar BA, MG e PR, conferir
+a memória do serviço no Railway.
+
+### Caminhos que estavam na mesa
 
 Caminhos:
 
