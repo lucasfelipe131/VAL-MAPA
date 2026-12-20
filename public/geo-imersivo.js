@@ -897,7 +897,7 @@ function htmlHectaresNacional(r) {
     ${p.principais?.length ? `<p class="im-fm-lead">Principais lavouras pela área: ${p.principais.map(c => `${esc(c.nome)} (${fmt(c.areaHa)} ha)`).join(', ')}.</p>` : ''}
     ${fonteFm(`${esc(p.fonte || 'IBGE, Produção Agrícola Municipal')} · ${esc(p.referencia || '')}. Safra média = rendimento médio dos anos, com as secas; ano bom = média dos 2 melhores anos. Safrinha e trigo são colheitas a mais sobre a terra de verão.`)}`
 }
-const semDadoNacional = (r, o) => `<p class="im-fm-vazio">${o} deste município entram com a próxima carga nacional do Geomap (hoje só ${esc((I.ufsBase || ['RS']).join(', '))}).</p>`
+const semDadoNacional = (r, o) => `<p class="im-fm-vazio">${o} deste município entram com a próxima carga nacional do Geomap (hoje só no RS).</p>`
 function htmlHectares(r) {
   if (r.foraDaBase) return htmlHectaresNacional(r)
   const t = r.territorio

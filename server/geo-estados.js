@@ -90,7 +90,9 @@ export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipa
     const { request, response, url, segments, json, readBody } = ctx
     const rota = segments[2] || ''
     if (rota === 'estados' && request.method === 'GET') {
-      return json(response, 200, { principal: ufPrincipal, disponiveis: disponiveis(), naMemoria: [...motores.entries()].map(([uf, m]) => ({ uf, desde: new Date(m.criadoEm).toISOString(), usadoEm: new Date(m.usadoEm).toISOString() })), limite: maxNaMemoria })
+      const mb = v => Math.round(v / 1048576), mem = process.memoryUsage()
+      return json(response, 200, { principal: ufPrincipal, disponiveis: disponiveis(), naMemoria: [...motores.entries()].map(([uf, m]) => ({ uf, desde: new Date(m.criadoEm).toISOString(), usadoEm: new Date(m.usadoEm).toISOString() })), limite: maxNaMemoria,
+        memoriaMB: { total: mb(mem.rss), heap: mb(mem.heapUsed), heapReservado: mb(mem.heapTotal), foraDoHeap: mb(mem.external + mem.arrayBuffers) } })
     }
     // vínculos: o imóvel do corpo diz o estado; o corpo é lido uma vez e repassado
     let corpo = null, ler = readBody

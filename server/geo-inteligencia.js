@@ -3292,9 +3292,9 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
   // crédito por município: o arquivo do SICOR ainda é só dos estados com a base; fora deles, vazio com aviso
   async function creditoNacional(cod) {
-    if (ufsComBase(carregar()).includes(ufDoCodigo(cod)?.sigla)) return fontes.credito(cod)
     const cr = await fontes.credito(cod).catch(e => { if ((e.statusCode || e.status) === 503) return null; throw e })
-    return cr?.safras?.length ? cr : { ...(cr || {}), safras: [], aviso: `O crédito rural por município (SICOR) ainda só foi carregado para ${ufsComBase(carregar()).join(', ') || 'o RS'} no Geomap.` }
+    if (cr?.safras?.length || (cr && ufDoCodigo(cod)?.sigla === 'RS')) return cr   // RS: lista vazia = sem custeio no período
+    return { ...(cr || {}), safras: [], aviso: 'O crédito rural por município (SICOR) ainda só foi carregado para o RS no Geomap.' }
   }
   async function fichaCompleta({ municipio, partes = [] }) {
     const b = carregar(), cod = codigoDe(b, municipio), nome = b.cab.municipios[cod]
@@ -3916,7 +3916,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       }
       if (parte === 'culturas') return json(response, 200, await fontes.culturas(cod), { 'Cache-Control': 'private, max-age=3600' })
       if (parte === 'embargos') return json(response, 200, await fontes.embargos(cod), { 'Cache-Control': 'private, max-age=1800' })
-      if (parte === 'credito') return json(response, 200, await fontes.credito(cod), { 'Cache-Control': 'private, max-age=3600' })
+      if (parte === 'credito') return json(response, 200, await creditoNacional(cod), { 'Cache-Control': 'private, max-age=3600' })
       if (parte === 'relevo' && relevoMun(cod)) {
         const rv = relevoMun(cod), pct = idx => Math.round(idx.reduce((s, i) => s + rv.classes[i].pct, 0) * 10) / 10
         const classes = [['plano', 'Plano', 3, [0]], ['suave', 'Suave ondulado', 8, [1]], ['ondulado', 'Ondulado', 20, [2, 3]], ['forte', 'Forte ondulado', 45, [4]], ['montanhoso', 'Montanhoso ou escarpado', null, [5]]]
