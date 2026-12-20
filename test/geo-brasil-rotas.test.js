@@ -14,7 +14,7 @@ const anos = [2021, 2022, 2023, 2024, 2025]
 const linhas = (area, t) => anos.map(() => [area, t])
 
 // base de imóveis só do RS (um município) + PAM fictícia de 4 municípios de 3 UFs + malha de MT com Sorriso
-async function montar({ fetchImpl } = {}) {
+async function montar({ fetchImpl, clienteIA = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'geo-br-')), geoDir = path.join(dir, 'geo'), malhas = path.join(dir, 'malhas')
   fs.mkdirSync(path.join(geoDir, 'brasil'), { recursive: true }); fs.mkdirSync(malhas)
   const g = JSON.stringify(quadrado(-54.3, -28.4, 0.02))
@@ -31,11 +31,12 @@ async function montar({ fetchImpl } = {}) {
     } })))
   fs.writeFileSync(path.join(malhas, 'MT.json'), JSON.stringify({ type: 'FeatureCollection', uf: 'MT', features: [{ type: 'Feature', geometry: quadrado(-55.9, -12.9, 0.5), properties: { code: '5107925', name: 'Sorriso', slug: 'sorriso' } }] }))
   const store = createStore({ dataDir: path.join(dir, 'dados') }); await store.migrate()
-  const geo = createGeoIntel({ dataDir: geoDir, store, domainError, malhasDir: malhas, fetchImpl: fetchImpl || (async () => { throw new Error('sem rede no teste') }) })
-  const chamar = async caminho => {
-    const url = new URL(caminho, 'http://localhost'), request = Readable.from([]); request.method = 'GET'
-    const res = { status: 0, headers: {}, body: null, raw: null, writeHead(s, h) { this.status = s; this.headers = h }, end(b) { this.raw = b } }
-    await geo.handle({ request, response: res, url, segments: url.pathname.split('/').filter(Boolean), json: (r, s, b) => { r.status = s; r.body = b }, readBody: async () => ({}) })
+  const geo = createGeoIntel({ dataDir: geoDir, store, domainError, malhasDir: malhas, clienteIA, fetchImpl: fetchImpl || (async () => { throw new Error('sem rede no teste') }) })
+  const chamar = async (caminho, metodo = 'GET', corpo = null) => {
+    const url = new URL(caminho, 'http://localhost'), request = Readable.from([]); request.method = metodo
+    const res = { status: 0, headers: {}, body: null, raw: null, partes: [], writableEnded: false, writableFinished: false, ouvintes: {},
+      writeHead(s, h) { this.status = s; this.headers = h }, write(t) { this.partes.push(t) }, end(b) { this.raw = b; this.writableEnded = this.writableFinished = true }, on(ev, f) { this.ouvintes[ev] = f } }
+    await geo.handle({ request, response: res, url, segments: url.pathname.split('/').filter(Boolean), json: (r, s, b) => { r.status = s; r.body = b }, readBody: async () => corpo || {} })
     return res
   }
   return { chamar }
@@ -108,4 +109,35 @@ test('embargos e chuva funcionam para município de outro estado (fonte nacional
   assert.ok(chamadas.some(u => /pamgia/.test(u) && /5107925/.test(decodeURIComponent(u))), 'consulta o IBAMA pelo código do município')
   // chuva precisa do limite: o de MT está na malha; a NASA está fora do ar no teste → erro da fonte, não "fora da base"
   await assert.rejects(chamar('/api/geo/municipio/5107925/chuva'), e => !/fora da base/i.test(e.message))
+})
+
+test('VAL: ranking do Brasil, ficha de outro estado e marcação de município de fora do RS (cliente falso)', async () => {
+  const pedidos = []
+  const cliente = { beta: { messages: { create: async req => {
+    pedidos.push(structuredClone(req))
+    if (pedidos.length === 1) return { stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 }, content: [
+      { type: 'tool_use', id: 't1', name: 'ranking_brasil', input: { uf: 'mt', limite: 5 } },
+      { type: 'tool_use', id: 't2', name: 'ranking_brasil', input: {} },
+      { type: 'tool_use', id: 't3', name: 'ficha_municipio', input: { municipio: 'Sorriso', partes: ['credito'] } },
+      { type: 'tool_use', id: 't4', name: 'ficha_municipio', input: { municipio: 'Bom Jesus' } }] }
+    return { stop_reason: 'end_turn', usage: { input_tokens: 20, output_tokens: 30 }, content: [{ type: 'text', text: 'Sorriso [[m:5107925]] lidera; Bom Jesus [[m:2201903]]; ignore [[m:9999999]].' }] }
+  } } } }
+  const { chamar } = await montar({ clienteIA: cliente })
+  const res = await chamar('/api/geo/ia', 'POST', { pergunta: 'Qual o município de maior potencial em Mato Grosso?' })
+  const eventos = res.partes.filter(p => p.startsWith('event:')).map(p => ({ tipo: p.match(/^event: (\w+)/)[1], dado: JSON.parse(p.match(/data: (.+)/)[1]) }))
+  assert.ok(pedidos[0].tools.some(t => t.name === 'ranking_brasil'), 'a ferramenta nacional vai para o modelo')
+  assert.match(pedidos[0].system.map?.(x => x.text).join('') || String(pedidos[0].system), /5\.570 municípios do Brasil/)
+  assert.ok(eventos.some(e => e.tipo === 'passo' && /municípios de MT/.test(e.dado.texto)))
+  const r = Object.fromEntries(pedidos[1].messages.at(-1).content.map(x => [x.tool_use_id, JSON.parse(x.content)]))
+  assert.deepEqual(r.t1.municipios.map(m => m.municipio), ['Sorriso'])
+  assert.equal(r.t1.estados, undefined, 'com UF, só os municípios dela')
+  assert.equal(r.t2.estados.length, 27); assert.equal(r.t2.estados[0].uf, 'MT'); assert.deepEqual(r.t2.ufsComBaseDeImoveis, ['RS'])
+  assert.equal(r.t3.foraDaBaseDeImoveis, true); assert.equal(r.t3.uf, 'MT')
+  assert.equal(r.t3.potencialIbge.safrinhaMilho2Ha, 500000)
+  assert.match(r.t3.credito.aviso || '', /RS/)
+  assert.match(r.t4.erro, /Bom Jesus - PI .*Bom Jesus - RS|Bom Jesus - RS .*Bom Jesus - PI/)
+  const fim = eventos.find(e => e.tipo === 'fim').dado
+  assert.equal(fim.referencias.m['5107925'].uf, 'MT')
+  assert.equal(fim.referencias.m['2201903'].municipio, 'Bom Jesus')
+  assert.doesNotMatch(fim.resposta, /9999999/, 'código que não existe sai do texto')
 })
