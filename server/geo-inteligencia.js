@@ -10,6 +10,7 @@ import zlib from 'node:zlib'
 import { promisify } from 'node:util'
 import { classificar, piorNivel, porte, modulosPorMunicipio, NIVEIS } from './geo-socioambiental.js'
 import { createFontesMunicipio, areaHa, pontoCentral } from './geo-municipio.js'
+import { carregarBrasil, resumoUFs, rankingMunicipios as rankingBrasil, acharMunicipio, ufDoCodigo, ufPorSigla } from './geo-brasil.js'
 import { municipalityMesh } from './malhas.js'
 import { createEmpresas, formatarCnpj, GRUPOS } from './geo-empresas.js'
 import { montarProspectos, filtrarProspectos, primeirosNomes, nomeProdutor } from './geo-prospeccao.js'
@@ -275,6 +276,10 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   // armazéns de empresas e cooperativas (CONAB), para a camada do mapa (scripts/geo-estrutura.mjs)
   const armazensPontos = (() => { try { return dataDir ? fs.readFileSync(path.join(dataDir, 'armazens-rs.json'), 'utf8') : null } catch { return null } })()
   const estruturaDe = cod => pre.estrutura?.itens?.[cod] || null
+  // conhecimento municipal do Brasil inteiro (IBGE PAM, data/geo/brasil): não depende da base de imóveis
+  let brasil
+  const brasilDe = () => (brasil === undefined ? (brasil = dataDir ? carregarBrasil(path.join(dataDir, 'brasil', 'pam-municipios.json.gz')) : null) : brasil)
+  const ufsComBase = b => [...new Set(Object.keys(b?.cab?.municipios || {}).map(c => ufDoCodigo(c)?.sigla).filter(Boolean))]
   const fontes = createFontesMunicipio({ fetchImpl, domainError, pre })
   // nomes ligados às áreas, de cadastros públicos (scripts/geo-nomes.mjs): responsáveis por embargos do IBAMA,
   // produtores com armazém próprio (CONAB) e empresas do agro (CNPJ da Receita)
@@ -494,9 +499,25 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
   // limite do município (malha do IBGE embarcada em data/malhas): área, centro e amostras de relevo
   async function geometriaMunicipio(cod) {
-    if (!malhasDir || !fs.existsSync(path.join(malhasDir, 'RS.json'))) return null   // sem a malha embarcada (testes): a ficha sai sem a área do município
-    const malha = await municipalityMesh('RS', { bundledDir: malhasDir, fetchImpl })
+    const uf = ufDoCodigo(cod)?.sigla
+    if (!uf || !malhasDir || !fs.existsSync(path.join(malhasDir, `${uf}.json`))) return null   // sem a malha embarcada (testes): a ficha sai sem a área do município
+    const malha = await municipalityMesh(uf, { bundledDir: malhasDir, fetchImpl })
     return malha.features.find(f => f.properties.code === cod)?.geometry || null
+  }
+  // Ficha de um município fora da base de imóveis: o que vale para o Brasil inteiro (área oficial, potencial de grãos
+  // do IBGE com a safrinha, culturas principais). Hectares do CAR, porte, socioambiental e produtores ficam para
+  // quando a base de imóveis do estado for carregada.
+  async function fichaNacional(x) {
+    const g = await geometriaMunicipio(x.codigoIbge).catch(() => null)
+    const br = brasilDe(), uf = ufDoCodigo(x.codigoIbge)
+    return {
+      codigoIbge: x.codigoIbge, municipio: x.municipio, uf: uf?.sigla || null, ufNome: uf?.nome || null, foraDaBase: true,
+      aviso: `A base de imóveis (CAR e SIGEF) de ${uf?.nome || 'este estado'} ainda não foi carregada no Geomap. A ficha traz o que vale para o Brasil todo: área oficial, potencial de grãos do IBGE, culturas, chuva, relevo e embargos.`,
+      territorio: { areaMunicipioHa: g ? Math.round(areaHa(g)) : null, lavouraVeraoIbgeHa: x.veraoHa },
+      potencial: { anoRecente: x.anoRecente, veraoHa: x.veraoHa, segundaSafraHa: x.segundaSafraHa, invernoHa: x.invernoHa, mediaT: x.mediaT, anoBomT: x.anoBomT, secaT: x.secaT, tHaMedia: x.tHaMedia, culturas: x.culturas, principais: x.principais, fonte: br?.fonte, referencia: br?.referencia },
+      producaoAnoBomT: x.anoBomT, producaoMediaT: x.mediaT, estrutura: estruturaDe(x.codigoIbge), fontesEstrutura: pre.estrutura?.fontes || null,
+      empresas: null, produtoresBase: null
+    }
   }
   let base = null, carregando = null
   const CELULA = 0.05   // grade de ~5 km para busca por janela do mapa
@@ -3762,11 +3783,44 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, max-age=86400' })
       return response.end(armazensPontos)
     }
+    // Brasil: as 27 UFs (/api/geo/brasil), os municípios de uma UF (/api/geo/brasil/MT) e o ranking (/api/geo/brasil/ranking?uf=&ordem=&limite=)
+    if (rota === 'brasil' && method === 'GET') {
+      const br = brasilDe(); if (!br) throw domainError('Dados municipais do Brasil não gerados (scripts/geo-brasil.mjs --pam).', 503)
+      const b = carregar(), comBase = ufsComBase(b), cache = { 'Cache-Control': 'private, max-age=3600' }
+      const cab = { fonte: br.fonte, data: br.data, referencia: br.referencia, ufsComBase: comBase }
+      if (!id) return json(response, 200, { ...cab, ufs: resumoUFs(br, { ufsComBase: comBase }) }, cache)
+      if (id === 'ranking') {
+        const q = url.searchParams, uf = q.get('uf') || null
+        if (uf && !ufPorSigla(uf)) throw domainError('UF inválida.')
+        return json(response, 200, { ...cab, uf: uf ? ufPorSigla(uf).sigla : null, itens: rankingBrasil(br, { uf, ordem: q.get('ordem') || 'mediaT', limite: Number(q.get('limite') || 30), minimoT: Number(q.get('minimoT') || 0) }) }, cache)
+      }
+      const uf = ufPorSigla(id); if (!uf) throw domainError('UF inválida.', 404)
+      return json(response, 200, { ...cab, uf: uf.sigla, nome: uf.nome, baseImoveis: comBase.includes(uf.sigla), itens: rankingBrasil(br, { uf: uf.sigla, limite: 6000 }) }, cache)
+    }
     // ficha do município: a parte local responde na hora; as de fora (culturas, chuva, relevo) vêm em rotas próprias
     if (rota === 'municipio' && method === 'GET' && id) {
       const b = carregar(), cod = codigoDe(b, id)
-      if (!b.cab.municipios[cod]) throw domainError('Município fora da base.', 404)
       const parte = segments[4] || ''
+      if (!b.cab.municipios[cod]) {
+        // fora da base de imóveis: a ficha nacional (qualquer município do Brasil, pelo código IBGE ou nome com UF)
+        const br = brasilDe(), x = br ? acharMunicipio(br, id) : null
+        if (x?.ambiguo) throw domainError(`Há mais de um município com esse nome: ${x.opcoes.map(o => `${o.municipio} (${o.uf})`).join(', ')}. Informe a UF.`, 422)
+        if (!x) throw domainError('Município não encontrado.', 404)
+        const c = x.codigoIbge
+        if (!parte) return json(response, 200, await fichaNacional(x))
+        if (parte === 'culturas') return json(response, 200, await fontes.culturas(c), { 'Cache-Control': 'private, max-age=3600' })
+        if (parte === 'embargos') return json(response, 200, await fontes.embargos(c), { 'Cache-Control': 'private, max-age=1800' })
+        if (parte === 'credito') {
+          const cr = await fontes.credito(c).catch(e => { if ((e.statusCode || e.status) === 503) return null; throw e })
+          return json(response, 200, cr?.safras?.length ? cr : { ...(cr || {}), safras: [], aviso: 'O crédito rural por município (SICOR) ainda só foi carregado para o RS no Geomap.' }, { 'Cache-Control': 'private, max-age=3600' })
+        }
+        if (parte === 'chuva' || parte === 'relevo') {
+          const g = await geometriaMunicipio(c).catch(() => null)
+          if (!g) throw domainError('Limite do município indisponível agora.', 503)
+          return json(response, 200, await fontes[parte](c, g), { 'Cache-Control': `private, max-age=${parte === 'relevo' ? 86400 : 1800}` })
+        }
+        throw domainError('Parte da ficha desconhecida.', 404)
+      }
       if (!parte) {
         const f = fichaMunicipio(cod), g = await geometriaMunicipio(cod).catch(() => null)
         const vinc = new Set(); for (const l of await vinculos()) { const r = b.porId.get(l.imovelId); if (r?.mun === cod) vinc.add(r.id) }
