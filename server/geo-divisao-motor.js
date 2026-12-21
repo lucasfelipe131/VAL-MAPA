@@ -5,11 +5,15 @@
 // O que vem da tela não é tomado como certo: áreas, "a conferir", área livre e cabeçalho do CAR são refeitos aqui, o
 // desenho SIGEF sai da base e a divisão a salvar é conferida contra o contorno do CAR de agora (peça fora do CAR ou peças
 // sobrepostas → 422, nada salvo). Mensagens técnicas (erros de recorte, falha da IA) vão para o log, nunca para a tela.
-import { createHash } from 'node:crypto'
+//
+// O contorno consertado, as parcelas SIGEF que cruzam, o rascunho e o MapBiomas das peças são contas pesadas que só
+// dependem da base: rodam numa worker thread (geo-divisao-tarefas.js), para um CAR de 30 mil vértices não segurar o
+// servidor por segundos. A proposta com matrículas a encaixar, os cortes e o salvar seguem aqui.
 import Anthropic from '@anthropic-ai/sdk'
-import { montarDivisao, pedidoOrdem, validarOrdem, createOrdenadorIA, aplicarCortes, ajustarCorte, areaHaGeom, recortar, tirar, unir, recortarNoContorno, tirarDoContorno, confrontantesDaPeca, impressaoDivisao, coordenadasDaCertidao, outroCartorio, cnsTexto, motivoParcelaFora, MOTIVO_PARCELA_FORA } from './geo-divisao.js'
+import { montarDivisao, pedidoOrdem, validarOrdem, createOrdenadorIA, aplicarCortes, ajustarCorte, areaHaGeom, recortar, tirar, unir, tirarDoContorno, confrontantesDaPeca, coordenadasDaCertidao, outroCartorio, cnsTexto, motivoParcelaFora, MOTIVO_PARCELA_FORA } from './geo-divisao.js'
+import { trabalhadorPadrao, partes, coordOk, geomOk, consertado, marca, mapaDoDesenho, MAPA_VAZIO } from './geo-divisao-tarefas.js'
 import { memoriaisCarHtml, memoriaisCarZip, memoriaisCarTxt } from './geo-memorial-car.js'
-import { usoMapBiomas, resumoAgricola, talhoesAgricultaveis, LAVOURA_MB, AGRICULTAVEL_MB } from './geo-mapbiomas.js'
+import { usoMapBiomas, resumoAgricola, talhoesAgricultaveis, AGRICULTAVEL_MB } from './geo-mapbiomas.js'
 import { perimetro, listaMatriculas } from './geo-exportar.js'
 import { repararPoligono } from './geo-qualidade.js'
 
@@ -28,30 +32,23 @@ const texto = (v, max = 300) => (v === undefined || v === null ? '' : String(v).
 const numero = v => { const t = texto(v), n = typeof v === 'number' ? v : Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t); return Number.isFinite(n) && n > 0 ? n : null }   // "1.234,5" → 1234,5
 const listaDe = v => (Array.isArray(v) ? v : typeof v === 'string' || typeof v === 'number' ? String(v).split(/\s*[;,]\s*/) : []).map(x => texto(x, 40)).filter(Boolean).slice(0, 20)
 const fmtHa = v => `${(Math.round(v * 100) / 100).toLocaleString('pt-BR')} ha`
-const marca = s => createHash('sha1').update(s).digest('hex').slice(0, 12)
 const nomeDe = p => listaMatriculas(p.matriculas) || 'peça sem número'
 const daLista = mats => { const t = listaMatriculas(mats); return `${t.startsWith('matrículas') ? 'das' : 'da'} ${t}` }   // "da matrícula 1", "das matrículas 1 e 2"
 const MOTIVO_RESTO = id => `Parte da parcela SIGEF ${id} que sobrou depois de separar as matrículas; a divisa interna não é certificada.`
 const soDig = v => String(v ?? '').replace(/\D/g, '').replace(/^0+/, '')
 const ehResto = p => /:resto$/.test(p.id)
-const partes = g => (g?.type === 'Polygon' ? [g.coordinates] : g?.type === 'MultiPolygon' ? g.coordinates : [])
-const coordOk = c => Array.isArray(c) && c.length >= 2 && Number.isFinite(c[0]) && Number.isFinite(c[1]) && Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90
-const anelOk = r => Array.isArray(r) && r.length >= 4 && r.every(coordOk)
-const geomOk = g => Boolean(g) && (g.type === 'Polygon' || g.type === 'MultiPolygon') && Array.isArray(g.coordinates) && partes(g).length > 0 && partes(g).every(p => Array.isArray(p) && p.length > 0 && p.every(anelOk))
 const limpa = g => ({ type: g.type, coordinates: g.coordinates })
 const ponto = p => (coordOk(p) ? [p[0], p[1]] : null)
 const mesmoCorte = (c, d) => Boolean(d) && [0, 1].every(i => Math.abs(c.a[i] - d.a[i]) < 1e-12 && Math.abs(c.b[i] - d.b[i]) < 1e-12)
 const caixa = g => { const c = [Infinity, Infinity, -Infinity, -Infinity]; for (const p of partes(g)) for (const [x, y] of p[0]) { if (x < c[0]) c[0] = x; if (y < c[1]) c[1] = y; if (x > c[2]) c[2] = x; if (y > c[3]) c[3] = y } return c }
 const cruzam = (a, b) => a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
-// desenho para medir e recortar: bordas que se cruzam consertadas; sem conserto, o próprio
-const consertado = g => { try { return repararPoligono(g).geometria || g } catch { return g } }
-// manchas do MapBiomas: blocos de talhoesAgricultaveis juntos num MultiPolygon; agricultável completo = as classes dele
-const juntar = ts => (ts.length ? { type: 'MultiPolygon', coordinates: ts.flatMap(t => t.geom.coordinates) } : null)
+// agricultável completo do MapBiomas = as classes dele
 const agricDe = classes => { const ps = classes.filter(c => AGRICULTAVEL_MB.includes(c.id)).flatMap(c => c.geom?.coordinates || []); return { geom: ps.length ? { type: 'MultiPolygon', coordinates: ps } : null, ...resumoAgricola(classes) } }
 
 // carregar/naJanela/contemPonto: base do motor; leitor: leitura de matrícula (status); usoDoDesenho(geom, areaHa): uso do
-// MapBiomas no formato do memorial; localDe(r): região e localidade do CAR para o memorial simples
-export function createMotorDivisao({ carregar, naJanela, contemPonto, store, domainError, leitor, clienteIA = null, rasterMB = null, usoDoDesenho = null, localDe = null, nomeArquivo = s => s, log = console, prazoOrdemIAms = 45000 }) {
+// MapBiomas no formato do memorial; localDe(r): região e localidade do CAR para o memorial simples; trabalho: quem roda
+// as contas pesadas (createTrabalhador; a worker do processo, se não vier)
+export function createMotorDivisao({ carregar, naJanela, contemPonto, store, domainError, leitor, clienteIA = null, rasterMB = null, usoDoDesenho = null, localDe = null, nomeArquivo = s => s, log = console, prazoOrdemIAms = 45000, trabalho = trabalhadorPadrao() }) {
   // a ordem pela IA usa o mesmo cliente da leitura (ou a chave do servidor, como o leitor); não conta no limite diário
   // (prazo: a ordem inteira, resposta em stream incluída, em 45 s e sem nova tentativa; depois disso, a proposta sai
   // pelas regras com AVISO_IA_FALHOU)
@@ -74,40 +71,37 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
     if (!car) throw domainError('Abra a partir de um imóvel do CAR.', 422)
     return car
   }
+  // contexto do CAR (guardado enquanto a base é a mesma; dois pedidos juntos esperam a mesma conta): o contorno (o texto
+  // da base, `txt`), o contorno consertado, as parcelas SIGEF que cruzam e a impressão do que a divisão usa da base (o
+  // contorno e cada parcela, com o desenho dela). O conserto e o recorte das parcelas rodam na worker (tarefa contexto).
   const contextos = new Map()
   function contexto(car) {
     const b = carregar(), guardado = contextos.get(car.id)
-    if (guardado?.base === b) return guardado
-    const txt = b.geom.get(car.id), bruto = txt ? JSON.parse(txt) : null
-    let geom = null
-    try { geom = geomOk(bruto) ? repararPoligono(bruto).geometria : null } catch (e) { registrar(car.id, e) }
-    const sigef = geom ? parcelasQueCruzam(b, car, geom) : []
-    // impressão do que a divisão usa da base: o contorno do CAR e cada parcela (com o desenho dela)
-    const ctx = { base: b, r: car, bruto, geom, sigef, impressao: impressaoDivisao(bruto, sigef.map(s => `${s.id}@${s.marca}`)) }
+    if (guardado?.base === b) return guardado.pronto
+    const item = { base: b, pronto: montarContexto(b, car) }
+    item.pronto.catch(() => { if (contextos.get(car.id) === item) contextos.delete(car.id) })   // falhou: a próxima refaz
     if (contextos.size >= 50) contextos.delete(contextos.keys().next().value)
-    contextos.set(car.id, ctx)
-    return ctx
+    contextos.set(car.id, item)
+    return item.pronto
   }
-  // as ligadas ao CAR na base e as outras da grade na caixa dele: entram as que cruzam o contorno com ≥ 1 ha ou ≥ 5% da
-  // parcela (a ligação da base aponta para um CAR só). Cada parcela é recortada contra o contorno do CAR só na caixa dela
-  // (recortarNoContorno): num CAR de 30 mil vértices, recortar o contorno inteiro contra cada parcela travava o servidor.
-  function parcelasQueCruzam(b, car, carGeom) {
+  // candidatas: as parcelas ligadas ao CAR na base e as outras da grade na caixa dele (a ligação da base aponta para um
+  // CAR só); a tarefa diz quais cruzam o contorno com ≥ 1 ha ou ≥ 5% da parcela. O desenho vai para a worker como texto:
+  // na base ele é um pedaço do Buffer do arquivo inteiro, que a worker receberia copiado todo
+  const textoDe = v => (v === undefined || v === null ? null : String(v))
+  async function montarContexto(b, car) {
+    const txt = textoDe(b.geom.get(car.id)) || null
     const ids = new Set([...(car.parcelas || []), ...naJanela(car.b, Infinity).itens.filter(x => x.f === 'SIGEF').map(x => x.id)])
-    const out = []
-    for (const id of ids) {
-      const x = b.porId.get(id), txt = x?.f === 'SIGEF' ? b.geom.get(id) : null
-      if (!txt) continue
-      const geom = JSON.parse(txt)
-      let area = 0, dentro = 0
-      try {
-        const g = consertado(geom)
-        area = areaHaGeom(g)
-        dentro = areaHaGeom(recortarNoContorno(g, carGeom))
-      } catch (e) { registrar(`${car.id}, parcela ${id}`, e); continue }
-      if (dentro > 0 && (dentro >= 1 || dentro >= 0.05 * area)) out.push({ id: x.parcela || x.id, registro: x, mats: x.mats || [], cns: x.cns || '', nome: x.nome || '', geom, marca: marca(txt) })
-    }
-    return out.sort((a, c) => String(a.id).localeCompare(String(c.id)))
+    const cand = [...ids].map(id => ({ x: b.porId.get(id), txt: textoDe(b.geom.get(id)) })).filter(c => c.x?.f === 'SIGEF' && c.txt)
+    const r = await trabalho.executar('contexto', { carTxt: txt, parcelas: cand.map(c => ({ id: c.x.parcela || c.x.id, txt: c.txt })) })
+    for (const f of r.falhas) registrar(f.parcela === undefined ? car.id : `${car.id}, parcela ${cand[f.parcela].x.id}`, f.mensagem)
+    const sigef = r.aceitas.map(({ i, marca }) => {
+      const { x, txt } = cand[i]
+      return { id: x.parcela || x.id, registro: x, mats: x.mats || [], cns: x.cns || '', nome: x.nome || '', geom: JSON.parse(txt), txt, marca }
+    }).sort((a, c) => String(a.id).localeCompare(String(c.id)))
+    return { base: b, r: car, txt, geom: r.geom, sigef, impressao: r.impressao }
   }
+  // o contorno como veio da base (só a proposta com matrículas a encaixar, que monta aqui, usa)
+  const brutoDe = ctx => (ctx.bruto ??= ctx.txt ? JSON.parse(ctx.txt) : null)
   // vizinho de um ponto, com a mesma escolha de confrontantesDe no motor (parcela SIGEF com nome, senão CAR, senão o que
   // houver), sem o próprio CAR, as parcelas dele, os CAR repetidos e as parcelas que entraram na divisão. É o `dentro` de
   // buscarPonto (mesma ordem), mas os próprios saem antes de abrir o desenho e cada desenho é aberto uma vez só: num CAR
@@ -171,10 +165,11 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
   }
 
   // --- montagem: regras primeiro; com a IA ligada e matrículas a encaixar, a ordem dela e a montagem de novo --------
+  // (sem matrícula a encaixar a proposta é o rascunho; com elas, a montagem busca os vizinhos na base e roda aqui)
   async function dividir(ctx, pendentes) {
-    const car = { id: ctx.r.id, car: ctx.r.car, nome: ctx.r.nome, municipio: ctx.r.municipio, geom: ctx.bruto }
-    // sem pendentes os vizinhos dos pedaços não servem (só pedem a ordem): o rascunho não busca vizinho
-    const entrada = { car, sigef: ctx.sigef, pendentes, achar: pendentes.length ? acharDe(ctx) : null }
+    if (!pendentes.length) return rascunho(ctx)
+    const car = { id: ctx.r.id, car: ctx.r.car, nome: ctx.r.nome, municipio: ctx.r.municipio, geom: brutoDe(ctx) }
+    const entrada = { car, sigef: ctx.sigef, pendentes, achar: acharDe(ctx) }
     let d = montarDivisao({ ...entrada, ordem: null })
     const ids = new Set((d.ordem?.fragmentos || []).flatMap(f => f.ordem))
     if (ids.size && ordenador.disponivel) {
@@ -190,29 +185,41 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
     return d
   }
 
-  // rascunho com as parcelas SIGEF: depende só da base, fica guardado com o contexto do CAR (não é alterado depois)
-  const rascunho = async ctx => (ctx.rascunho ||= await dividir(ctx, []))
+  // rascunho com as parcelas SIGEF: depende só da base, monta na worker (tarefa rascunho) e fica guardado com o contexto
+  // do CAR (não é alterado depois; dois pedidos juntos esperam a mesma conta)
+  function rascunho(ctx) {
+    ctx.rascunho ||= trabalho.executar('rascunho', { car: { id: ctx.r.id, car: ctx.r.car, nome: ctx.r.nome, municipio: ctx.r.municipio }, carTxt: ctx.txt, sigef: ctx.sigef.map(s => ({ id: s.id, mats: s.mats, cns: s.cns, nome: s.nome, txt: s.txt })) })
+      .then(d => { if (d.erros?.length) registrar(ctx.r.id, d.erros.join(' | ')); return d }, e => { ctx.rascunho = null; throw e })
+    return ctx.rascunho
+  }
 
   // --- estado para a tela: a divisão sem os erros técnicos, com uso e manchas do MapBiomas por peça ------------------
+  // (guardados pelo desenho e pela área da peça; os que faltam saem juntos da worker, tarefa mapas, quando o raster é
+  // o de uma pasta; um raster sem pasta, injetado, conta aqui mesmo)
   const mapas = new Map()
-  function mapaDaPeca(p) {
-    let out = { uso: null, agricultavelGeom: null, lavouraGeom: null }
-    if (!comRaster() || !geomOk(p.geomNoCar)) return out
-    const chave = `${marca(JSON.stringify(p.geomNoCar))}|${p.areaNoCarHa}`
-    if (mapas.has(chave)) return mapas.get(chave)
-    try {
-      const areaHa = p.areaNoCarHa || null, u = usoMapBiomas(p.geomNoCar, rasterMB, { areaHa })
-      if (u) out = { uso: resumoAgricola(u.classes), agricultavelGeom: juntar(talhoesAgricultaveis(p.geomNoCar, rasterMB, { areaHa })), lavouraGeom: juntar(talhoesAgricultaveis(p.geomNoCar, rasterMB, { areaHa, classes: LAVOURA_MB, minHa: 0 })) }
-    } catch (e) { registrar(`peça ${p.id} (MapBiomas)`, e) }
-    if (mapas.size >= 300) mapas.delete(mapas.keys().next().value)
-    mapas.set(chave, out)
-    return out
+  async function mapasDasPecas(pecas) {
+    const chaves = pecas.map(p => (comRaster() && geomOk(p.geomNoCar) ? `${marca(JSON.stringify(p.geomNoCar))}|${p.areaNoCarHa}` : null))
+    const achados = new Map(), faltam = new Map()   // chave → mapa; chave → peça
+    for (const [i, k] of chaves.entries()) if (k && !achados.has(k) && !faltam.has(k)) { if (mapas.has(k)) achados.set(k, mapas.get(k)); else faltam.set(k, pecas[i]) }
+    if (faltam.size) {
+      const lista = [...faltam], pedido = lista.map(([, p]) => ({ geom: p.geomNoCar, areaHa: p.areaNoCarHa || null }))
+      const res = rasterMB.dir ? await trabalho.executar('mapas', { dir: rasterMB.dir, pecas: pedido })
+        : pedido.map(x => { try { return { ok: mapaDoDesenho(x.geom, x.areaHa, rasterMB) } } catch (e) { return { falha: e?.message || String(e) } } })
+      lista.forEach(([k, p], i) => {
+        if (res[i].falha) registrar(`peça ${p.id} (MapBiomas)`, res[i].falha)
+        const m = res[i].ok || MAPA_VAZIO
+        achados.set(k, m)
+        if (mapas.size >= 300) mapas.delete(mapas.keys().next().value)
+        mapas.set(k, m)
+      })
+    }
+    return chaves.map(k => (k ? achados.get(k) : MAPA_VAZIO))
   }
   async function estadoDe(ctx, divisao, salvo = null) {
-    const { erros, ...d } = divisao
+    const { erros, ...d } = divisao, pecas = d.pecas || [], [mps, leituras] = await Promise.all([mapasDasPecas(pecas), leiturasDe(ctx)])
     return {
-      divisao: { ...d, pecas: (d.pecas || []).map(p => ({ ...p, ...mapaDaPeca(p) })) }, salva: Boolean(salvo), salvaEm: salvo?.salvoEm || null,
-      baseMudou: Boolean(salvo) && salvo.impressao !== ctx.impressao, leituras: await leiturasDe(ctx), iaDisponivel: Boolean(leitor.status().disponivel)
+      divisao: { ...d, pecas: pecas.map((p, i) => ({ ...p, ...mps[i] })) }, salva: Boolean(salvo), salvaEm: salvo?.salvoEm || null,
+      baseMudou: Boolean(salvo) && salvo.impressao !== ctx.impressao, leituras, iaDisponivel: Boolean(leitor.status().disponivel)
     }
   }
   // só as divisões deste CAR (uma, normalmente): a tabela guarda os desenhos de todos os CAR divididos
@@ -457,19 +464,21 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
 
   // --- rotas --------------------------------------------------------------------------------------------------------
   return {
+    // no servidor, depois de carregar a base: abre a worker antes da primeira divisão
+    aquecer() { trabalho.aquecer?.() },
     // estado: a divisão salva; sem ela, o rascunho com as parcelas SIGEF
     async estado(id) {
-      const ctx = contexto(carDe(id)), salvo = await salvaDe(ctx.r.id)
+      const ctx = await contexto(carDe(id)), salvo = await salvaDe(ctx.r.id)
       return estadoDe(ctx, salvo ? salvo.divisao : await rascunho(ctx), salvo)
     },
     // proposta com as matrículas a encaixar (não salva)
     async propor(id, body) {
-      const ctx = contexto(carDe(id)), pendentes = await pendentesDe(body?.pendentes ?? [])
+      const ctx = await contexto(carDe(id)), pendentes = await pendentesDe(body?.pendentes ?? [])
       return estadoDe(ctx, await dividir(ctx, pendentes))
     },
     // cortes arrastados ({ fragmento, k, a, b }) e/ou ajuste pela área de um corte ({ fragmento, k })
     async cortes(id, body) {
-      const ctx = contexto(carDe(id)), d = divisaoDoCliente(body?.divisao, ctx)
+      const ctx = await contexto(carDe(id)), d = divisaoDoCliente(body?.divisao, ctx)
       const movidos = Array.isArray(body?.cortes) ? body.cortes : [], aj = body?.ajustar && typeof body.ajustar === 'object' ? body.ajustar : null
       const existe = (fi, k) => Number.isInteger(fi) && Number.isInteger(k) && k >= 0 && k < (d.fragmentos[fi]?.cortes.length ?? 0)
       for (const c of movidos) if (!existe(c?.fragmento, c?.k) || !ponto(c.a) || !ponto(c.b)) throw domainError('O corte enviado não é válido.', 422)
@@ -485,7 +494,7 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
     },
     // salva a divisão conferida no servidor (uma por CAR), com a impressão da base usada
     async salvar(id, body) {
-      const ctx = contexto(carDe(id)), d = divisaoDoCliente(body?.divisao, ctx)
+      const ctx = await contexto(carDe(id)), d = divisaoDoCliente(body?.divisao, ctx)
       await seguro(`${ctx.r.id} (salvar)`, async () => { await reconstruir(d, ctx); await conferirParcelas(d, ctx); conferirDesenhos(d, ctx); derivar(d, ctx) })
       const atual = await salvaDe(ctx.r.id)
       const registro = { carId: ctx.r.id, car: texto(ctx.r.car), divisao: { car: d.car, pecas: d.pecas, fragmentos: d.fragmentos, livre: d.livre, avisos: d.avisos, ordem: d.ordem }, impressao: ctx.impressao, salvoPor: '', salvoEm: new Date().toISOString() }
@@ -499,7 +508,7 @@ export function createMotorDivisao({ carregar, naJanela, contemPonto, store, dom
     },
     // memoriais da divisão salva (senão do rascunho do SIGEF): ?formato=html|zip|txt&estilo=simples|tecnico&saida=norte…
     async enviarMemorial(response, id, sp) {
-      const ctx = contexto(carDe(id)), salvo = await salvaDe(ctx.r.id)
+      const ctx = await contexto(carDe(id)), salvo = await salvaDe(ctx.r.id)
       const { erros, ...base } = salvo ? salvo.divisao : await rascunho(ctx)
       const divisao = { ...base, avisos: [...(base.avisos || []), ...(salvo && salvo.impressao !== ctx.impressao ? [AVISO_BASE_MUDOU] : [])] }
       const formato = ['html', 'zip', 'txt'].includes(sp.get('formato')) ? sp.get('formato') : 'html'

@@ -75,7 +75,7 @@ export function createRasterMB(dir) {
     }
     return { px, cols, rows, x0: m.x0 + c0 * m.dx, y0: m.y0 - r0 * m.dy, dx: m.dx, dy: m.dy }
   }
-  return { disponivel: () => Boolean(abrir()), info: () => (abrir() ? { fonte: meta.fonte, ano: meta.ano, colecao: meta.colecao } : null), janela }
+  return { dir, disponivel: () => Boolean(abrir()), info: () => (abrir() ? { fonte: meta.fonte, ano: meta.ano, colecao: meta.colecao } : null), janela }   // dir: a worker da divisão abre o mesmo raster
 }
 
 // janela do raster que cobre o perímetro (null se não há desenho ou raster)

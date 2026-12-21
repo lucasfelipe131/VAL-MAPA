@@ -10,6 +10,7 @@ import { createGeoIntel } from '../server/geo-inteligencia.js'
 import { domainError } from '../server/rules.js'
 import { CLASSES_MB } from '../server/geo-mapbiomas.js'
 import { areaHaGeom, recortar, unir, tirar, SISTEMA_ORDEM } from '../server/geo-divisao.js'
+import { createTrabalhador } from '../server/geo-divisao-tarefas.js'
 import { SISTEMA_MATRICULA } from '../server/geo-matricula.js'
 import { SISTEMA_PERIMETRO, paraSirgas } from '../server/geo-perimetro.js'
 import { paraUTM } from '../server/geo-exportar.js'
@@ -92,12 +93,12 @@ function iaFalsa() {
   return { cliente, modo, pedidos }
 }
 
-function preparar({ carA, prazoOrdemIAms } = {}, store = null, ia = iaFalsa()) {
+function preparar({ carA, prazoOrdemIAms, trabalhoDivisao } = {}, store = null, ia = iaFalsa()) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'geo-div-'))
   escreverBase(dir, { carA }); escreverRaster(dir)
   return (async () => {
     const st = store || createStore({ dataDir: path.join(dir, 'dados') }); if (!store) await st.migrate()
-    const geo = createGeoIntel({ dataDir: dir, store: st, domainError, clienteIA: ia.cliente, ...(prazoOrdemIAms ? { prazoOrdemIAms } : {}) })
+    const geo = createGeoIntel({ dataDir: dir, store: st, domainError, clienteIA: ia.cliente, ...(prazoOrdemIAms ? { prazoOrdemIAms } : {}), ...(trabalhoDivisao ? { trabalhoDivisao } : {}) })
     const chamar = async (metodo, caminho, corpo) => {
       const url = new URL(caminho, 'http://localhost'), request = Readable.from(corpo ? [Buffer.from(JSON.stringify(corpo))] : []); request.method = metodo
       const res = { status: 0, headers: {}, body: null, raw: null, writeHead(s, h) { this.status = s; this.headers = h }, end(b) { this.raw = b } }
@@ -147,6 +148,27 @@ test('GET de CAR: rascunho com a peça SIGEF e livre ≈ metade; pela parcela ab
   assert.equal(pelaParcela.body.divisao.car.id, 'CAR:A'); assert.deepEqual(pelaParcela.body.divisao.pecas.map(x => x.id), d.pecas.map(x => x.id))
   await assert.rejects(chamar('GET', '/api/geo/divisao/SIGEF%3ASOLTA'), erro422(/^Abra a partir de um imóvel do CAR\.$/))
   await assert.rejects(chamar('GET', '/api/geo/divisao/CAR%3ANADA'), e => e.statusCode === 404)
+})
+
+test('o contexto, o rascunho e o MapBiomas saem da worker (uma conta para dois pedidos juntos); sem a worker, a mesma divisão', async () => {
+  const contar = t => { const n = {}; return { n, executar: (tarefa, dados) => { n[tarefa] = (n[tarefa] || 0) + 1; return t.executar(tarefa, dados) } } }
+  const worker = createTrabalhador(), pela = contar(worker), aqui = contar(createTrabalhador({ usarWorker: false }))
+  try {
+    const w = await preparar({ trabalhoDivisao: pela }), a = await preparar({ trabalhoDivisao: aqui })
+    // pelo CAR e pela parcela, ao mesmo tempo: o mesmo CAR, contado uma vez
+    const [g1, g2] = await Promise.all([w.chamar('GET', '/api/geo/divisao/CAR%3AA'), w.chamar('GET', '/api/geo/divisao/SIGEF%3AP1')])
+    assert.deepEqual(g1.body, g2.body)
+    assert.equal(pela.n.contexto, 1); assert.equal(pela.n.rascunho, 1); assert.ok(pela.n.mapas >= 1)
+    assert.ok(g1.body.divisao.pecas[0].uso.mataHa > 50, 'o MapBiomas da worker chega à peça')
+    for (const id of ['CAR%3AA', 'CAR%3AF', 'CAR%3AL', 'CAR%3AS', 'CAR%3AX']) assert.deepEqual((await w.chamar('GET', `/api/geo/divisao/${id}`)).body, (await a.chamar('GET', `/api/geo/divisao/${id}`)).body, id)
+    // a proposta com matrículas (monta na linha principal, com os vizinhos da base) e salvar: o mesmo
+    const p = [await w.chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS), await a.chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS)]
+    assert.deepEqual(p[0].body, p[1].body)
+    const s = await Promise.all([w, a].map(x => x.chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: p[0].body.divisao })))
+    const semData = b => ({ ...b, salvaEm: null })
+    assert.equal(s[0].status, 200); assert.deepEqual(semData(s[0].body), semData(s[1].body))
+    assert.ok(aqui.n.contexto >= 5 && aqui.n.rascunho >= 5 && aqui.n.mapas >= 1)
+  } finally { await worker.fechar() }
 })
 
 test('SIGEF entra se cruzar o CAR com ≥ 1 ha ou ≥ 5% da parcela, ligada ou não ao CAR', async () => {
