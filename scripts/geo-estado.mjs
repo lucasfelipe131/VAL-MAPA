@@ -29,43 +29,53 @@ if (!uf || !['--baixar', '--montar'].includes(acao) || !pasta) {
 const iSaida = resto.indexOf('--saida'), dirBases = iSaida >= 0 && resto[iSaida + 1] ? path.resolve(resto[iSaida + 1]) : path.join(raiz, 'data', 'geo', 'estados')
 const sg = uf.sigla.toLowerCase()
 const FONTES = {
-  car: { base: 'https://geoserver.car.gov.br/geoserver/sicar/wfs', camada: `sicar:sicar_imoveis_${sg}`, filtro: null, ordem: 'cod_imovel' },
-  sigef: { base: 'https://geoportal.incra.gov.br/geoserver/ows', camada: 'geonode:sigef_geo', filtro: `uf_id=${uf.codigo}`, ordem: 'parcela_codigo' }
+  car: { base: 'https://geoserver.car.gov.br/geoserver/sicar/wfs', camada: `sicar:sicar_imoveis_${sg}`, campo: 'cod_municipio_ibge', ordem: 'cod_imovel' },
+  sigef: { base: 'https://geoportal.incra.gov.br/geoserver/ows', camada: 'geonode:sigef_geo', campo: 'municipio_id', ordem: 'parcela_codigo' }
 }
 const PAG = 1000, PARALELO = Number(process.env.GEO_PARALELO || 3)
 
 // ---------------------------------------------------------------------------------------------- baixar
+// Município por município: com o filtro do município a página sai em ~2 s; paginar o estado inteiro (startIndex alto)
+// faz o servidor reordenar tudo a cada página e chega a 40 s no fim do PR. Cada município fica marcado quando termina
+// (m-<código>.ok), e rodar de novo retoma de onde parou.
 if (acao === '--baixar') {
-  const url = (f, extra) => `${f.base}?service=WFS&version=2.0.0&request=GetFeature&typeNames=${f.camada}&srsName=EPSG:4326${f.filtro ? `&CQL_FILTER=${encodeURIComponent(f.filtro)}` : ''}${extra}`
+  const malha = JSON.parse(fs.readFileSync(path.join(raiz, 'data', 'malhas', `${uf.sigla}.json`), 'utf8'))
+  const cods = malha.features.map(f => String(f.properties.code)).sort()
+  const url = (f, cod, inicio) => `${f.base}?service=WFS&version=2.0.0&request=GetFeature&typeNames=${f.camada}&srsName=EPSG:4326&outputFormat=application/json&count=${PAG}&startIndex=${inicio}&sortBy=${f.ordem}&CQL_FILTER=${encodeURIComponent(`${f.campo}=${cod}`)}`
   async function pedir(u, tentativas = 8) {
     for (let t = 1; t <= tentativas; t++) {
       try {
         const r = await fetch(u, { headers: { 'User-Agent': 'VAL-Geomap/1.0 (base de imoveis por estado)' }, signal: AbortSignal.timeout(300000) })
         if (!r.ok) throw new Error(`HTTP ${r.status}`)
-        return await r.text()
+        const txt = await r.text(), j = JSON.parse(txt)
+        if (!Array.isArray(j.features)) throw new Error('resposta sem features')
+        return { txt, n: j.features.length }
       } catch (e) { console.log(`    tentativa ${t}: ${e.message}`); await new Promise(s => setTimeout(s, 5000 * t)) }
     }
     throw new Error(`falhou ${u}`)
   }
   for (const [nome, f] of Object.entries(FONTES)) {
     const dir = path.join(pasta, 'paginas', nome); fs.mkdirSync(dir, { recursive: true })
-    const total = Number((await pedir(url(f, '&resultType=hits'))).match(/numberMatched="(\d+)"/)?.[1] || 0)
-    const n = Math.ceil(total / PAG), feitas = new Set(fs.readdirSync(dir)), faltam = []
-    for (let k = 0; k < n; k++) if (!feitas.has(`p-${String(k).padStart(4, '0')}.json`)) faltam.push(k)
-    console.log(`${uf.sigla} ${nome}: ${total} registros, ${n} páginas, faltam ${faltam.length}`)
-    const t0 = Date.now(); let ok = 0
+    const feitos = new Set(fs.readdirSync(dir).filter(n => n.endsWith('.ok')).map(n => n.slice(2, -3)))
+    const faltam = cods.filter(c => !feitos.has(c))
+    console.log(`${uf.sigla} ${nome}: ${cods.length} municípios, faltam ${faltam.length}`)
+    const t0 = Date.now(); let ok = 0, registros = 0
     const trabalhador = async () => {
       while (faltam.length) {
-        const k = faltam.shift()
-        const txt = await pedir(url(f, `&outputFormat=application/json&count=${PAG}&startIndex=${k * PAG}&sortBy=${f.ordem}`))
-        if (!Array.isArray(JSON.parse(txt).features)) throw new Error('página sem features')
-        const arq = path.join(dir, `p-${String(k).padStart(4, '0')}.json`)
-        fs.writeFileSync(`${arq}.tmp`, txt); fs.renameSync(`${arq}.tmp`, arq)
-        if (++ok % 20 === 0) console.log(`  ${nome}: ${ok} páginas (${Math.round((Date.now() - t0) / 1000)} s)`)
+        const cod = faltam.shift()
+        for (let k = 0; ; k++) {
+          const { txt, n } = await pedir(url(f, cod, k * PAG))
+          const arq = path.join(dir, `m-${cod}-${String(k).padStart(3, '0')}.json`)
+          fs.writeFileSync(`${arq}.tmp`, txt); fs.renameSync(`${arq}.tmp`, arq)
+          registros += n
+          if (n < PAG) break
+        }
+        fs.writeFileSync(path.join(dir, `m-${cod}.ok`), '')
+        if (++ok % 25 === 0) console.log(`  ${nome}: ${ok}/${cods.length} municípios, ${registros} registros (${Math.round((Date.now() - t0) / 1000)} s)`)
       }
     }
     await Promise.all(Array.from({ length: PARALELO }, trabalhador))
-    fs.writeFileSync(path.join(pasta, `${nome}.json`), JSON.stringify({ total, baixadoEm: new Date().toISOString(), camada: f.camada, filtro: f.filtro }))
+    fs.writeFileSync(path.join(pasta, `${nome}.json`), JSON.stringify({ municipios: cods.length, baixadoEm: new Date().toISOString(), camada: f.camada, filtro: `${f.campo} por município` }))
   }
   console.log('fim')
 }
@@ -102,7 +112,7 @@ if (acao === '--montar') {
 
   const malha = JSON.parse(fs.readFileSync(path.join(raiz, 'data', 'malhas', `${uf.sigla}.json`), 'utf8'))
   const MUNICIPIOS = Object.fromEntries(malha.features.map(f => [String(f.properties.code), f.properties.name]))
-  const lerPaginas = nome => { const dir = path.join(pasta, 'paginas', nome); return fs.existsSync(dir) ? fs.readdirSync(dir).filter(n => /^p-\d+\.json$/.test(n)).sort().map(n => path.join(dir, n)) : [] }
+  const lerPaginas = nome => { const dir = path.join(pasta, 'paginas', nome); return fs.existsSync(dir) ? fs.readdirSync(dir).filter(n => /^(p-\d+|m-\d+-\d+)\.json$/.test(n)).sort().map(n => path.join(dir, n)) : [] }
 
   // CAR: sem os cancelados; um registro por código (as páginas podem repetir na borda)
   const t0 = Date.now(), cars = new Map(), sigs = new Map()
