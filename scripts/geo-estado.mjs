@@ -20,18 +20,19 @@ import { fileURLToPath } from 'node:url'
 import { ufPorSigla, resumoCultura } from '../server/geo-brasil.js'
 
 const raiz = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const [siglaArg, acao, pasta] = process.argv.slice(2)
+const [siglaArg, acao, pasta, ...resto] = process.argv.slice(2)
 const uf = ufPorSigla(siglaArg)
 if (!uf || !['--baixar', '--montar'].includes(acao) || !pasta) {
-  console.error('Uso: node scripts/geo-estado.mjs <UF> --baixar <pasta>  |  node scripts/geo-estado.mjs <UF> --montar <pasta>')
+  console.error('Uso: node scripts/geo-estado.mjs <UF> --baixar <pasta>  |  node scripts/geo-estado.mjs <UF> --montar <pasta> [--saida <pasta das bases>]')
   process.exit(1)
 }
+const iSaida = resto.indexOf('--saida'), dirBases = iSaida >= 0 && resto[iSaida + 1] ? path.resolve(resto[iSaida + 1]) : path.join(raiz, 'data', 'geo', 'estados')
 const sg = uf.sigla.toLowerCase()
 const FONTES = {
   car: { base: 'https://geoserver.car.gov.br/geoserver/sicar/wfs', camada: `sicar:sicar_imoveis_${sg}`, filtro: null, ordem: 'cod_imovel' },
   sigef: { base: 'https://geoportal.incra.gov.br/geoserver/ows', camada: 'geonode:sigef_geo', filtro: `uf_id=${uf.codigo}`, ordem: 'parcela_codigo' }
 }
-const PAG = 1000, PARALELO = 3
+const PAG = 1000, PARALELO = Number(process.env.GEO_PARALELO || 3)
 
 // ---------------------------------------------------------------------------------------------- baixar
 if (acao === '--baixar') {
@@ -113,7 +114,7 @@ if (acao === '--montar') {
       if (!p.cod_imovel || cars.has(p.cod_imovel)) continue
       if (/^CA/i.test(p.status_imovel || '') || /cancelad/i.test(p.condicao || '')) { cancelados++; continue }
       const g = geometria(f.geometry); if (!g) { semGeom++; continue }
-      cars.set(p.cod_imovel, { r: { id: `CAR:${p.cod_imovel}`, f: 'CAR', car: p.cod_imovel, a: num(p.area), ac: 0, st: p.condicao || '', mf: num(p.m_fiscal), tp: p.tipo_imovel || '', dc: dia(p.dat_criacao), mun: String(p.cod_municipio_ibge || '') }, g })
+      cars.set(p.cod_imovel, { r: { id: `CAR:${p.cod_imovel}`, f: 'CAR', car: p.cod_imovel, a: num(p.area), ac: 0, st: p.condicao || '', mf: num(p.m_fiscal), tp: p.tipo_imovel || '', dc: dia(p.dat_criacao), mun: String(p.cod_municipio_ibge || ''), c: pontoInterno(g) }, gs: JSON.stringify(g), b: bbox(g) })
     }
   }
   for (const arq of lerPaginas('sigef')) {
@@ -124,7 +125,7 @@ if (acao === '--montar') {
       if (/cancel/i.test(`${p.status || ''} ${p.situacao_informada || ''}`)) { sigCancel++; continue }
       const g = geometria(f.geometry); if (!g) { semGeom++; continue }
       const st = /^REGISTRADA$/i.test(p.situacao_informada || '') ? 'REGISTRADA' : (p.status || p.situacao_informada || '')
-      sigs.set(p.parcela_codigo, { r: { id: `SIGEF:${p.parcela_codigo}`, f: 'SIGEF', parcela: p.parcela_codigo, a: num(p.area_hectares), ac: 0, mat: String(p.registro_matricula || '').trim(), cns: String(p.registro_cns || '').trim(), nome: String(p.nome_area || '').trim(), st, incra: p.codigo_imovel || '', nat: p.natureza || '', dr: dia(p.data_registro), mun: String(p.municipio_id || '') }, g })
+      sigs.set(p.parcela_codigo, { r: { id: `SIGEF:${p.parcela_codigo}`, f: 'SIGEF', parcela: p.parcela_codigo, a: num(p.area_hectares), ac: 0, mat: String(p.registro_matricula || '').trim(), cns: String(p.registro_cns || '').trim(), nome: String(p.nome_area || '').trim(), st, incra: p.codigo_imovel || '', nat: p.natureza || '', dr: dia(p.data_registro), mun: String(p.municipio_id || ''), c: pontoInterno(g) }, gs: JSON.stringify(g), b: bbox(g) })
     }
   }
   console.log(`${uf.sigla}: ${cars.size} CAR (de ${lidosCar} lidos, ${cancelados} cancelados), ${sigs.size} parcelas SIGEF (de ${lidosSig}, ${sigCancel} canceladas), ${semGeom} sem geometria (${((Date.now() - t0) / 1000).toFixed(0)} s)`)
@@ -133,19 +134,18 @@ if (acao === '--montar') {
   // (uma parcela bem maior que o CAR é sobreposição parcial: fica solta e soma por conta própria)
   const CEL = 0.05, grade = new Map()
   for (const x of cars.values()) {
-    x.b = bbox(x.g)
     for (let i = Math.floor(x.b[0] / CEL); i <= Math.floor(x.b[2] / CEL); i++) for (let j = Math.floor(x.b[1] / CEL); j <= Math.floor(x.b[3] / CEL); j++) { const k = `${i}|${j}`; let l = grade.get(k); if (!l) grade.set(k, (l = [])); l.push(x) }
   }
   let ligadas = 0
   for (const s of sigs.values()) {
-    s.c = pontoInterno(s.g)
+    s.c = s.r.c
     const cand = grade.get(`${Math.floor(s.c[0] / CEL)}|${Math.floor(s.c[1] / CEL)}`) || []
     let melhor = null
     for (const x of cand) {
       const [o, sl, l, n] = x.b
       if (s.c[0] < o || s.c[0] > l || s.c[1] < sl || s.c[1] > n) continue
       if (s.r.a > (x.r.a || 0) * 1.15) continue
-      if (!dentro(s.c, x.g)) continue
+      if (!dentro(s.c, JSON.parse(x.gs))) continue
       if (!melhor || x.r.a < melhor.r.a) melhor = x
     }
     if (!melhor) continue
@@ -180,10 +180,11 @@ if (acao === '--montar') {
   }
 
   // gravação em partes: por município, até ~350 MB sem compressão (~70–90 MB comprimido)
-  const linhaDe = x => { const r = x.r; r.c ||= x.c || pontoInterno(x.g); r.b = (x.b || bbox(x.g)).map(r5); for (const k of Object.keys(r)) if (r[k] === '' || (r[k] === 0 && !['a', 'ac'].includes(k))) delete r[k]; return `${JSON.stringify(r)}\t${JSON.stringify(x.g)}` }
+  // a ordem dos campos segue a da base do RS (c e b por último)
+  const linhaDe = x => { const { c, ...r } = x.r; r.c = c; r.b = x.b.map(r5); for (const k of Object.keys(r)) if (r[k] === '' || (r[k] === 0 && !['a', 'ac'].includes(k))) delete r[k]; return `${JSON.stringify(r)}\t${x.gs}` }
   const porMun = new Map()
   for (const x of [...cars.values(), ...sigs.values()]) { if (!MUNICIPIOS[x.r.mun]) continue; if (!porMun.has(x.r.mun)) porMun.set(x.r.mun, []); porMun.get(x.r.mun).push(x) }
-  const dirSaida = path.join(raiz, 'data', 'geo', 'estados', uf.sigla)
+  const dirSaida = path.join(dirBases, uf.sigla)
   fs.mkdirSync(dirSaida, { recursive: true })
   for (const f of fs.readdirSync(dirSaida)) if (/^imoveis-.*\.ndjson\.gz$/.test(f)) fs.rmSync(path.join(dirSaida, f))
   const metaCar = JSON.parse(fs.readFileSync(path.join(pasta, 'car.json'), 'utf8')), metaSig = JSON.parse(fs.readFileSync(path.join(pasta, 'sigef.json'), 'utf8'))
