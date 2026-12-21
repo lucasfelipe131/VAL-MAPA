@@ -6,6 +6,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY server.js ./
 COPY server ./server
+COPY scripts ./scripts
 COPY database ./database
 COPY public ./public
 COPY data ./data

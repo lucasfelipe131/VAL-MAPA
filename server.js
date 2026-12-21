@@ -12,6 +12,8 @@ import {createGeoEstados} from './server/geo-estados.js'
 import {normalizeProducer,normalizeIntent,normalizeMarketRef,normalizeInteraction,scoreProducers,summarize,distanceKm,domainError,tonnesToSacas,commodityLabels,relationshipLabels,intentStatusLabels,interactionKinds,ufs} from './server/rules.js'
 
 const root=path.dirname(fileURLToPath(import.meta.url))   // funciona no Linux (Railway) e no Windows
+// Serviço construtor (GEO_MODO=construtor): monta as bases de imóveis por estado e envia ao bucket; não sobe o app.
+if(process.env.GEO_MODO==='construtor'){await import('./scripts/geo-estados-bucket.mjs');await new Promise(()=>{})}
 const port=Number(process.env.PORT||8080)
 const accessPassword=String(process.env.MAPA_ACCESS_PASSWORD||'')
 const sessionSecret=String(process.env.MAPA_SESSION_SECRET||'')||(accessPassword?createHmac('sha256','val-mapa').update(accessPassword).digest('hex'):'')
