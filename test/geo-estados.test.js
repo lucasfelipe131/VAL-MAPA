@@ -59,7 +59,7 @@ function base(dir, nome, cab, registros) {
 }
 const im = (id, mun, x, y, d, extra = {}) => [{ id, f: id.startsWith('CAR') ? 'CAR' : 'SIGEF', a: 400, st: 'Aguardando análise', mun, c: [x + d / 2, y + d / 2], b: [x, y, x + d, y + d], ...extra }, quad(x, y, d)]
 const zero = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-async function montar({ max = 1, clienteIA = null } = {}) {
+async function montar({ max = 1, clienteIA = null, comBucket = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'geo-uf-')), geoDir = path.join(dir, 'geo'), estDir = path.join(geoDir, 'estados')
   base(geoDir, 'imoveis-rs.ndjson.gz', { v: 1, geradoEm: '2026-12-01', regiao: 'RS teste', fontes: [], municipios: { 4318903: 'São Luiz Gonzaga' }, mercado: { 'São Luiz Gonzaga': { soja: [1000, 2.9, 1.8, 1, 0, 0, 0, 0, 0, 0], milho: zero, trigo: zero } }, contagem: { car: 1, sigef: 0 } },
     [im('CAR:RS-4318903-A', '4318903', -54.9, -28.4, 0.02)])
@@ -76,8 +76,9 @@ async function montar({ max = 1, clienteIA = null } = {}) {
   const pam = path.join(dir, 'pam.json.gz')
   fs.writeFileSync(pam, zlib.gzipSync(JSON.stringify({ fonte: 'teste', anos: [2025], municipios: { 5002704: { n: 'Campo Grande', c: {} }, 5003702: { n: 'Dourados', c: {} }, 4318903: { n: 'São Luiz Gonzaga', c: {} } } })))
   const principal = createGeoIntel({ dataDir: geoDir, store, domainError, malhasDir: null, clienteIA, arquivoBrasil: pam, ufsExtras: () => estados?.disponiveis() || [], outroEstado: (uf, o) => estados.outroEstado(uf, o), localizarUF: (lng, lat) => estados.ufDoPonto(lng, lat) })
-  estados = createGeoEstados({ principal, dirEstados: estDir, maxNaMemoria: max, limitesUF: LIMITES, log: m => logs.push(m),
-    criarMotor: uf => createGeoIntel({ dataDir: path.join(estDir, uf), store, domainError, uf, malhasDir: null, ufsExtras: () => estados.disponiveis() }) })
+  const extra = comBucket ? comBucket(dir) : {}
+  estados = createGeoEstados({ principal, dirEstados: estDir, maxNaMemoria: max, limitesUF: LIMITES, log: m => logs.push(m), ...extra,
+    criarMotor: (uf, d) => createGeoIntel({ dataDir: d, store, domainError, uf, malhasDir: null, ufsExtras: () => estados.disponiveis() }) })
   const chamar = async (caminho, metodo = 'GET', corpo = null) => {
     const url = new URL(caminho, 'http://localhost'), request = Readable.from([]); request.method = metodo
     const res = { status: 0, headers: {}, body: null, raw: null, partes: [], writableEnded: false, writableFinished: false, ouvintes: {},
@@ -85,7 +86,28 @@ async function montar({ max = 1, clienteIA = null } = {}) {
     await estados.handle({ request, response: res, url, segments: url.pathname.split('/').filter(Boolean), json: (r, s, b) => { r.status = s; r.body = b }, readBody: async () => corpo || {} })
     return res
   }
-  return { estados, chamar, logs }
+  return { estados, chamar, logs, dir }
+}
+
+// bucket de mentira: os objetos ficam num Map; baixarPara grava o arquivo e conta os downloads
+function bucketFalso() {
+  const objetos = new Map(), baixados = []
+  let fora = false
+  return {
+    objetos, baixados, derrubar: v => { fora = v },
+    async lerJson(k) { if (fora) throw new Error('bucket fora do ar'); const b = objetos.get(k); return b ? JSON.parse(b) : null },
+    async baixarPara(k, arq) { if (fora) throw new Error('bucket fora do ar'); if (!objetos.has(k)) throw new Error(`GET ${k} respondeu 404`); baixados.push(k); fs.writeFileSync(arq, objetos.get(k)) }
+  }
+}
+function publicar(b, uf, regiao, municipios, registros, geradoEm = '2026-12-21') {
+  const nome = `imoveis-${uf.toLowerCase()}-1.ndjson.gz`
+  const cab = { v: 1, geradoEm, regiao, uf, fontes: [], municipios, mercado: {}, contagem: { car: registros.length, sigef: 0 }, camadas: null }
+  const gz = zlib.gzipSync([JSON.stringify(cab), ...registros.map(([r, g]) => `${JSON.stringify(r)}\t${JSON.stringify(g)}`)].join('\n'))
+  b.objetos.set(`estados/${uf}/${nome}`, gz)
+  const ind = JSON.parse(b.objetos.get('estados/indice.json') || '{"v":1,"estados":{}}')
+  ind.estados[uf] = { geradoEm, car: registros.length, sigef: 0, municipios: Object.keys(municipios).length, arquivos: [{ nome, bytes: gz.length }], bytes: gz.length }
+  ind.atualizadoEm = new Date().toISOString()
+  b.objetos.set('estados/indice.json', JSON.stringify(ind))
 }
 
 test('carga por estado: panorama, ficha, janela e imóvel do MS vêm do motor do MS; RS segue no principal', async () => {
@@ -157,4 +179,56 @@ test('VAL no principal: consulta de município ou imóvel do MS roda no motor do
   assert.deepEqual(estados.naMemoria(), ['MS'])
   const fim = res.partes.filter(p => p.startsWith('event: fim')).map(p => JSON.parse(p.match(/data: (.+)/)[1]))[0]
   assert.deepEqual(Object.keys(fim.referencias.i).sort(), ['CAR:MS-5002704-B', 'CAR:RS-4318903-A', 'SIGEF:parcela-ms'])
+})
+
+test('bucket: estado do índice é baixado na primeira consulta, fica no disco e BA/MG aguardam memória', async () => {
+  const b = bucketFalso()
+  publicar(b, 'PR', 'Paraná (PR)', { 4113700: 'Londrina' }, [im('CAR:PR-4113700-L', '4113700', -51.2, -23.3, 0.02)])
+  publicar(b, 'BA', 'Bahia (BA)', { 2919553: 'Luís Eduardo Magalhães' }, [im('CAR:BA-2919553-Z', '2919553', -45.8, -12.1, 0.02)])
+  const { estados, chamar, logs, dir } = await montar({ max: 1, comBucket: d => ({ bucket: b, dirCache: path.join(d, 'cache'), semMemoria: ['BA', 'MG'] }) })
+  const est = (await chamar('/api/geo/estados')).body
+  assert.deepEqual(est.disponiveis, ['MS', 'PR', 'SC'], 'locais e do bucket juntos')
+  assert.deepEqual(est.aguardandoMemoria, ['BA'])
+  assert.equal(est.bucket.ligado, true); assert.equal(est.bucket.estados, 2)
+  assert.deepEqual(b.baixados, [], 'nada baixa antes da primeira consulta')
+  const pr = (await chamar('/api/geo/panorama?uf=PR')).body
+  assert.equal(pr.uf, 'PR'); assert.equal(pr.itens.find(x => x.municipio === 'Londrina').car, 1)
+  assert.deepEqual(b.baixados, ['estados/PR/imoveis-pr-1.ndjson.gz'])
+  assert.ok(fs.existsSync(path.join(dir, 'cache', 'PR', 'imoveis-pr-1.ndjson.gz')))
+  assert.ok(logs.some(l => /PR baixado do bucket/.test(l)))
+  // consultas em paralelo do mesmo estado esperam a mesma carga
+  const [j1, j2] = await Promise.all([chamar('/api/geo/imoveis?bbox=-51.25,-23.35,-51.15,-23.25&uf=PR'), chamar('/api/geo/municipio/4113700')])
+  assert.deepEqual(JSON.parse(j1.raw).features.map(x => x.properties.id), ['CAR:PR-4113700-L'])
+  assert.equal(j2.body.uf, 'PR')
+  // sai da memória (entra o MS) e volta sem baixar de novo: a cópia em disco serve
+  await chamar('/api/geo/panorama?uf=MS'); assert.deepEqual(estados.naMemoria(), ['MS'])
+  await chamar('/api/geo/panorama?uf=PR'); assert.deepEqual(estados.naMemoria(), ['PR'])
+  assert.equal(b.baixados.length, 1)
+  // BA está no bucket mas aguarda memória: fica com o principal, sem baixar
+  assert.equal((await chamar('/api/geo/panorama?uf=BA')).body.uf, 'RS')
+  assert.equal(b.baixados.length, 1)
+})
+
+test('bucket: base nova no índice troca a cópia; teto do disco apaga a mais velha; bucket fora do ar dá 503', async () => {
+  const b = bucketFalso()
+  publicar(b, 'PR', 'Paraná (PR)', { 4113700: 'Londrina' }, [im('CAR:PR-4113700-L', '4113700', -51.2, -23.3, 0.02)])
+  publicar(b, 'GO', 'Goiás (GO)', { 5208707: 'Goiânia' }, [im('CAR:GO-5208707-G', '5208707', -49.3, -16.7, 0.02)])
+  const { estados, chamar, logs, dir } = await montar({ max: 1, comBucket: d => ({ bucket: b, dirCache: path.join(d, 'cache'), cacheMaxMB: 0.0001, indiceACada: 0 }) })
+  await chamar('/api/geo/panorama?uf=PR')
+  // o PR ganha base nova no bucket: ao reler o índice ele sai da memória e é baixado de novo
+  publicar(b, 'PR', 'Paraná (PR)', { 4113700: 'Londrina' }, [im('CAR:PR-4113700-L', '4113700', -51.2, -23.3, 0.02), im('CAR:PR-4113700-M', '4113700', -51.1, -23.2, 0.02)], '2026-12-22')
+  await estados.lerIndice()
+  assert.deepEqual(estados.naMemoria(), [])
+  assert.equal((await chamar('/api/geo/panorama?uf=PR')).body.itens.find(x => x.municipio === 'Londrina').car, 2)
+  assert.equal(b.baixados.filter(k => k.includes('/PR/')).length, 2)
+  // o GO entra; com teto mínimo a cópia do PR (fora da memória) é apagada do disco
+  await chamar('/api/geo/panorama?uf=GO')
+  assert.ok(!fs.existsSync(path.join(dir, 'cache', 'PR')))
+  assert.ok(logs.some(l => /cópia de PR apagada/.test(l)))
+  // bucket fora do ar: o PR precisa ser baixado e não consegue
+  b.derrubar(true)
+  await assert.rejects(chamar('/api/geo/panorama?uf=PR'), e => e.statusCode === 503 && /Paraná|PR/.test(e.message))
+  assert.ok(!estados.naMemoria().includes('PR'), 'carga que falhou não fica presa na memória')
+  b.derrubar(false)
+  assert.equal((await chamar('/api/geo/panorama?uf=PR')).body.uf, 'PR', 'volta quando o bucket volta')
 })

@@ -9,6 +9,7 @@ import {parseImportFile} from './server/import.js'
 import {municipalityMesh} from './server/malhas.js'
 import {createGeoIntel} from './server/geo-inteligencia.js'
 import {createGeoEstados} from './server/geo-estados.js'
+import {configBucket,criarBucket} from './server/s3.js'
 import {normalizeProducer,normalizeIntent,normalizeMarketRef,normalizeInteraction,scoreProducers,summarize,distanceKm,domainError,tonnesToSacas,commodityLabels,relationshipLabels,intentStatusLabels,interactionKinds,ufs} from './server/rules.js'
 
 const root=path.dirname(fileURLToPath(import.meta.url))   // funciona no Linux (Railway) e no Windows
@@ -21,15 +22,18 @@ const sessionTtl=Number(process.env.MAPA_SESSION_TTL_SECONDS||43_200)
 const store=createStore({databaseUrl:process.env.DATABASE_URL||'',dataDir:path.join(root,'.data')})
 await store.migrate()
 // Motor geo (imóveis CAR/SIGEF, matrícula, nome, potencial por área). Base carregada sob demanda em /api/geo.
-// RS no motor principal; os outros estados com base própria (data/geo/estados/<UF>) entram sob demanda,
-// no máximo GEO_ESTADOS_NA_MEMORIA de cada vez (server/geo-estados.js).
+// RS no motor principal; os outros estados com base própria (data/geo/estados/<UF> ou o bucket, GEO_BUCKET_*) entram
+// sob demanda, no máximo GEO_ESTADOS_NA_MEMORIA de cada vez (server/geo-estados.js).
 const dirGeo=path.join(root,'data','geo'),dirEstados=path.join(dirGeo,'estados')
 let estados=null
 const geoPrincipal=createGeoIntel({dataDir:dirGeo,store,domainError,aquecer:true,ufsExtras:()=>estados?.disponiveis()||[],outroEstado:(uf,o)=>estados?.outroEstado(uf,o),localizarUF:(lng,lat)=>estados?.ufDoPonto(lng,lat)})
+const cfgBucket=configBucket()
 estados=createGeoEstados({
- principal:geoPrincipal,dirEstados,maxNaMemoria:Math.max(1,Number(process.env.GEO_ESTADOS_NA_MEMORIA||1)),
+ principal:geoPrincipal,dirEstados,
+ bucket:cfgBucket?criarBucket(cfgBucket):null,dirCache:process.env.GEO_ESTADOS_CACHE||path.join(root,'.data','estados-cache'),
+ cacheMaxMB:Number(process.env.GEO_ESTADOS_CACHE_MB||4096),semMemoria:String(process.env.GEO_ESTADOS_SEM_MEMORIA??'BA,MG').split(','),maxNaMemoria:Math.max(1,Number(process.env.GEO_ESTADOS_NA_MEMORIA||1)),
  limitesUF:(()=>{try{return JSON.parse(fs.readFileSync(path.join(root,'public','limites-uf.json'),'utf8'))}catch{return null}})(),
- criarMotor:uf=>createGeoIntel({dataDir:path.join(dirEstados,uf),store,domainError,uf,malhasDir:path.join(root,'data','malhas'),arquivoBrasil:path.join(dirGeo,'brasil','pam-municipios.json.gz'),embargosAoCarregar:true,ufsExtras:()=>estados.disponiveis()})
+ criarMotor:(uf,dir)=>createGeoIntel({dataDir:dir,store,domainError,uf,malhasDir:path.join(root,'data','malhas'),arquivoBrasil:path.join(dirGeo,'brasil','pam-municipios.json.gz'),embargosAoCarregar:true,ufsExtras:()=>estados.disponiveis()})
 })
 const geo=estados
 

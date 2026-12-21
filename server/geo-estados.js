@@ -9,6 +9,11 @@
 // De que estado é a consulta: ?uf=; o código IBGE do município (na rota ou em ?municipio=); o centro da janela
 // (?bbox=) ou o ponto (?lat=&lng=), pela divisa dos estados do IBGE; o código do CAR, que traz a UF (CAR:MS-…); nos
 // vínculos (POST), o primeiro imóvel. Parcela SIGEF pelo ID (não traz a UF): o principal e depois os carregados.
+//
+// Bucket (opcional): com GEO_BUCKET_* o servidor lê estados/indice.json (feito por scripts/geo-estados-bucket.mjs) e
+// cada estado dali é baixado para o cache em disco na primeira consulta (teto GEO_ESTADOS_CACHE_MB, sai a cópia usada
+// há mais tempo). Estados em GEO_ESTADOS_SEM_MEMORIA (padrão BA,MG, os maiores) ficam como "aguardando memória":
+// a base existe, mas o servidor não abre até ter memória para eles.
 import fs from 'node:fs'
 import path from 'node:path'
 import { ufDoCodigo, ufPorSigla } from './geo-brasil.js'
@@ -56,12 +61,14 @@ export function ufDaConsulta({ url, segments, corpo = null }, ufDoPonto = () => 
   return null
 }
 
-export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipal = 'RS', maxNaMemoria = 1, limitesUF = null, agora = () => Date.now(), log = console.log }) {
+export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipal = 'RS', maxNaMemoria = 1, limitesUF = null, agora = () => Date.now(), log = console.log,
+  bucket = null, dirCache = null, semMemoria = [], cacheMaxMB = 4096, indiceACada = 10 * 60000 }) {
   const ufDoPonto = criarLocalizadorUF(limitesUF)
   const motores = new Map()   // UF → { geo, criadoEm, usadoEm }
+  const aguardam = new Set(semMemoria.map(s => String(s).trim().toUpperCase()).filter(Boolean))
   let cacheDisp = null, cacheEm = 0
   // estados com base própria: pastas data/geo/estados/<UF> com algum imoveis*.ndjson.gz (lista refeita a cada minuto)
-  function disponiveis() {
+  function locais() {
     if (cacheDisp && agora() - cacheEm < 60000) return cacheDisp
     let ufs = []
     try {
@@ -71,34 +78,115 @@ export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipa
     cacheEm = agora()
     return (cacheDisp = ufs)
   }
-  function motor(uf) {
+  // estados no bucket (estados/indice.json, feito pelo construtor): relido a cada indiceACada; um estado que mudou
+  // sai da memória e é baixado de novo na próxima consulta
+  let indice = null, indiceEm = 0, lendoIndice = null
+  async function lerIndice() {
+    if (!bucket) return null
+    if (lendoIndice) return lendoIndice
+    lendoIndice = (async () => {
+      try {
+        const novo = await bucket.lerJson('estados/indice.json')
+        if (novo?.estados) {
+          for (const [uf, m] of motores) if (indice?.estados?.[uf] && novo.estados[uf]?.geradoEm !== indice.estados[uf].geradoEm && !locais().includes(uf)) { motores.delete(uf); log(`Carga por estado: ${uf} tem base nova no bucket`) }
+          indice = novo
+        }
+      } catch (e) { log(`Carga por estado: índice do bucket indisponível (${e.message.slice(0, 120)})`) }
+      indiceEm = agora(); lendoIndice = null
+      return indice
+    })()
+    return lendoIndice
+  }
+  const doBucket = () => {
+    if (bucket && agora() - indiceEm > indiceACada) lerIndice()
+    return Object.keys(indice?.estados || {}).map(u => u.toUpperCase()).filter(u => ufPorSigla(u) && u !== ufPrincipal)
+  }
+  const todos = () => [...new Set([...locais(), ...doBucket()])].sort()
+  const disponiveis = () => todos().filter(u => !aguardam.has(u))
+  const aguardandoMemoria = () => todos().filter(u => aguardam.has(u))
+
+  // pasta da base de um estado: a do repositório (data/geo/estados/<UF>) ou a cópia do bucket em dirCache/<UF>
+  const baixando = new Map()
+  const versaoDe = dir => { try { return fs.readFileSync(path.join(dir, '.versao'), 'utf8') } catch { return '' } }
+  async function pastaDe(uf) {
+    if (locais().includes(uf)) return path.join(dirEstados, uf)
+    const info = indice?.estados?.[uf]
+    if (!info || !bucket || !dirCache) throw new Error(`base de ${uf} indisponível`)
+    const dir = path.join(dirCache, uf), versao = `${info.geradoEm}|${info.arquivos.map(a => `${a.nome}:${a.bytes}`).join(',')}`
+    if (versaoDe(dir) === versao) { try { fs.utimesSync(path.join(dir, '.versao'), new Date(), new Date()) } catch {} return dir }
+    if (!baixando.has(uf)) {
+      baixando.set(uf, (async () => {
+        const t = agora()
+        abrirEspaco(info.bytes, uf)
+        fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true })
+        for (const a of info.arquivos) await bucket.baixarPara(`estados/${uf}/${a.nome}`, path.join(dir, a.nome))
+        fs.writeFileSync(path.join(dir, '.versao'), versao)
+        log(`Carga por estado: ${uf} baixado do bucket (${Math.round(info.bytes / 1048576)} MB em ${Math.round((agora() - t) / 1000)} s)`)
+        return dir
+      })().finally(() => baixando.delete(uf)))
+    }
+    return baixando.get(uf)
+  }
+  // o cache em disco tem teto (cacheMaxMB): sai a cópia usada há mais tempo que não está na memória
+  function abrirEspaco(bytes, uf) {
+    let copias = []
+    try {
+      copias = fs.readdirSync(dirCache, { withFileTypes: true }).filter(d => d.isDirectory() && d.name !== uf).map(d => {
+        const dir = path.join(dirCache, d.name)
+        let tam = 0; for (const n of fs.readdirSync(dir)) tam += fs.statSync(path.join(dir, n)).size
+        let uso = 0; try { uso = fs.statSync(path.join(dir, '.versao')).mtimeMs } catch {}
+        return { uf: d.name, dir, tam, uso }
+      })
+    } catch { return }
+    let total = copias.reduce((s, c) => s + c.tam, 0) + bytes
+    for (const c of copias.sort((a, b) => a.uso - b.uso)) {
+      if (total <= cacheMaxMB * 1048576) break
+      if (motores.has(c.uf) || baixando.has(c.uf)) continue
+      fs.rmSync(c.dir, { recursive: true, force: true }); total -= c.tam; log(`Carga por estado: cópia de ${c.uf} apagada do disco (teto do cache)`)
+    }
+  }
+
+  // motor de um estado (carga sob demanda; acima do limite, sai o que está há mais tempo sem uso). As consultas do
+  // estado esperam a mesma criação.
+  async function motor(uf) {
     let m = motores.get(uf)
     if (!m) {
       while (motores.size >= Math.max(1, maxNaMemoria)) {
         const [velho] = [...motores.entries()].sort((a, b) => a[1].usadoEm - b[1].usadoEm)[0]
         motores.delete(velho); log(`Carga por estado: ${velho} saiu da memória para entrar ${uf}`)
       }
-      m = { geo: criarMotor(uf), criadoEm: agora(), usadoEm: agora() }
-      motores.set(uf, m); log(`Carga por estado: carregando ${uf}`)
+      const p = pastaDe(uf).then(dir => { log(`Carga por estado: carregando ${uf}`); return criarMotor(uf, dir) })
+      m = { geo: null, pronto: p, criadoEm: agora(), usadoEm: agora() }
+      motores.set(uf, m)
+      p.then(g => { m.geo = g }, () => { if (motores.get(uf) === m) motores.delete(uf) })
     }
     m.usadoEm = agora()
-    return m.geo
+    return m.geo || m.pronto
   }
-  const motorPara = uf => (uf && uf !== ufPrincipal && disponiveis().includes(uf) ? motor(uf) : principal)
+  const motorPara = async uf => (uf && uf !== ufPrincipal && disponiveis().includes(uf) ? motor(uf) : principal)
 
   async function handle(ctx) {
     const { request, response, url, segments, json, readBody } = ctx
     const rota = segments[2] || ''
     if (rota === 'estados' && request.method === 'GET') {
       const mb = v => Math.round(v / 1048576), mem = process.memoryUsage()
-      return json(response, 200, { principal: ufPrincipal, disponiveis: disponiveis(), naMemoria: [...motores.entries()].map(([uf, m]) => ({ uf, desde: new Date(m.criadoEm).toISOString(), usadoEm: new Date(m.usadoEm).toISOString() })), limite: maxNaMemoria,
+      if (bucket && !indiceEm) await lerIndice()
+      return json(response, 200, { principal: ufPrincipal, disponiveis: disponiveis(), aguardandoMemoria: aguardandoMemoria(),
+        naMemoria: [...motores.entries()].map(([uf, m]) => ({ uf, desde: new Date(m.criadoEm).toISOString(), usadoEm: new Date(m.usadoEm).toISOString(), pronto: !!m.geo })), limite: maxNaMemoria,
+        bucket: bucket ? { ligado: true, estados: Object.keys(indice?.estados || {}).length, atualizadoEm: indice?.atualizadoEm || null } : { ligado: false },
         memoriaMB: { total: mb(mem.rss), heap: mb(mem.heapUsed), heapReservado: mb(mem.heapTotal), foraDoHeap: mb(mem.external + mem.arrayBuffers) } })
     }
     // vínculos: o imóvel do corpo diz o estado; o corpo é lido uma vez e repassado
     let corpo = null, ler = readBody
     if (rota === 'vinculos' && request.method === 'POST') { corpo = await readBody(request); ler = async () => corpo }
     const uf = ufDaConsulta({ url, segments, corpo }, ufDoPonto)
-    const alvo = motorPara(uf), ctxAlvo = { ...ctx, readBody: ler }
+    if (bucket && !indiceEm && uf) await lerIndice()
+    let alvo
+    try { alvo = await motorPara(uf) } catch (e) {
+      log(`Carga por estado: ${uf} não carregou (${e.message.slice(0, 160)})`)
+      throw Object.assign(new Error(`A base de imóveis de ${uf} não pôde ser carregada agora. Tente de novo em instantes.`), { statusCode: 503 })
+    }
+    const ctxAlvo = { ...ctx, readBody: ler }
     try {
       return await alvo.handle(ctxAlvo)
     } catch (e) {
@@ -106,6 +194,7 @@ export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipa
       const id = segments[3] ? decodeURIComponent(segments[3]) : ''
       if ((e.statusCode || e.status) === 404 && /^SIGEF:/.test(id) && alvo === principal) {
         for (const [, m] of motores) {
+          if (!m.geo) continue
           try { const r = await m.geo.handle(ctxAlvo); m.usadoEm = agora(); return r } catch (e2) { if ((e2.statusCode || e2.status) !== 404) throw e2 }
         }
       }
@@ -116,7 +205,9 @@ export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipa
   // na memória, para não carregar um estado inteiro atrás de uma marcação)
   async function outroEstado(uf, { soCarregado = false } = {}) {
     if (!disponiveis().includes(uf) || (soCarregado && !motores.has(uf))) return null
-    const g = motor(uf); await g.carregarAsync(); return g
+    if (soCarregado && !motores.get(uf)?.geo) return null
+    const g = await motor(uf); await g.carregarAsync(); return g
   }
-  return { handle, disponiveis, naMemoria: () => [...motores.keys()], motor, outroEstado, ufDoPonto, ufDaConsulta: ctx => ufDaConsulta(ctx, ufDoPonto) }
+  if (bucket) lerIndice()
+  return { handle, disponiveis, aguardandoMemoria, lerIndice, pastaDe, naMemoria: () => [...motores.keys()], motor, outroEstado, ufDoPonto, ufDaConsulta: ctx => ufDaConsulta(ctx, ufDoPonto) }
 }
