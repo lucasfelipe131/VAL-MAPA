@@ -227,7 +227,7 @@ test('bucket: base nova no índice troca a cópia; teto do disco apaga a mais ve
   assert.ok(logs.some(l => /cópia de PR apagada/.test(l)))
   // bucket fora do ar: o PR precisa ser baixado e não consegue
   b.derrubar(true)
-  await assert.rejects(chamar('/api/geo/panorama?uf=PR'), e => e.statusCode === 503 && /Paraná|PR/.test(e.message))
+  await assert.rejects(chamar('/api/geo/panorama?uf=PR'), e => e.statusCode === 503 && e.publico && /PR não pôde ser carregada/.test(e.message))
   assert.ok(!estados.naMemoria().includes('PR'), 'carga que falhou não fica presa na memória')
   b.derrubar(false)
   assert.equal((await chamar('/api/geo/panorama?uf=PR')).body.uf, 'PR', 'volta quando o bucket volta')

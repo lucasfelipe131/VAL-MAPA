@@ -184,7 +184,7 @@ export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipa
     let alvo
     try { alvo = await motorPara(uf) } catch (e) {
       log(`Carga por estado: ${uf} não carregou (${e.message.slice(0, 160)})`)
-      throw Object.assign(new Error(`A base de imóveis de ${uf} não pôde ser carregada agora. Tente de novo em instantes.`), { statusCode: 503 })
+      throw Object.assign(new Error(`A base de imóveis de ${uf} não pôde ser carregada agora. Tente de novo em instantes.`), { statusCode: 503, publico: true })
     }
     const ctxAlvo = { ...ctx, readBody: ler }
     try {

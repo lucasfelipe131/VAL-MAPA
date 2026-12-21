@@ -331,6 +331,6 @@ http.createServer(async(request,response)=>{
  }catch(error){
   const status=error.statusCode||500
   if(status>=500)console.error(error)
-  return json(response,status,{error:status>=500?'Erro interno no servidor.':error.message})
+  return json(response,status,{error:status>=500&&!error.publico?'Erro interno no servidor.':error.message})   // publico: aviso escrito para quem usa
  }
 }).listen(port,'0.0.0.0',()=>console.log(`VAL Geomap disponível na porta ${port} (armazenamento: ${store.mode}${accessPassword?', acesso protegido':', acesso aberto'})`))
