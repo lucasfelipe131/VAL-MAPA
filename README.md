@@ -106,10 +106,20 @@ Brasil inteiro:
 
 ### Carga por estado: imóveis de outros estados (`server/geo-estados.js`)
 
-O RS continua no motor principal, sempre na memória. Cada outro estado com base própria fica em
-`data/geo/estados/<UF>/` e ganha um motor só dele na primeira consulta daquele estado; quando passa do limite
-(`GEO_ESTADOS_NA_MEMORIA`, padrão 1), o estado usado há mais tempo sai da memória. Hoje: **MS** (piloto).
+O RS continua no motor principal, sempre na memória. Os outros estados ficam no **bucket do Railway**
+(`geomap-estados`, em `estados/<UF>/`, com o índice `estados/indice.json`) ou, em desenvolvimento, em
+`data/geo/estados/<UF>/`. Cada estado ganha um motor só dele na primeira consulta: o servidor baixa a base do bucket
+para o disco (`GEO_ESTADOS_CACHE`, padrão `.data/estados-cache`, teto `GEO_ESTADOS_CACHE_MB`, padrão 4096) e carrega;
+quando passa do limite (`GEO_ESTADOS_NA_MEMORIA`, padrão 1), o estado usado há mais tempo sai da memória.
 
+- **Bucket**: o servidor lê com as credenciais só de leitura (`GEO_BUCKET_ENDPOINT`, `GEO_BUCKET_NOME`,
+  `GEO_BUCKET_REGIAO`, `GEO_BUCKET_CHAVE`, `GEO_BUCKET_SEGREDO`, por referência ao bucket no Railway). O índice é
+  relido a cada 10 minutos; base nova de um estado troca a cópia na próxima consulta. Bucket fora do ar: o estado
+  responde 503 com aviso, o RS e o Brasil seguem normais.
+- **BA e MG aguardam memória** (`GEO_ESTADOS_SEM_MEMORIA`, padrão `BA,MG`): as bases ficam prontas no bucket, mas o
+  servidor não abre até ter memória para elas. Medido aqui: RS sozinho usa 1,4 GB de heap; RS + PR (745 mil imóveis)
+  3,0 GB, perto do teto de 4 GB do `npm start`. BA e MG têm quase o dobro do PR. Para abrir, suba o
+  `--max-old-space-size` (o serviço tem 24 GB) e esvazie `GEO_ESTADOS_SEM_MEMORIA`.
 - **De que estado é a consulta**: `?uf=`, o código IBGE do município, o centro da janela do mapa (`bbox`) ou o ponto
   (`lat`/`lng`) pela divisa do IBGE (`public/limites-uf.json`), o código do CAR (`CAR:MS-…`) ou o imóvel do vínculo.
   Parcela SIGEF pelo ID procura no RS e nos estados na memória. Brasil, VAL, carteira e cadastro ficam no principal.
@@ -117,22 +127,27 @@ O RS continua no motor principal, sempre na memória. Cada outro estado com base
   ficha do imóvel, ficha do município, produtores da base e busca de nome funcionam como no RS. A ficha diz o que a
   base do estado ainda não tem.
 - **VAL**: as ferramentas de imóveis com município, CAR ou ponto de um estado com base própria rodam no motor dele.
-- `GET /api/geo/estados`: estados com base, os que estão na memória e o limite.
+- `GET /api/geo/estados`: estados com base, os que aguardam memória, os que estão na memória, o limite e o bucket.
 - **O que a base de um estado novo ainda não tem** (o RS tem): área consolidada do CAR, camadas socioambientais
   (PRODES, terras indígenas, UCs; sem elas o imóvel aparece "sem alerta", e a tela avisa que isso não quer dizer
   livre), MapBiomas, relevo, solos, crédito por imóvel, empresas (CNPJ), armazéns, VTN e mercado de compra.
 - **Potencial com a safrinha** também por imóvel: o mercado do estado traz o milho de 1ª e de 2ª safra (PAM), e a
   safrinha soma sobre a lavoura de verão do imóvel (no RS nada muda: o arquivo não tem `milho2`).
 
-**Montar um estado** (MS levou ~15 min para baixar e ~1 min para montar):
+**Montar os estados** (serviço `geomap-construtor` no projeto VAL MAPA): é o mesmo app com `GEO_MODO=construtor` e as
+credenciais de gravação do bucket. Para cada UF baixa o CAR e o SIGEF município por município, monta, envia ao bucket
+e atualiza o índice; estado que já está no índice é pulado (`GEO_REFAZER=1` refaz todos, `GEO_REFAZER=PR,SC` só
+esses; `GEO_UFS` escolhe a lista). Quando termina, o serviço para sozinho; para atualizar as bases, faça um novo
+deploy dele com `GEO_REFAZER`. Tempo medido: PR em 9 min, SP em ~15 min.
+
+À mão (um estado, na sua máquina):
 
 ```bash
-node scripts/geo-estado.mjs MS --baixar <pasta>   # CAR (SICAR) e SIGEF (INCRA) da UF inteira; retoma o que faltar
-node scripts/geo-estado.mjs MS --montar <pasta>   # data/geo/estados/MS/imoveis-ms-N.ndjson.gz (partes < 95 MB)
+node scripts/geo-estado.mjs MS --baixar <pasta>                # CAR (SICAR) e SIGEF (INCRA), município por município; retoma
+node scripts/geo-estado.mjs MS --montar <pasta> [--saida <dir>]  # <dir>/MS/imoveis-ms-N.ndjson.gz (partes < 95 MB)
 ```
 
-Em ambiente com proxy (sessão em nuvem), rode o Node com `NODE_USE_ENV_PROXY=1`. Memória: cada estado na memória soma
-ao RS; antes de subir o limite ou carregar estados grandes (BA, MG, PR), confira a memória do serviço no Railway.
+Em ambiente com proxy (sessão em nuvem), rode o Node com `NODE_USE_ENV_PROXY=1`.
 
 ### Ficha do município (`/api/geo/municipio/:codigo`)
 

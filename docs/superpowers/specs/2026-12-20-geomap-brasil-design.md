@@ -53,8 +53,17 @@ base, empresas, raio, agentes) continua só no RS, e a tela diz isso.
 - Ainda não vêm na base de um estado novo: área consolidada, camadas socioambientais, MapBiomas, relevo, solos,
   crédito por imóvel, empresas, armazéns, VTN e mercado de compra (a tela e a VAL avisam).
 
-Próximos estados sugeridos: PR, MT, GO, SC, SP. Antes de subir o limite na memória ou carregar BA, MG e PR, conferir
-a memória do serviço no Railway.
+**Todos os estados (21/12/2026).** Decidido: bases no **bucket do Railway** (`geomap-estados`) e BA/MG prontas mas
+fechadas até haver memória.
+
+- `scripts/geo-estados-bucket.mjs` (serviço `geomap-construtor`, o app com `GEO_MODO=construtor`): monta cada UF dentro
+  do Railway e envia a `estados/<UF>/`, com o índice `estados/indice.json`. Credenciais de gravação só nesse serviço.
+- `server/s3.js`: cliente S3 sem dependências (assinatura V4). O val-mapa lê com as credenciais só de leitura.
+- `server/geo-estados.js`: estados do índice entram na lista; a base é baixada para o disco na primeira consulta
+  (teto do cache, sai a cópia mais velha), base nova troca a cópia, bucket fora do ar dá 503.
+  `GEO_ESTADOS_SEM_MEMORIA` (padrão `BA,MG`) deixa esses fora.
+- Memória medida: RS 1,4 GB de heap; RS + PR (745 mil imóveis) 3,0 GB, de 4 GB do `npm start`. Os outros estados
+  cabem (pelo número de CARs, o maior depois de BA e MG é o PR); BA e MG pedem subir o heap (o serviço tem teto de 24 GB).
 
 ### Caminhos que estavam na mesa
 
