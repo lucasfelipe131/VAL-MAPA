@@ -59,7 +59,14 @@ for (const uf of ufs) {
   try {
     const t0 = Date.now()
     estado.etapa = 'baixando'; log(`${uf}: baixando`)
-    await rodar([uf, '--baixar', pag])
+    // o download retoma pelo município (marcas m-<código>.ok): se o processo cair, tenta de novo de onde parou
+    for (let t = 1; ; t++) {
+      try { await rodar([uf, '--baixar', pag]); break } catch (e) {
+        if (t >= 6) throw e
+        log(`${uf}: download parou (${e.message.slice(0, 160)}); retomando, tentativa ${t + 1}`)
+        await new Promise(r => setTimeout(r, 30000 * t))
+      }
+    }
     estado.etapa = 'montando'; log(`${uf}: montando`)
     await rodar([uf, '--montar', pag, '--saida', saida], [`--max-old-space-size=${memoria}`])
     estado.etapa = 'enviando'
