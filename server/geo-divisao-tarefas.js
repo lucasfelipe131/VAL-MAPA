@@ -1,6 +1,6 @@
 // VAL Geomap — a parte pesada da divisão do CAR que não depende da base aberta: o contorno consertado, as parcelas SIGEF
-// que cruzam o contorno, o rascunho (montarDivisao sem matrículas a encaixar) e o MapBiomas de cada peça. Num CAR de 30
-// mil vértices isso leva uns 3 s de conta; numa worker thread (geo-divisao-worker.js) o servidor segue atendendo os
+// que cruzam o contorno, o rascunho (montarDivisao sem matrículas a encaixar), o MapBiomas de cada peça e a conferência da
+// divisão ao salvar. Num CAR de 30 mil vértices isso leva uns 3 s de conta; numa worker thread (geo-divisao-worker.js) o servidor segue atendendo os
 // outros pedidos enquanto isso. As tarefas recebem e devolvem só dados (os desenhos vão como o texto JSON da base; o
 // raster, pela pasta); o motor junta a base e o banco. Sem a worker (não abriu, caiu três vezes ou foi desligada), a
 // mesma tarefa roda aqui mesmo: o resultado é o mesmo.
@@ -9,13 +9,8 @@ import { Worker } from 'node:worker_threads'
 import { montarDivisao, areaHaGeom, recortarNoContorno, impressaoDivisao } from './geo-divisao.js'
 import { createRasterMB, usoMapBiomas, resumoAgricola, talhoesAgricultaveis, LAVOURA_MB } from './geo-mapbiomas.js'
 import { repararPoligono } from './geo-qualidade.js'
+import { conferirDivisao, consertado, geomOk } from './geo-divisao-conferir.js'
 
-export const partes = g => (g?.type === 'Polygon' ? [g.coordinates] : g?.type === 'MultiPolygon' ? g.coordinates : [])
-export const coordOk = c => Array.isArray(c) && c.length >= 2 && Number.isFinite(c[0]) && Number.isFinite(c[1]) && Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90
-const anelOk = r => Array.isArray(r) && r.length >= 4 && r.every(coordOk)
-export const geomOk = g => Boolean(g) && (g.type === 'Polygon' || g.type === 'MultiPolygon') && Array.isArray(g.coordinates) && partes(g).length > 0 && partes(g).every(p => Array.isArray(p) && p.length > 0 && p.every(anelOk))
-// desenho para medir e recortar: bordas que se cruzam consertadas; sem conserto, o próprio
-export const consertado = g => { try { return repararPoligono(g).geometria || g } catch { return g } }
 export const marca = s => createHash('sha1').update(s).digest('hex').slice(0, 12)
 const msg = e => e?.message || String(e)
 
@@ -58,6 +53,8 @@ export const TAREFAS = {
   rascunho({ car, carTxt, sigef = [] }) {
     return montarDivisao({ car: { ...car, geom: carTxt ? JSON.parse(carTxt) : null }, sigef: sigef.map(({ txt, ...s }) => ({ ...s, geom: JSON.parse(txt) })), pendentes: [], ordem: null, achar: null })
   },
+  // a divisão a salvar, refeita e conferida: { divisao, foraHa, falhas } ou { recusa, falhas }
+  conferir: conferirDivisao,
   // MapBiomas das peças ({ geom, areaHa }) com o raster da pasta `dir`: { ok } ou { falha } por peça
   mapas({ dir, pecas = [] }) {
     const raster = rasterDe(dir)

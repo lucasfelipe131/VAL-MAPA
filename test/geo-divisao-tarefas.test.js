@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { TAREFAS, createTrabalhador } from '../server/geo-divisao-tarefas.js'
+import { areaHaGeom } from '../server/geo-divisao.js'
 
 // CAR redondo de 20 mil vértices (~2 km de raio) e quatro parcelas SIGEF: duas dentro, uma que passa da borda e uma
 // longe (fica de fora)
@@ -80,4 +81,47 @@ test('tarefa que passa do prazo: falha com prazo, a worker é encerrada e a pró
     process.env.TESTE_WORKER_MUDA = '0'
     assert.equal(await t.executar('contexto', CONTEXTO), 'respondeu')
   } finally { delete process.env.TESTE_WORKER_MUDA; await t.fechar() }
+})
+
+// o que o motor manda para conferir uma divisão antes de salvar: a que veio da tela (o rascunho e uma peça desenhada na
+// parte livre), o contorno consertado, as parcelas (o desenho em texto), as peças inteiras do rascunho e as leituras
+const LIVRE_SUL = ret(CX - 0.004, CY - 0.015, CX + 0.004, CY - 0.009)
+function pedidoConferir(mudar = pecas => pecas) {
+  const r = TAREFAS.rascunho(RASCUNHO), { geom } = TAREFAS.contexto(CONTEXTO)
+  const desenhada = { id: 'mat:d', matriculas: ['2001'], cns: '', cartorio: '', nome: '', origem: 'desenhada', conferir: false, motivos: [], areaCertidaoHa: null, areaAlvoHa: null, geomMatricula: LIVRE_SUL, geomNoCar: LIVRE_SUL, areaMatriculaHa: 999, areaNoCarHa: 999, foraDoCarHa: 0 }
+  return { divisao: { car: null, pecas: mudar([...structuredClone(r.pecas), desenhada]), fragmentos: [], livre: null, avisos: [], ordem: null }, car: RASCUNHO.car, geom,
+    parcelas: PARCELAS.slice(0, 3).map(p => ({ id: p.id, mats: p.mats, txt: JSON.stringify(p.geom) })), inteiras: r.pecas, leituras: new Map() }
+}
+
+test('conferir na worker dá o mesmo que aqui (áreas, livre e parte fora refeitas), e a linha principal segue livre', async () => {
+  const t = createTrabalhador({ log: logFalso() })
+  try {
+    const w = await voltasDuranteA(() => t.executar('conferir', pedidoConferir())), aqui = TAREFAS.conferir(pedidoConferir())
+    assert.deepEqual(w.r, aqui)
+    assert.ok(w.voltas >= 2, `a linha principal rodou ${w.voltas} vezes`)
+    const { divisao: d, foraHa, falhas } = w.r, de = id => d.pecas.find(p => p.id === id)
+    assert.deepEqual(falhas, [])
+    assert.ok(Math.abs(de('mat:d').areaNoCarHa - areaHaGeom(LIVRE_SUL)) < 0.001 && de('mat:d').conferir, 'a área e o "a conferir" da tela não valem')
+    assert.equal(de('sigef:P1').foraDoCarHa, 0); assert.ok(de('sigef:P3').foraDoCarHa > 1, 'P3 passa da borda')
+    assert.equal(foraHa.P3, de('sigef:P3').foraDoCarHa); assert.equal(foraHa.P1, 0)
+    assert.equal(d.car.nome, 'Fazenda Redonda')
+    assert.ok(Math.abs(d.pecas.reduce((s, p) => s + p.areaNoCarHa, 0) + d.livre.areaHa - d.car.areaHa) < 0.01, 'as peças e a área livre fecham com o CAR')
+  } finally { await t.fechar() }
+})
+
+test('conferir: divisão recusada volta com o texto para a tela e o código, igual na worker e aqui; a parte de fora já medida não é medida de novo', async () => {
+  const t = createTrabalhador({ log: logFalso() })
+  try {
+    const fora = pecas => pecas.map(p => (p.id === 'mat:d' ? { ...p, geomNoCar: ret(CX + 0.03, CY - 0.02, CX + 0.04, CY - 0.01) } : p))
+    const junto = pecas => [...pecas, { ...pecas.find(p => p.id === 'mat:d'), id: 'mat:e', matriculas: ['2002'] }]
+    const semP1 = pecas => pecas.filter(p => p.id !== 'sigef:P1')
+    for (const [mudar, texto] of [[fora, /^A matrícula 2001 passa .* ha para fora do contorno do CAR\. Refaça a divisão\.$/], [junto, /^A matrícula 2001 e a matrícula 2002 se sobrepõem em .* ha\. Refaça a divisão\.$/], [semP1, /^As parcelas do SIGEF deste CAR não podem sair da divisão\.$/]]) {
+      const w = await t.executar('conferir', pedidoConferir(mudar))
+      assert.match(w.recusa.mensagem, texto); assert.equal(w.recusa.statusCode, 422); assert.equal(w.divisao, undefined)
+      assert.deepEqual(w, TAREFAS.conferir(pedidoConferir(mudar)))
+    }
+    const medida = pedidoConferir()
+    medida.parcelas.find(p => p.id === 'P3').foraHa = 1.5
+    assert.equal((await t.executar('conferir', medida)).divisao.pecas.find(p => p.id === 'sigef:P3').foraDoCarHa, 1.5)
+  } finally { await t.fechar() }
 })
