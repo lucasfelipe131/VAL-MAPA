@@ -6,7 +6,17 @@
 //  · menu do clique direito (ou toque longo): o que tem aqui, ficha do município, rota, cadastro, coordenadas;
 //  · tour de boas-vindas e atalhos de teclado.
 const V = window.valMapa
-const I = { pan: null, porCodigo: new Map(), malha: null, feicoes: [], feiPorCod: new Map(), camada: null, porCamada: new Map(), metrica: 'potencial', panAtivo: true, quebras: [], cart: null, menu: null, sugAtiva: -1, sugItens: [], seq: 0 }
+const I = { pan: null, porCodigo: new Map(), malha: null, feicoes: [], feiPorCod: new Map(), camada: null, porCamada: new Map(), metrica: 'potencial', panAtivo: true, quebras: [], cart: null, menu: null, sugAtiva: -1, sugItens: [], seq: 0, uf: 'RS', ufsBase: ['RS'], brasil: null }
+// UFs do Brasil (código IBGE → sigla e nome). O panorama abre no estado escolhido ou no Brasil inteiro ('BR').
+const UFS_BR = { 11: ['RO', 'Rondônia'], 12: ['AC', 'Acre'], 13: ['AM', 'Amazonas'], 14: ['RR', 'Roraima'], 15: ['PA', 'Pará'], 16: ['AP', 'Amapá'], 17: ['TO', 'Tocantins'], 21: ['MA', 'Maranhão'], 22: ['PI', 'Piauí'], 23: ['CE', 'Ceará'], 24: ['RN', 'Rio Grande do Norte'], 25: ['PB', 'Paraíba'], 26: ['PE', 'Pernambuco'], 27: ['AL', 'Alagoas'], 28: ['SE', 'Sergipe'], 29: ['BA', 'Bahia'], 31: ['MG', 'Minas Gerais'], 32: ['ES', 'Espírito Santo'], 33: ['RJ', 'Rio de Janeiro'], 35: ['SP', 'São Paulo'], 41: ['PR', 'Paraná'], 42: ['SC', 'Santa Catarina'], 43: ['RS', 'Rio Grande do Sul'], 50: ['MS', 'Mato Grosso do Sul'], 51: ['MT', 'Mato Grosso'], 52: ['GO', 'Goiás'], 53: ['DF', 'Distrito Federal'] }
+const NOME_UF = Object.fromEntries(Object.values(UFS_BR)), ufDoCodigo = c => UFS_BR[String(c || '').slice(0, 2)]?.[0] || null
+const comBase = (uf = I.uf) => I.ufsBase.includes(uf)
+const rotuloPanorama = () => (I.uf === 'BR' ? 'Panorama do Brasil' : `Panorama ${I.uf === 'RS' ? 'do RS' : `· ${I.uf}`}`)
+// fora dos estados com a base de imóveis (e no Brasil inteiro) só existem o potencial do IBGE e a carteira
+const METRICAS_NACIONAIS = ['potencial', 'carteira']
+const METRICAS_ESTADO = () => ['potencial', 'carteira', ...(I.panCamadas ? ['alertas'] : [])]
+const metricaOk = k => (comBase() ? I.uf === 'RS' || METRICAS_ESTADO().includes(k) : METRICAS_NACIONAIS.includes(k))
+const mAtual = () => (metricaOk(I.metrica) ? I.metrica : 'potencial')
 const esc = s => (V ? V.esc(s) : String(s ?? ''))
 const fmt = (v, d = 0) => (v === null || v === undefined || v === '' ? '—' : Number(v).toLocaleString('pt-BR', { maximumFractionDigits: d }))
 const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
@@ -136,8 +146,16 @@ async function sugerir(texto) {
   const prods = (V.state.data?.producers || []).filter(p => { const h = norm(`${p.name} ${p.municipality} ${p.consultant || ''}`); return palavras.every(w => h.includes(w)) }).slice(0, 5)
   for (const p of prods) itens.push({ tipo: 'produtor', grupo: 'Produtores do VAL', ico: ICO.pessoa, titulo: p.name, sub: `${p.municipality}/${p.uf || ''}${p.areaHa ? ` · ${fmt(p.areaHa)} ha` : ''}`, id: p.id })
   // municípios (malha do IBGE)
-  const muns = I.feicoes.filter(f => { const s = f.slug; return s.startsWith(n) || palavras.every(w => s.split(' ').some(x => x.startsWith(w))) }).slice(0, 4)
-  for (const f of muns) { const d = I.porCodigo.get(f.code); itens.push({ tipo: 'municipio', grupo: 'Municípios', ico: ICO.cidade, titulo: f.name, sub: d ? `${abrev(d.potencialMediaT || d.potencialAnoBomT)} na safra média · ${fmt(d.car)} imóveis no CAR` : 'Rio Grande do Sul', code: f.code }) }
+  const muns = I.uf === 'BR' ? [] : I.feicoes.filter(f => { const s = f.slug; return s.startsWith(n) || palavras.every(w => s.split(' ').some(x => x.startsWith(w))) }).slice(0, 4)
+  for (const f of muns) { const d = I.porCodigo.get(f.code); itens.push({ tipo: 'municipio', grupo: 'Municípios', ico: ICO.cidade, titulo: f.name, sub: d ? `${abrev(d.potencialMediaT || d.potencialAnoBomT)} na safra média · ${d.foraDaBase ? `${I.uf}, potencial do IBGE` : `${fmt(d.car)} imóveis no CAR`}` : 'Rio Grande do Sul', code: f.code }) }
+  // municípios de outros estados (lista nacional do IBGE): abrem o panorama do estado e a ficha
+  if (muns.length < 4 && n.length >= 3 && I.brasil) {
+    I.munBR ||= V.api('/api/municipios').then(r => r.items).catch(() => [])
+    const todos = await I.munBR; if (id !== I.seq) return
+    const daqui = new Set(I.feicoes.map(f => f.code))
+    for (const m of todos.filter(m => !daqui.has(String(m.code)) && (m.slug.startsWith(n) || palavras.every(w => m.slug.split(' ').some(x => x.startsWith(w))))).slice(0, 4 - muns.length))
+      itens.push({ tipo: 'municipio', grupo: 'Municípios', ico: ICO.cidade, titulo: `${m.name} (${m.uf})`, sub: `${NOME_UF[m.uf] || m.uf} · potencial do IBGE e ficha do município`, code: String(m.code) })
+  }
   // matrícula: número com pouca letra
   if (!c && /\d/.test(texto) && texto.replace(/[^a-zA-Z]/g, '').length <= 3) {
     const mun = document.getElementById('geo-mun')?.value || ''
@@ -150,7 +168,8 @@ async function sugerir(texto) {
   mostrarSug(itens)
   if (!nomeNaBase) return
   try {
-    const r = await V.api(`/api/geo/nome?q=${encodeURIComponent(texto.trim())}&municipio=`)
+    // com o panorama num estado de base própria (fora do RS), a busca de nome vai na base daquele estado
+    const r = await V.api(`/api/geo/nome?q=${encodeURIComponent(texto.trim())}&municipio=${comBase() && I.uf !== 'RS' && I.uf !== 'BR' ? `&uf=${I.uf}` : ''}`)
     if (id !== I.seq || q.value.trim() !== texto.trim()) return
     const base = itens.filter(i => i.tipo !== 'carregando')
     const grupo = GRUPO_NOME, pontos = r.pontos || []
@@ -330,7 +349,7 @@ function desenharCamadas() {
       <b class="im-cam-tit">Mapa base</b>
       <div class="im-cam-bases">${BASES.map(b => `<button type="button" data-base="${esc(b.nome)}" class="${b.nome === atual.nome ? 'on' : ''}" style="--thumb:url('${b.thumb}')"><span>${b.rotulo}</span></button>`).join('')}</div>
       <b class="im-cam-tit">Camadas do Geomap</b>
-      ${chk('panorama', 'Panorama do RS', I.panAtivo, 'Municípios por potencial, alertas, carteira ou quem lidera a compra de grão (E)')}
+      ${chk('panorama', rotuloPanorama(), I.panAtivo, I.uf === 'BR' ? 'Estados pelo potencial de grãos do IBGE; toque num estado para ver os municípios (E)' : comBase() ? 'Municípios por potencial, alertas, carteira ou quem lidera a compra de grão (E)' : 'Municípios pelo potencial de grãos do IBGE, com a safrinha (E)')}
       ${chk('imoveis', 'Imóveis rurais', !!window.valGeo?.G.ativo, 'CAR e SIGEF, a partir do zoom 11 (I)')}
       ${chk('produtores', 'Produtores do VAL', map.hasLayer(V.state.layer), 'Cor pela prioridade, tamanho pelo volume')}
       ${chk('prospectos', 'Produtores da base', !!window.valPesquisa?.ativo(), 'Pessoas e empresas dos cadastros públicos, com filtros (R)')}
@@ -431,29 +450,12 @@ async function carregarPanorama() {
   I.metrica = METRICAS[ler('val-geomap-metrica')] ? ler('val-geomap-metrica') : 'potencial'
   I.mercModo = MODOS_MERC[ler('val-geomap-merc-modo')] ? ler('val-geomap-merc-modo') : 'lider'; I.mercEmpresa = ler('val-geomap-merc-empresa') || ''
   if (I.mercModo === 'fatia' && !I.mercEmpresa) I.mercModo = 'lider'
-  try {
-    I.malha = await V.loadMesh('RS')
-    I.feicoes = I.malha.features.map(f => ({ code: f.properties.code, name: f.properties.name, slug: f.properties.slug || norm(f.properties.name), feature: f, bbox: caixa(f.geometry) }))
-    I.feiPorCod = new Map(I.feicoes.map(f => [f.code, f]))
-  } catch (e) { console.warn('Panorama: malha indisponível', e); return }
-  try { const r = await V.api('/api/geo/panorama'); I.pan = r.itens; I.porCodigo = new Map(r.itens.map(x => [x.codigoIbge, x])) } catch (e) { console.warn('Panorama: dados indisponíveis', e); I.pan = [] }
+  // as 27 UFs com o potencial do IBGE e quais já têm a base de imóveis (sem os dados nacionais, só o RS)
+  try { I.brasil = await V.api('/api/geo/brasil'); I.ufsBase = I.brasil.ufsComBase?.length ? I.brasil.ufsComBase : ['RS'] } catch (e) { console.warn('Panorama: dados do Brasil indisponíveis', e); I.brasil = null }
+  const ufSalva = ler('val-geomap-pan-uf') || 'RS'
+  I.uf = I.brasil && (ufSalva === 'BR' || NOME_UF[ufSalva]) ? ufSalva : 'RS'
   if (!map.getPane('imPanorama')) { map.createPane('imPanorama'); map.getPane('imPanorama').style.zIndex = 330 }
-  // canvas em vez de SVG: 500 polígonos num quadro só, sem dezenas de camadas para a placa de vídeo pintar
-  I.camada = L.geoJSON(I.malha, {
-    pane: 'imPanorama',
-    renderer: L.canvas({ pane: 'imPanorama', padding: 0.3, tolerance: 2 }),
-    style: estiloPan,
-    onEachFeature: (f, layer) => {
-      I.porCamada.set(f.properties.code, layer)
-      layer.bindTooltip(() => dicaMunicipio(f.properties), { sticky: true, direction: 'top', offset: [0, -10], className: 'im-tip', opacity: 1 })
-      layer.on('mouseover', () => { if (map.getZoom() < 11) { layer.setStyle({ weight: 2.6, color: '#071b19', opacity: .9 }); layer.bringToFront() } })
-      layer.on('mouseout', () => layer.setStyle(estiloPan(f)))
-      layer.on('click', e => {
-        if (V.state.plan?.active) return   // planejando rota: o clique vai para o mapa (centro da visita)
-        L.DomEvent.stopPropagation(e); voarMunicipio(f.properties.code, { ficha: true })
-      })
-    }
-  })
+  if (!(await trocarUF(I.uf, { voar: false, inicial: true }))) { if (I.uf === 'RS' || !(await trocarUF('RS', { voar: false, inicial: true }))) return }
   let perto = map.getZoom() >= 11
   map.on('zoomend', () => {
     if (!I.camada) return
@@ -466,14 +468,75 @@ async function carregarPanorama() {
   // com uma ficha aberta, a legenda recolhe para não cobrir a ficha
   map.on('popupopen popupclose', e => { I.fichaAberta = e.type === 'popupopen'; if (I.legRecolhida == null && I.panAtivo) desenharLegenda() })
   const legenda = L.control({ position: 'bottomleft' })
-  legenda.onAdd = () => { const d = L.DomUtil.create('div', 'im-pan-leg'); L.DomEvent.disableClickPropagation(d); L.DomEvent.disableScrollPropagation(d); d.addEventListener('click', cliqueLegenda); d.addEventListener('submit', enviarLegenda); return d }
+  legenda.onAdd = () => { const d = L.DomUtil.create('div', 'im-pan-leg'); L.DomEvent.disableClickPropagation(d); L.DomEvent.disableScrollPropagation(d); d.addEventListener('click', cliqueLegenda); d.addEventListener('submit', enviarLegenda); d.addEventListener('change', mudarUFLegenda); return d }
   I.legenda = legenda
   panorama(I.panAtivo, { salvar: false })
-  if (I.metrica === 'mercado') carregarMercado(I.mercModo === 'fatia' ? I.mercEmpresa : '')
-  // sem produtores para enquadrar, o mapa abre no Brasil: voa até o RS
+  if (mAtual() === 'mercado') carregarMercado(I.mercModo === 'fatia' ? I.mercEmpresa : '')
+  // sem produtores para enquadrar, o mapa abre no Brasil: voa até o estado do panorama
   if (map.getZoom() < 6) map.flyToBounds(I.camada.getBounds(), { paddingTopLeft: L.point(innerWidth > 900 && !document.getElementById('view-map').classList.contains('painel-fechado') ? 390 : 20, 20), duration: 1.6 })
   if (ler('val-geomap-tour') !== '1') setTimeout(() => { if (V.state.view === 'map' && document.getElementById('modal').hidden) tour(0) }, 1400)
 }
+// Troca o panorama de estado (ou para o Brasil inteiro): carrega a malha e os números e refaz a camada.
+// Estado com a base de imóveis (RS): /api/geo/panorama, com todos os indicadores. Os outros: o potencial do IBGE
+// com a safrinha (/api/geo/brasil/:uf). Brasil: as 27 UFs (limites-uf.json), e o toque num estado abre os municípios.
+async function trocarUF(uf, { voar = true, inicial = false } = {}) {
+  const map = V.state.map, seq = (I.ufSeq = (I.ufSeq || 0) + 1)
+  try {
+    let malha, itens
+    if (uf === 'BR') {
+      I.malhaUF ||= await (await fetch('/limites-uf.json')).json()
+      malha = { type: 'FeatureCollection', features: I.malhaUF.features.map(f => ({ ...f, properties: { code: f.properties.uf, name: NOME_UF[f.properties.uf] || f.properties.uf, slug: `uf ${String(f.properties.uf).toLowerCase()}` } })) }
+      itens = (I.brasil?.ufs || []).map(u => ({ codigoIbge: u.uf, municipio: u.nome, potencialMediaT: u.mediaT, potencialAnoBomT: u.anoBomT, lavouraVeraoHa: u.veraoHa, segundaSafraHa: u.segundaSafraHa, invernoHa: u.invernoHa, municipios: u.municipios, baseImoveis: u.baseImoveis, ehUF: true }))
+    } else {
+      malha = await V.loadMesh(uf)
+      if (comBase(uf)) {
+        // estado com base própria fora do RS: o servidor carrega a base dele na primeira vez (pode levar um minuto)
+        const lento = uf !== 'RS' ? setTimeout(() => V.toast(`Carregando os imóveis de ${NOME_UF[uf] || uf} (na primeira vez leva até um minuto)…`), 2500) : null
+        try { const r = await V.api(uf === 'RS' ? '/api/geo/panorama' : `/api/geo/panorama?uf=${uf}`); itens = r.itens; I.panCamadas = uf === 'RS' || r.camadas !== false } finally { clearTimeout(lento) }
+      }
+      else itens = (await V.api(`/api/geo/brasil/${uf}`)).itens.map(m => ({ codigoIbge: m.codigoIbge, municipio: m.municipio, potencialMediaT: m.mediaT, potencialAnoBomT: m.anoBomT, lavouraVeraoHa: m.veraoHa, segundaSafraHa: m.segundaSafraHa, invernoHa: m.invernoHa, foraDaBase: true }))
+    }
+    if (seq !== I.ufSeq) return false
+    I.uf = uf; guardar('val-geomap-pan-uf', uf)
+    I.malha = malha
+    I.feicoes = malha.features.map(f => ({ code: f.properties.code, name: f.properties.name, slug: f.properties.slug || norm(f.properties.name), feature: f, bbox: caixa(f.geometry) }))
+    I.feiPorCod = new Map(I.feicoes.map(f => [f.code, f]))
+    I.pan = itens; I.porCodigo = new Map(itens.map(x => [x.codigoIbge, x]))
+    const visivel = !!I.camada && map.hasLayer(I.camada)
+    if (I.camada) map.removeLayer(I.camada)
+    I.porCamada.clear()
+    if (I.fmCod && !I.feiPorCod.has(I.fmCod)) fecharFichaMun()
+    // canvas em vez de SVG: centenas de polígonos num quadro só, sem dezenas de camadas para a placa de vídeo pintar
+    I.camada = L.geoJSON(I.malha, {
+      pane: 'imPanorama',
+      renderer: L.canvas({ pane: 'imPanorama', padding: 0.3, tolerance: 2 }),
+      style: estiloPan,
+      onEachFeature: (f, layer) => {
+        I.porCamada.set(f.properties.code, layer)
+        layer.bindTooltip(() => dicaMunicipio(f.properties), { sticky: true, direction: 'top', offset: [0, -10], className: 'im-tip', opacity: 1 })
+        layer.on('mouseover', () => { if (map.getZoom() < 11) { layer.setStyle({ weight: 2.6, color: '#071b19', opacity: .9 }); layer.bringToFront() } })
+        layer.on('mouseout', () => layer.setStyle(estiloPan(f)))
+        layer.on('click', e => {
+          if (V.state.plan?.active) return   // planejando rota: o clique vai para o mapa (centro da visita)
+          L.DomEvent.stopPropagation(e)
+          if (I.uf === 'BR') trocarUF(f.properties.code); else voarMunicipio(f.properties.code, { ficha: true })
+        })
+      }
+    })
+    if (!inicial) {
+      if (visivel || I.panAtivo) { pintar(); if (I.panAtivo) { I.camada.addTo(map); desenharLegenda() } }
+      if (mAtual() === 'mercado' && !I.merc && !I.mercCarregando) carregarMercado(I.mercModo === 'fatia' ? I.mercEmpresa : '')
+    }
+    if (voar) map.flyToBounds(I.camada.getBounds(), { paddingTopLeft: L.point(innerWidth > 900 && !painelFechado() ? 390 : 20, 20), paddingBottomRight: L.point(20, innerWidth > 900 ? 20 : 120), duration: 1.3 })
+    desenharCamadas()
+    return true
+  } catch (e) {
+    console.warn('Panorama: estado indisponível', uf, e)
+    if (!inicial) V.toast(`Panorama de ${NOME_UF[uf] || uf} indisponível agora: ${e.message}`, true)
+    return false
+  }
+}
+function mudarUFLegenda(e) { const s = e.target.closest('[data-pan-uf]'); if (s && s.value && s.value !== I.uf) trocarUF(s.value) }
 const caixa = g => {
   let o = 180, s = 90, l = -180, n = -90
   const passar = c => { for (const [x, y] of c) { if (x < o) o = x; if (x > l) l = x; if (y < s) s = y; if (y > n) n = y } }
@@ -491,8 +554,12 @@ function municipioNoPonto(lat, lng) {
 }
 // produtores do VAL por município (recalculado a cada desenho: o cadastro muda)
 function carteira() {
-  const m = new Map()
-  for (const p of V.state.data?.producers || []) { if (p.uf && p.uf !== 'RS') continue; const k = norm(p.municipality); m.set(k, (m.get(k) || 0) + 1) }
+  const m = new Map(), br = I.uf === 'BR'
+  for (const p of V.state.data?.producers || []) {
+    const uf = p.uf || 'RS'   // cadastro antigo sem UF: era do RS
+    const k = br ? `uf ${uf.toLowerCase()}` : uf === I.uf ? norm(p.municipality) : null
+    if (k) m.set(k, (m.get(k) || 0) + 1)
+  }
   return m
 }
 function dadosMunicipio(code) {
@@ -501,27 +568,29 @@ function dadosMunicipio(code) {
   return { ...(d || {}), municipio: d?.municipio || f.name, produtoresVal: I.cart?.get(f.slug) || 0, mercado: I.mercPor?.get(code) || null }
 }
 function quebras() {
-  const met = METRICAS[I.metrica]
-  if (I.metrica === 'mercado' && I.mercModo === 'lider') return []
+  const met = METRICAS[mAtual()]
+  if (mAtual() === 'mercado' && I.mercModo === 'lider') return []
   // fatia e concentração têm leitura própria: faixas fixas em vez dos quintis
-  if (I.metrica === 'mercado') return I.mercModo === 'fatia' ? [1, 5, 10, 20] : [1000, 1500, 2500, 4000]
+  if (mAtual() === 'mercado') return I.mercModo === 'fatia' ? [1, 5, 10, 20] : [1000, 1500, 2500, 4000]
   const vals = I.feicoes.map(f => met.valor(dadosMunicipio(f.code))).filter(v => v > 0).sort((a, b) => a - b)
   if (!vals.length) return []
   const q = p => vals[Math.min(vals.length - 1, Math.floor(p * vals.length))]
   return [...new Set([q(.2), q(.4), q(.6), q(.8)])]
 }
-function classe(v) { if (!(v > 0)) return -1; let i = 0; while (i < I.quebras.length && v > I.quebras[i]) i++; return Math.min(i, METRICAS[I.metrica].rampa.length - 1) }
+function classe(v) { if (!(v > 0)) return -1; let i = 0; while (i < I.quebras.length && v > I.quebras[i]) i++; return Math.min(i, METRICAS[mAtual()].rampa.length - 1) }
 function opacidade() { const z = V.state.map.getZoom(); return z <= 7 ? .72 : z <= 8 ? .64 : z <= 9 ? .52 : z <= 10 ? .34 : .06 }
 function estiloPan(f) {
   const d = dadosMunicipio(f.properties.code), z = V.state.map.getZoom()
   let cor, op = opacidade()
-  if (I.metrica === 'mercado' && I.mercModo === 'lider') { const e = d?.mercado?.lider?.empresa; cor = e ? I.mercCores?.get(e) || COR_OUTRA : SEM_DADO; if (!e) op *= .3 }
-  else { const c = classe(METRICAS[I.metrica].valor(d)); cor = c < 0 ? SEM_DADO : METRICAS[I.metrica].rampa[c]; if (c < 0) op *= .3 }
+  if (mAtual() === 'mercado' && I.mercModo === 'lider') { const e = d?.mercado?.lider?.empresa; cor = e ? I.mercCores?.get(e) || COR_OUTRA : SEM_DADO; if (!e) op *= .3 }
+  else { const c = classe(METRICAS[mAtual()].valor(d)); cor = c < 0 ? SEM_DADO : METRICAS[mAtual()].rampa[c]; if (c < 0) op *= .3 }
   return { color: z >= 11 ? '#071b19' : '#ffffff', weight: z >= 11 ? 1.6 : 1.25, opacity: z >= 11 ? .6 : .95, fillColor: cor, fillOpacity: op }
 }
 function dicaMunicipio(p) {
-  const d = dadosMunicipio(p.code), met = METRICAS[I.metrica], v = met.valor(d)
-  if (I.metrica === 'mercado') {
+  const d = dadosMunicipio(p.code), met = METRICAS[mAtual()], v = met.valor(d)
+  if (d?.ehUF) return `<b>${esc(p.name)}</b><span class="im-tip-v">Potencial na safra média: <b>${d.potencialMediaT ? esc(abrev(d.potencialMediaT)) : 'sem dado'}</b></span><span>Lavoura de verão ${fmt(d.lavouraVeraoHa)} ha${d.segundaSafraHa ? ` · safrinha ${fmt(d.segundaSafraHa)} ha` : ''}${d.invernoHa ? ` · trigo ${fmt(d.invernoHa)} ha` : ''}</span><span>${fmt(d.municipios)} municípios · ${d.baseImoveis ? 'base de imóveis completa' : 'base de imóveis ainda não carregada'}${d.produtoresVal ? ` · ${fmt(d.produtoresVal)} no VAL` : ''}</span><small>Toque para ver os municípios</small>`
+  if (d?.foraDaBase) return `<b>${esc(p.name)}</b><span class="im-tip-v">${esc(met.rotulo)}: <b>${v > 0 ? esc(met.texto(v)) : 'sem dado'}</b></span>${d.lavouraVeraoHa ? `<span>Lavoura de verão ${fmt(d.lavouraVeraoHa)} ha${d.segundaSafraHa ? ` · safrinha ${fmt(d.segundaSafraHa)} ha` : ''}</span>` : ''}${d?.produtoresVal ? `<span>${fmt(d.produtoresVal)} produtor${d.produtoresVal === 1 ? '' : 'es'} do VAL</span>` : ''}<small>Clique para abrir a ficha</small>`
+  if (mAtual() === 'mercado') {
     const m = d?.mercado, pc = x => `${fmt(x, x < 10 ? 1 : 0)}%`
     if (!m) return `<b>${esc(p.name)}</b><span>${I.mercCarregando || !I.merc ? 'Calculando o mercado…' : 'Sem grão estimado no município'}</span><small>Clique para abrir a ficha</small>`
     const foco = I.mercModo === 'fatia' && I.merc?.foco?.nome ? `<span class="im-tip-v">${esc(curtoEmpresa(I.merc.foco.nome))}: <b>${m.foco?.posicao ? `${pc(m.foco.pct)} · ${m.foco.posicao}ª` : 'não recebe'}</b></span>` : ''
@@ -542,7 +611,7 @@ function pintar() { I.cart = carteira(); I.quebras = quebras(); I.camada?.setSty
 // legenda: escala em faixa (cada cor com o intervalo no título); recolhe sozinha de perto (zoom 11+), onde o panorama some
 function desenharLegenda() {
   const d = document.querySelector('.im-pan-leg'); if (!d) return
-  const met = METRICAS[I.metrica], q = I.quebras
+  const met = METRICAS[mAtual()], q = I.quebras
   const cores = met.rampa.slice(0, q.length + 1)
   const faixa = cores.map((cor, i) => {
     const txt = i === 0 ? `até ${met.texto(q[0] ?? 0)}` : i === q.length ? `acima de ${met.texto(q[i - 1])}` : `${met.texto(q[i - 1])} a ${met.texto(q[i])}`
@@ -551,12 +620,16 @@ function desenharLegenda() {
   const n = I.feicoes.filter(f => met.valor(dadosMunicipio(f.code)) > 0).length
   const recolhida = I.legRecolhida ?? (V.state.map.getZoom() >= 11 || I.fichaAberta || innerWidth <= 900)
   d.classList.toggle('recolhida', recolhida)
-  d.innerHTML = `<div class="im-pan-cab"><button type="button" class="im-pan-titulo" data-pan-recolher aria-expanded="${!recolhida}" title="${recolhida ? 'Abrir a legenda' : 'Recolher a legenda'}"><b>Panorama do RS</b>${recolhida ? `<span>· ${esc(met.rotulo)}</span>` : ''}<svg class="geo-svg im-seta" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button type="button" data-pan-fechar title="Desligar o panorama (E)" aria-label="Desligar o panorama">${ICO.fechar}</button></div>
-    ${recolhida ? '' : `<div class="im-metricas" role="tablist" aria-label="Indicador do panorama">${Object.entries(METRICAS).map(([k, m]) => `<button type="button" role="tab" data-metrica="${k}" aria-selected="${k === I.metrica}">${m.rotulo}</button>`).join('')}</div>
-    ${I.metrica === 'mercado' ? legendaMercado(faixa, cores, q) : `<p class="im-pan-tit">${esc(met.titulo)}</p>
+  const opUF = I.brasil ? `<label class="im-pan-uf"><span>Estado</span><select data-pan-uf aria-label="Estado do panorama"><option value="BR"${I.uf === 'BR' ? ' selected' : ''}>Brasil (27 estados)</option>${Object.values(UFS_BR).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR')).map(([sg, nome]) => `<option value="${sg}"${sg === I.uf ? ' selected' : ''}>${esc(nome)}${comBase(sg) ? ' · base completa' : ''}</option>`).join('')}</select></label>` : ''
+  const unidade = I.uf === 'BR' ? 'estados' : 'municípios'
+  d.innerHTML = `<div class="im-pan-cab"><button type="button" class="im-pan-titulo" data-pan-recolher aria-expanded="${!recolhida}" title="${recolhida ? 'Abrir a legenda' : 'Recolher a legenda'}"><b>${esc(rotuloPanorama())}</b>${recolhida ? `<span>· ${esc(met.rotulo)}</span>` : ''}<svg class="geo-svg im-seta" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button type="button" data-pan-fechar title="Desligar o panorama (E)" aria-label="Desligar o panorama">${ICO.fechar}</button></div>
+    ${recolhida ? '' : `${opUF}<div class="im-metricas" role="tablist" aria-label="Indicador do panorama">${Object.entries(METRICAS).filter(([k]) => metricaOk(k)).map(([k, m]) => `<button type="button" role="tab" data-metrica="${k}" aria-selected="${k === mAtual()}">${m.rotulo}</button>`).join('')}</div>
+    ${mAtual() === 'mercado' ? legendaMercado(faixa, cores, q) : `<p class="im-pan-tit">${esc(met.titulo)}${!comBase() && mAtual() === 'potencial' ? ' (com a safrinha)' : ''}</p>
     <div class="im-escala" style="--n:${cores.length}">${faixa}</div>
     <div class="im-escala-rot" style="--n:${cores.length}">${q.map(v => `<span>${esc(met.curto(v))}</span>`).join('')}</div>
-    <div class="im-pan-rodape"><span class="im-faixa"><i style="background:${SEM_DADO};opacity:.45"></i>sem dado</span><small>${fmt(n)} de ${fmt(I.feicoes.length)} municípios · ${esc(met.fonte)}</small></div>`}`}`
+    <div class="im-pan-rodape"><span class="im-faixa"><i style="background:${SEM_DADO};opacity:.45"></i>sem dado</span><small>${fmt(n)} de ${fmt(I.feicoes.length)} ${unidade} · ${esc(met.fonte)}</small></div>
+    ${comBase() && I.uf !== 'RS' ? `<p class="im-merc-nota">Imóveis do CAR e do SIGEF de ${esc(NOME_UF[I.uf] || I.uf)} carregados. ${I.panCamadas ? '' : 'Triagem socioambiental (PRODES, terras indígenas, UCs) ainda não feita; '}armazém, terra e mercado ainda são só do RS.</p>` : ''}
+    ${!comBase() ? `<p class="im-merc-nota">${I.uf === 'BR' ? 'Toque num estado para ver os municípios.' : `A base de imóveis (CAR e SIGEF) de ${esc(NOME_UF[I.uf] || I.uf)} ainda não foi carregada: alertas, armazém, terra e mercado ficam para depois.`}</p>` : ''}`}`}`
 }
 // legenda do Mercado: o modo (líder, disputa, empresa), a empresa escolhida e, no modo líder, as cores das 8 que
 // lideram mais municípios (sempre com o nome: a cor sozinha não identifica a empresa)
@@ -597,12 +670,18 @@ function cliqueLegenda(e) {
     return
   }
   const b = e.target.closest('[data-metrica]')
-  if (b) { I.metrica = b.dataset.metrica; guardar('val-geomap-metrica', I.metrica); if (I.metrica === 'mercado' && !I.merc && !I.mercCarregando) carregarMercado(I.mercModo === 'fatia' ? I.mercEmpresa : ''); pintar(); desenharLegenda() }
+  if (b && !b.disabled) { I.metrica = b.dataset.metrica; guardar('val-geomap-metrica', I.metrica); if (I.metrica === 'mercado' && !I.merc && !I.mercCarregando) carregarMercado(I.mercModo === 'fatia' ? I.mercEmpresa : ''); pintar(); desenharLegenda() }
 }
 // voa até o município; com ficha, abre na hora o painel da direita (que carrega enquanto o mapa voa)
 const painelFechado = () => document.getElementById('view-map').classList.contains('painel-fechado')
 function voarMunicipio(code, { ficha = false } = {}) {
-  const map = V.state.map, layer = I.porCamada.get(code); if (!layer) return
+  if (I.uf === 'BR' && NOME_UF[code]) return trocarUF(code)
+  const map = V.state.map, layer = I.porCamada.get(code)
+  if (!layer) {   // município de outro estado (busca, resposta da VAL): troca o panorama de estado e voa
+    const uf = ufDoCodigo(code)
+    if (uf && uf !== I.uf && /^\d{7}$/.test(String(code)) && I.brasil) trocarUF(uf, { voar: false }).then(ok => { if (ok && I.porCamada.get(code)) voarMunicipio(code, { ficha }) })
+    return
+  }
   if (ficha) abrirFichaMun(code)
   const b = layer.getBounds(), largo = innerWidth > 900
   const pTL = L.point(largo && !painelFechado() ? 400 : 24, largo ? 84 : 70)
@@ -643,7 +722,7 @@ const MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'o
 const rotMes = k => { const [a, m] = String(k).split('-'); return `${MESES[Number(m) - 1]}/${a.slice(2)}` }
 const pct = (v, d = 0) => (v == null ? '—' : `${v > 0 ? '+' : ''}${fmt(v, d)}%`)
 const dataBr = s => (s ? String(s).slice(0, 10).split('-').reverse().join('/') : '')
-const produtoresDe = nome => (V.state.data?.producers || []).filter(p => (!p.uf || p.uf === 'RS') && norm(p.municipality) === norm(nome))
+const produtoresDe = nome => (V.state.data?.producers || []).filter(p => (p.uf || 'RS') === I.uf && norm(p.municipality) === norm(nome))
 
 function gavetaMun() {
   let el = document.getElementById('im-fm')
@@ -660,8 +739,10 @@ function gavetaMun() {
   return el
 }
 function abrirFichaMun(code) {
+  if (I.uf === 'BR' && NOME_UF[code]) return trocarUF(code)
   I.cart ||= carteira()
-  const d = dadosMunicipio(code); if (!d) return
+  const d = dadosMunicipio(code)
+  if (!d) { const uf = ufDoCodigo(code); if (uf && uf !== I.uf && I.brasil) trocarUF(uf, { voar: false }).then(ok => { if (ok && dadosMunicipio(code)) abrirFichaMun(code) }); return }
   const el = gavetaMun(), seq = (I.fmSeq = (I.fmSeq || 0) + 1)
   I.fmCod = code
   const det = document.getElementById('detail'); if (det && !det.hidden) det.hidden = true
@@ -687,16 +768,29 @@ function realcarMunicipio(code) {
 }
 const esqueleto = () => '<div class="im-fm-esq" aria-hidden="true"><i></i><i></i><i></i></div><span class="im-fm-carregando">Carregando…</span>'
 function htmlTopoMun(d) {
-  const prods = produtoresDe(d.municipio), pctCrit = d.car ? d.criticos / d.car * 100 : 0
-  return `
+  const prods = produtoresDe(d.municipio), pctCrit = d.car ? d.criticos / d.car * 100 : 0, fora = !!d.foraDaBase
+  const topo = `
     <header class="im-fm-topo">
-      <div><span>Município · RS · IBGE ${esc(d.codigoIbge || '')}</span><h2>${esc(d.municipio)}</h2></div>
+      <div><span>Município · ${esc(I.uf)} · IBGE ${esc(d.codigoIbge || '')}</span><h2>${esc(d.municipio)}</h2></div>
       <button type="button" class="im-fm-x" data-fm-fechar title="Fechar (Esc)" aria-label="Fechar a ficha do município">${ICO.fechar}</button>
     </header>
-    <nav class="im-fm-nav" aria-label="Seções da ficha">${SECOES.map(s => `<button type="button" data-fm-ir="${s.id}">${s.rotulo}</button>`).join('')}</nav>
+    <nav class="im-fm-nav" aria-label="Seções da ficha">${SECOES.map(s => `<button type="button" data-fm-ir="${s.id}">${s.rotulo}</button>`).join('')}</nav>`
+  const carteiraHtml = `<div class="im-fm-cart"><b>Carteira do VAL</b>${prods.length ? `<span>${prods.slice(0, 6).map(p => `<a href="#" data-detail="${esc(p.id)}">${esc(p.name)}</a>`).join(', ')}${prods.length > 6 ? ` e mais ${prods.length - 6}` : ''}</span>` : '<span>Nenhum produtor cadastrado aqui.</span>'}</div>`
+  // estado sem a base de imóveis: potencial do IBGE com a safrinha; o resto da ficha vem das fontes nacionais
+  if (fora) return `${topo}
     <div class="im-fm-kpis">
       <div><span>Potencial na safra média</span><b>${d.potencialMediaT ? abrev(d.potencialMediaT) : '—'}</b><small>${d.potencialAnoBomT ? `ano bom: ${abrev(d.potencialAnoBomT)}` : 'IBGE PAM'}</small></div>
-      <div><span>Lavoura de verão</span><b>${d.lavouraVeraoHa ? `${fmt(d.lavouraVeraoHa)} ha` : '—'}</b><small>soja + milho (IBGE)</small></div>
+      <div><span>Lavoura de verão</span><b>${d.lavouraVeraoHa ? `${fmt(d.lavouraVeraoHa)} ha` : '—'}</b><small>soja + milho 1ª safra (IBGE)</small></div>
+      <div><span>Safrinha e trigo</span><b>${fmt(d.segundaSafraHa || 0)} ha</b><small>milho 2ª safra${d.invernoHa ? ` · ${fmt(d.invernoHa)} ha de trigo` : ''}</small></div>
+      <div><span>Imóveis (CAR e SIGEF)</span><b>—</b><small>base de ${esc(NOME_UF[I.uf] || I.uf)} ainda não carregada</small></div>
+    </div>
+    ${carteiraHtml}
+    <div class="im-fm-val"><b>Perguntar à VAL sobre ${esc(d.municipio)}</b><div><button type="button" class="im-chip" data-m-val="potencial" title="Potencial de grãos, safrinha e culturas do IBGE">Potencial e culturas</button><button type="button" class="im-chip" data-m-val="vizinhos" title="Os municípios de maior potencial do estado">Maiores do estado</button></div></div>
+    ${SECOES.map(s => `<section class="im-fm-sec" id="fm-${s.id}" aria-busy="true"><h3>${s.titulo}</h3><div class="im-fm-corpo" data-fm-corpo="${s.id}">${esqueleto()}</div></section>`).join('')}`
+  return `${topo}
+    <div class="im-fm-kpis">
+      <div><span>Potencial na safra média</span><b>${d.potencialMediaT ? abrev(d.potencialMediaT) : '—'}</b><small>${d.potencialAnoBomT ? `ano bom: ${abrev(d.potencialAnoBomT)}` : 'IBGE PAM'}</small></div>
+      <div><span>Lavoura de verão</span><b>${d.lavouraVeraoHa ? `${fmt(d.lavouraVeraoHa)} ha` : '—'}</b><small>${I.uf === 'RS' ? 'soja + milho (IBGE)' : 'soja + milho 1ª safra (IBGE)'}</small></div>
       <div><span>Imóveis</span><b>${fmt(d.car)} no CAR</b><small>${fmt(d.sigef)} parcelas SIGEF${d.moduloFiscalHa ? ` · MF ${fmt(d.moduloFiscalHa)} ha` : ''}</small></div>
       <div class="${d.criticos ? 'risco' : ''}"><span>Alerta crítico</span><b>${fmt(d.criticos)}</b><small>${d.car ? `${fmt(pctCrit, pctCrit < 10 ? 1 : 0)}% dos imóveis do CAR` : '—'}${d.atencao ? ` · ${fmt(d.atencao)} em atenção` : ''}</small></div>
     </div>
@@ -704,9 +798,10 @@ function htmlTopoMun(d) {
     <div class="gf-acoes">
       <button type="button" class="btn small primary" data-m-imoveis>Ver imóveis no mapa</button>
       <button type="button" class="btn small" data-m-nomes>Buscar nomes aqui</button>
-      <button type="button" class="btn small ghost" data-m-rel>Relatório</button>
+      ${I.uf === 'RS' ? '<button type="button" class="btn small ghost" data-m-rel>Relatório</button>' : ''}
     </div>
-    <div class="im-fm-val"><b>Perguntar à VAL sobre ${esc(d.municipio)}</b><div>${ATALHOS_MUN.map(a => `<button type="button" class="im-chip" data-m-val="${a.id}" title="${esc(a.dica)}">${esc(a.rotulo)}</button>`).join('')}</div></div>
+    ${I.uf === 'RS' ? `<div class="im-fm-val"><b>Perguntar à VAL sobre ${esc(d.municipio)}</b><div>${ATALHOS_MUN.map(a => `<button type="button" class="im-chip" data-m-val="${a.id}" title="${esc(a.dica)}">${esc(a.rotulo)}</button>`).join('')}</div></div>`
+      : `<div class="im-fm-val"><b>Perguntar à VAL sobre ${esc(d.municipio)}</b><div><button type="button" class="im-chip" data-m-val="potencial" title="Potencial de grãos, safrinha e culturas do IBGE">Potencial e culturas</button><button type="button" class="im-chip" data-m-val="vizinhos" title="Os municípios de maior potencial do estado">Maiores do estado</button></div></div>`}
     ${SECOES.map(s => `<section class="im-fm-sec" id="fm-${s.id}" aria-busy="true"><h3>${s.titulo}</h3><div class="im-fm-corpo" data-fm-corpo="${s.id}">${esqueleto()}</div></section>`).join('')}`
 }
 async function carregarParteMun(code, parte, seq) {
@@ -723,6 +818,10 @@ async function carregarParteMun(code, parte, seq) {
   }
 }
 // atalhos da ficha do município: a pergunta pronta para a VAL (radar, mercado, pivôs, crédito, maiores)
+const ATALHOS_MUN_BR = [
+  { id: 'potencial', frase: (m, uf) => `potencial de grãos de ${m} (${uf}) com a safrinha e as culturas do IBGE` },
+  { id: 'vizinhos', frase: (m, uf) => `os 10 municípios de maior potencial de grãos em ${NOME_UF[uf] || uf}` }
+]
 const ATALHOS_MUN = [
   { id: 'radar', rotulo: 'Radar de oportunidades', dica: 'Quem visitar primeiro: nota com potencial, crédito vencendo, pivô e grão disputado', frase: m => `radar de oportunidades em ${m}` },
   { id: 'mercado', rotulo: 'Quem compra o grão', dica: 'Fatia de cada empresa no grão do município (modelo de gravidade)', frase: m => `quem domina o grão em ${m}` },
@@ -743,7 +842,7 @@ function cliqueFichaMun(e) {
   const emp = e.target.closest('[data-m-empresa]')
   if (emp) return window.valPesquisa?.abrirEmpresa(emp.dataset.mEmpresa)
   const at = e.target.closest('[data-m-val]')
-  if (at) { const a = ATALHOS_MUN.find(x => x.id === at.dataset.mVal); if (a && window.valPesquisa?.perguntar) { fecharFichaMun(); window.valPesquisa.perguntar(a.frase(d.municipio)) } return }
+  if (at) { const a = (d.foraDaBase || I.uf !== 'RS' ? ATALHOS_MUN_BR : ATALHOS_MUN).find(x => x.id === at.dataset.mVal); if (a && window.valPesquisa?.perguntar) { fecharFichaMun(); window.valPesquisa.perguntar(a.frase(d.municipio, I.uf)) } return }
   if (e.target.closest('[data-m-rel]')) return window.open(`/relatorio.html?municipio=${encodeURIComponent(d.municipio)}`, '_blank', 'noopener')
   if (e.target.closest('[data-m-imoveis]')) {
     window.valGeo.ligarCamada(true)
@@ -783,14 +882,31 @@ const PORTES = [
   { k: 'minifundio', rotulo: 'Minifúndio', sub: 'menos de 1 MF', cor: '#cfe9dc' }, { k: 'pequeno', rotulo: 'Pequeno', sub: '1 a 4 MF', cor: '#8fd0b2' },
   { k: 'medio', rotulo: 'Médio', sub: '4 a 15 MF', cor: '#3fae88' }, { k: 'grande', rotulo: 'Grande', sub: 'mais de 15 MF', cor: '#0e6b4f' }
 ]
+// município de estado sem a base de imóveis: área oficial, aviso e o potencial por cultura (IBGE, com a safrinha)
+function htmlHectaresNacional(r) {
+  const p = r.potencial || {}, cs = Object.values(p.culturas || {})
+  const safra = { verao: 'verão', segunda: '2ª safra', inverno: 'inverno' }
+  return `
+    <div class="im-fm-aviso"><b>Base de imóveis a caminho</b><span>${esc(r.aviso || '')}</span></div>
+    ${linhaFm('Área do município', r.territorio?.areaMunicipioHa ? `${fmt(r.territorio.areaMunicipioHa)} ha` : '—', 'limite oficial do IBGE')}
+    ${linhaFm('Lavoura de verão (IBGE)', `${fmt(p.veraoHa || 0)} ha`, 'soja + milho de 1ª safra: a terra de grão do município')}
+    ${p.segundaSafraHa ? linhaFm('Milho 2ª safra (safrinha)', `${fmt(p.segundaSafraHa)} ha`, `${fmt(p.veraoHa ? p.segundaSafraHa / p.veraoHa * 100 : 0, 0)}% da terra de verão colhe de novo`) : ''}
+    ${p.invernoHa ? linhaFm('Trigo (inverno)', `${fmt(p.invernoHa)} ha`, 'na mesma terra, depois do verão') : ''}
+    ${cs.length ? `<h4>Potencial de grãos por cultura${p.anoRecente ? ` · área de ${p.anoRecente}` : ''}</h4>
+    <div class="im-fm-rolar"><table class="im-fm-tab"><thead><tr><th>Cultura</th><th>Área (ha)</th><th>t/ha média</th><th>ano bom</th><th>seca</th><th>Safra média</th></tr></thead><tbody>${cs.map(c => `<tr><th scope="row">${esc(c.nome)}<small> · ${esc(safra[c.safra] || '')}</small></th><td>${fmt(c.areaHa)}</td><td>${fmt(c.tHaMedia, 2)}</td><td>${fmt(c.tHaAnoBom, 2)}</td><td>${fmt(c.tHaSeca, 2)}</td><td>${abrev(c.mediaT)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="im-fm-vazio">O IBGE não registra soja, milho nem trigo neste município.</p>'}
+    ${p.principais?.length ? `<p class="im-fm-lead">Principais lavouras pela área: ${p.principais.map(c => `${esc(c.nome)} (${fmt(c.areaHa)} ha)`).join(', ')}.</p>` : ''}
+    ${fonteFm(`${esc(p.fonte || 'IBGE, Produção Agrícola Municipal')} · ${esc(p.referencia || '')}. Safra média = rendimento médio dos anos, com as secas; ano bom = média dos 2 melhores anos. Safrinha e trigo são colheitas a mais sobre a terra de verão.`)}`
+}
+const semDadoNacional = (r, o) => `<p class="im-fm-vazio">${o} deste município entram com a próxima carga nacional do Geomap (hoje só no RS).</p>`
 function htmlHectares(r) {
+  if (r.foraDaBase) return htmlHectaresNacional(r)
   const t = r.territorio
   const portes = PORTES.map(p => ({ ...p, ...(r.portes?.[p.k] || { imoveis: 0, areaHa: 0 }) })), totHa = portes.reduce((s, p) => s + p.areaHa, 0)
   const barra = totHa ? `<div class="im-fm-pilha" role="img" aria-label="Área do CAR por porte">${portes.filter(p => p.areaHa > 0).map(p => `<i style="flex:${p.areaHa};background:${p.cor}" title="${esc(`${p.rotulo}: ${fmt(p.areaHa)} ha (${fmt(p.areaHa / totHa * 100, 0)}%)`)}"></i>`).join('')}</div>` : ''
   return `
     ${linhaFm('Área do município', t.areaMunicipioHa ? `${fmt(t.areaMunicipioHa)} ha` : '—', 'limite oficial do IBGE')}
     ${linhaFm('Cadastrada no CAR', `${fmt(t.areaCarHa)} ha`, `${fmt(t.imoveisCar)} imóveis${t.carSobreMunicipioPct != null ? ` · ${fmt(t.carSobreMunicipioPct, 0)}% da área do município${t.carSobreMunicipioPct > 100 ? ' (há cadastros sobrepostos)' : ''}` : ''}`)}
-    ${linhaFm('Área consolidada declarada', `${fmt(t.areaConsolidadaHa)} ha`, 'uso agropecuário anterior a 22/07/2008, declarado no CAR')}
+    ${linhaFm('Área consolidada declarada', !t.areaConsolidadaHa && r.uf && r.uf !== 'RS' ? 'não carregada' : `${fmt(t.areaConsolidadaHa)} ha`, 'uso agropecuário anterior a 22/07/2008, declarado no CAR')}
     ${linhaFm('Lavoura estimada nos imóveis', `${fmt(t.lavouraEstimadaHa)} ha`, `calibrada pela lavoura de verão do IBGE (${fmt(t.lavouraVeraoIbgeHa)} ha)`)}
     ${linhaFm('Certificada no SIGEF (INCRA)', `${fmt(t.areaSigefHa)} ha`, `${fmt(t.parcelasSigef)} parcelas`)}
     ${t.assentamentos ? linhaFm('Assentamentos no CAR', fmt(t.assentamentos), 'cadastros do tipo AST') : ''}
@@ -856,6 +972,8 @@ function htmlCulturas(r) {
     ${fonteFm(`${esc(r.fonte)}. Ano ${r.ano}, o mais recente publicado; variação do rendimento contra ${r.anoAnterior}. Sacas de 60 kg (arroz: 50 kg).`)}`
 }
 function htmlAmbiental(r) {
+  if (!r.foraDaBase && r.uf && r.uf !== 'RS' && !r.camadas) return `<p class="im-fm-vazio">A triagem socioambiental dos imóveis (PRODES, terras indígenas, unidades de conservação) ainda não foi feita para ${esc(NOME_UF[r.uf] || r.uf)}: os imóveis aparecem sem alerta, o que não quer dizer que estejam livres. Os embargos do IBAMA do município aparecem abaixo, ao vivo.</p>`
+  if (r.foraDaBase) return `<p class="im-fm-vazio">A triagem socioambiental imóvel por imóvel (PRODES, terras indígenas, unidades de conservação) entra quando a base de imóveis de ${esc(NOME_UF[r.uf] || r.uf || 'este estado')} for carregada. Os embargos do IBAMA do município aparecem abaixo.</p>`
   const s = r.socioambiental, em = s.embargos
   const lista = (itens, f) => (itens.length ? `<ul class="im-fm-lista">${itens.map(f).join('')}</ul>` : '')
   const anos = s.supressao.porAno.filter(x => x.ano >= 2009).sort((a, b) => a.ano - b.ano)
@@ -883,6 +1001,7 @@ function htmlAmbiental(r) {
 // --- terra, armazenagem e logística, estrutura e pecuária (dados embarcados: scripts/geo-estrutura.mjs) ---------
 const tMil = t => (t >= 1e6 ? `${fmt(t / 1e6, 2)} mi t` : t >= 1e3 ? `${fmt(t / 1e3, 0)} mil t` : `${fmt(t)} t`)
 function htmlTerra(r) {
+  if ((r.foraDaBase || (r.uf && r.uf !== 'RS')) && !r.estrutura) return semDadoNacional(r, 'O valor da terra nua (Receita Federal)')
   const v = r.estrutura?.vtn
   if (!v) return `<p class="im-fm-vazio">O município não informou o valor da terra nua à Receita Federal em 2025 nem em 2026.</p>${fonteFm(esc(r.fontesEstrutura?.vtn || 'Receita Federal, VTN'))}`
   const classes = [['Lavoura, aptidão boa', v.lavouraBoa], ['Lavoura, aptidão regular', v.lavouraRegular], ['Lavoura, aptidão restrita', v.lavouraRestrita], ['Pastagem plantada', v.pastagemPlantada], ['Silvicultura ou pastagem natural', v.silviculturaOuPastagemNatural], ['Preservação', v.preservacao]]
@@ -897,6 +1016,7 @@ function htmlTerra(r) {
     ${fonteFm(`${esc(r.fontesEstrutura?.vtn || '')}. Valor de ${v.ano}, informado pelo ${esc(v.informadoPor || 'município')}. É a referência fiscal do ITR para a terra sem benfeitorias, não laudo de avaliação; serve de piso para conversar sobre garantia.`)}`
 }
 function htmlArmazenagem(r) {
+  if ((r.foraDaBase || (r.uf && r.uf !== 'RS')) && !r.estrutura) return semDadoNacional(r, 'Os armazéns da CONAB e a logística')
   const a = r.estrutura?.armazens, c = r.estrutura?.censo, l = r.estrutura?.logistica, prod = r.producaoMediaT || r.producaoAnoBomT || 0
   const cap = a?.capacidadeT || 0, fazenda = c?.armazemFazendaT || 0
   const cobre = prod ? Math.round(cap / prod * 100) : null
@@ -916,6 +1036,7 @@ function htmlArmazenagem(r) {
     ${fonteFm(`${esc(r.fontesEstrutura?.armazens || 'CONAB')}. ${esc(r.fontesEstrutura?.logistica || '')} Ligue a camada Armazéns no mapa para ver as unidades de empresas e cooperativas.`)}`
 }
 function htmlEstrutura(r) {
+  if ((r.foraDaBase || (r.uf && r.uf !== 'RS')) && !r.estrutura) return semDadoNacional(r, 'O Censo Agro e a pecuária')
   const c = r.estrutura?.censo, p = r.estrutura?.pecuaria
   if (!c && !p) return '<p class="im-fm-vazio">Sem dados do IBGE para este município.</p>'
   const pct = (a, b) => (a != null && b ? ` (${fmt(a / b * 100, 0)}%)` : '')
@@ -972,7 +1093,7 @@ const GARANTIAS = 'Garantias como penhor, hipoteca, alienação fiduciária e CP
 const mi = v => `R$ ${fmt(v / 1e6, v >= 1e8 ? 0 : 1)} mi`
 function htmlCredito(r) {
   const caixa = `<div class="im-fm-aviso"><b>E as garantias?</b><span>${GARANTIAS}</span></div>`
-  if (!r.safras?.length) return `<p class="im-fm-vazio">Nenhum custeio rural registrado no SICOR para este município no período.</p>${caixa}${fonteFm(esc(r.fonte || ''))}`
+  if (!r.safras?.length) return `<p class="im-fm-vazio">${esc(r.aviso || 'Nenhum custeio rural registrado no SICOR para este município no período.')}</p>${caixa}${fonteFm(esc(r.fonte || ''))}`
   const kpis = r.safras.slice(0, 3).map(s => `<div class="${s.emCurso ? 'parcial' : ''}"><span>Safra ${s.safra}${s.emCurso ? ' · em curso' : ''}</span><b>${fmt(s.areaHa)} ha</b><small>${mi(s.valor)} em custeio${s.emCurso ? ` até ${rotMes(r.dadosAte)}` : ''}</small></div>`).join('')
   const alvo = r.safras.find(s => !s.emCurso) || r.safras[0]
   const ag = alvo.produtos.filter(p => p.agricola && p.areaHa > 0)
@@ -1007,7 +1128,7 @@ function abrirMenu(e) {
   m.setAttribute('role', 'menu')
   const itens = [
     ['aqui', ICO.terra, 'O que tem aqui?', 'Imóvel do CAR/SIGEF neste ponto'],
-    f && ['mun', ICO.cidade, `Ficha de ${f.name}`, 'Potencial, imóveis, alertas e carteira'],
+    f && (I.uf === 'BR' ? ['mun', ICO.cidade, `Municípios de ${f.name}`, 'Panorama do estado, pelo potencial do IBGE'] : ['mun', ICO.cidade, `Ficha de ${f.name}`, comBase() ? 'Potencial, imóveis, alertas e carteira' : 'Potencial do IBGE, culturas, chuva e embargos']),
     ['raio', ICO.alvo, 'Raio de captação daqui', 'Grão, clientes e armazéns num raio'],
     ['unidade', ICO.terra, 'Marcar unidade aqui', 'Do VAL ou de concorrente, para o raio e a VAL'],
     ['rota', ICO.rota, 'Planejar rota daqui', 'Produtores num raio a partir do ponto'],

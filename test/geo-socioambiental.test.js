@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { amostras, sobreposicaoHa, caixa, indexarCamadas, cruzarImovel, classificar, piorNivel, porte, modulosPorMunicipio } from '../server/geo-socioambiental.js'
+import { amostras, contem, sobreposicaoHa, caixa, indexarCamadas, cruzarImovel, classificar, piorNivel, porte, modulosPorMunicipio } from '../server/geo-socioambiental.js'
 
 const quadrado = (x, y, d) => ({ type: 'Polygon', coordinates: [[[x, y], [x, y + d], [x + d, y + d], [x + d, y], [x, y]]] })
 const haQuadrado = (y, d) => d * 111.32 * Math.cos((y + d / 2) * Math.PI / 180) * d * 110.57 * 100
@@ -60,4 +60,42 @@ test('porte pelos módulos fiscais (Lei 8.629/93) e tamanho do módulo por munic
   assert.equal(porte(15.1).classe, 'grande')
   const mods = modulosPorMunicipio([{ f: 'CAR', mun: '1', a: 40, mf: 2 }, { f: 'CAR', mun: '1', a: 100, mf: 5 }, { f: 'CAR', mun: '1', a: 60, mf: 3 }, { f: 'SIGEF', mun: '1', a: 999, mf: 1 }])
   assert.equal(mods['1'], 20)
+})
+
+test('ponto no polígono: contorno com muitos vértices dá o mesmo resultado da conta simples, sem percorrer tudo a cada ponto', () => {
+  const simples = (pt, anel) => { let d = false; for (let i = 0, j = anel.length - 1; i < anel.length; j = i++) { const [xi, yi] = anel[i], [xj, yj] = anel[j]; if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi) d = !d } return d }
+  let s = 7; const sorte = () => (s = (s * 16807) % 2147483647) / 2147483647
+  const contorno = (x, y, r, n) => { const a = Array.from({ length: n }, (_, i) => { const t = 2 * Math.PI * i / n, q = r * (0.6 + 0.4 * sorte()); return [+(x + q * Math.cos(t)).toFixed(4), +(y + q * Math.sin(t)).toFixed(4)] }); a.push(a[0]); return a }
+  for (const n of [5, 65, 300, 4000]) {
+    const fora = contorno(-52, -6, 0.5, n), furo = contorno(-52, -6, 0.2, n), g = { type: 'Polygon', coordinates: [fora, furo] }
+    let dentro = 0
+    for (let k = 0; k < 3000; k++) {
+      // metade dos pontos na altura exata de um vértice: é onde uma conta por faixas erraria
+      const pt = [-52.6 + 1.2 * sorte(), k % 2 ? -6.6 + 1.2 * sorte() : fora[Math.floor(sorte() * fora.length)][1]]
+      const esperado = simples(pt, fora) && !simples(pt, furo); dentro += esperado
+      assert.equal(contem(g, pt), esperado, `${n} vértices, ponto ${pt}`)
+    }
+    assert.ok(dentro > 100)
+  }
+  // 200 embargos pequenos numa fazenda de 4.000 vértices: antes, cada um dos 1.600 pontos percorria os 4.000
+  const fazenda = { type: 'Polygon', coordinates: [contorno(-52, -6, 0.5, 4000)] }, d = 0.004
+  const em = Array.from({ length: 200 }, (_, i) => { const x = -52.1 + 0.01 * (i % 20), y = -6.05 + 0.01 * Math.floor(i / 20); return { o: 'IBAMA', n: String(i), g: { type: 'Polygon', coordinates: [[[x, y], [x + d, y], [x + d, y + d], [x, y + d], [x, y]]] } } })
+  const idx = indexarCamadas({ em }), t = Date.now()
+  assert.equal(cruzarImovel(fazenda, idx).em.length, 200)
+  assert.ok(Date.now() - t < 1000, `levou ${Date.now() - t} ms`)
+})
+
+test('embargo com muitas áreas espalhadas: mesmo resultado da conta com todas, olhando só as que encostam no imóvel', () => {
+  const anel = (x, y, d) => [[x, y], [x + d, y], [x + d, y + d], [x, y + d], [x, y]]
+  const partes = Array.from({ length: 900 }, (_, i) => [anel(-54 + 0.1 * (i % 30), -8 + 0.1 * Math.floor(i / 30), 0.01 + 0.0001 * (i % 7))])
+  let lidas = 0   // quantas vezes a conta percorre alguma das áreas
+  const espiadas = partes.map(p => new Proxy(p, { get: (o, k, eu) => { if (k === '0') lidas++; return Reflect.get(o, k, eu) } }))
+  const inteiro = { type: 'MultiPolygon', coordinates: partes }, idx = indexarCamadas({ em: [{ o: 'IBAMA', n: '1', g: { type: 'MultiPolygon', coordinates: espiadas } }] })
+  for (const [x, y, d] of [[-53.005, -7.005, 0.02], [-52.5, -6.5, 0.15], [-51.96, -5.96, 0.02]]) {
+    const imovel = { type: 'Polygon', coordinates: [anel(x, y, d)] }, b = caixa(imovel)
+    lidas = 0
+    const em = cruzarImovel(imovel, idx)?.em, certo = Math.round(sobreposicaoHa(imovel, b, inteiro, caixa(inteiro)) * 10) / 10
+    assert.equal(em?.[0]?.[3] ?? 0, certo)
+    assert.ok(lidas < 30000, `${lidas} leituras: tem de olhar só as áreas perto do imóvel`)
+  }
 })

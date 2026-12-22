@@ -8,9 +8,13 @@ import {geocodeMunicipality} from './server/geocode.js'
 import {parseImportFile} from './server/import.js'
 import {municipalityMesh} from './server/malhas.js'
 import {createGeoIntel} from './server/geo-inteligencia.js'
+import {createGeoEstados} from './server/geo-estados.js'
+import {configBucket,criarBucket} from './server/s3.js'
 import {normalizeProducer,normalizeIntent,normalizeMarketRef,normalizeInteraction,scoreProducers,summarize,distanceKm,domainError,tonnesToSacas,commodityLabels,relationshipLabels,intentStatusLabels,interactionKinds,ufs} from './server/rules.js'
 
 const root=path.dirname(fileURLToPath(import.meta.url))   // funciona no Linux (Railway) e no Windows
+// Serviço construtor (GEO_MODO=construtor): monta as bases de imóveis por estado e envia ao bucket; não sobe o app.
+if(process.env.GEO_MODO==='construtor'){await import('./scripts/geo-estados-bucket.mjs');await new Promise(()=>{})}
 const port=Number(process.env.PORT||8080)
 const accessPassword=String(process.env.MAPA_ACCESS_PASSWORD||'')
 const sessionSecret=String(process.env.MAPA_SESSION_SECRET||'')||(accessPassword?createHmac('sha256','val-mapa').update(accessPassword).digest('hex'):'')
@@ -18,7 +22,22 @@ const sessionTtl=Number(process.env.MAPA_SESSION_TTL_SECONDS||43_200)
 const store=createStore({databaseUrl:process.env.DATABASE_URL||'',dataDir:path.join(root,'.data')})
 await store.migrate()
 // Motor geo (imóveis CAR/SIGEF, matrícula, nome, potencial por área). Base carregada sob demanda em /api/geo.
-const geo=createGeoIntel({dataDir:path.join(root,'data','geo'),store,domainError,aquecer:true})
+// RS no motor principal; os outros estados com base própria (data/geo/estados/<UF> ou o bucket, GEO_BUCKET_*) entram
+// sob demanda, no máximo GEO_ESTADOS_NA_MEMORIA de cada vez (server/geo-estados.js).
+const dirGeo=path.join(root,'data','geo'),dirEstados=path.join(dirGeo,'estados')
+let estados=null
+const geoPrincipal=createGeoIntel({dataDir:dirGeo,store,domainError,aquecer:true,ufsExtras:()=>estados?.disponiveis()||[],outroEstado:(uf,o)=>estados?.outroEstado(uf,o),localizarUF:(lng,lat)=>estados?.ufDoPonto(lng,lat)})
+const cfgBucket=configBucket()
+estados=createGeoEstados({
+ principal:geoPrincipal,dirEstados,
+ bucket:cfgBucket?criarBucket(cfgBucket):null,dirCache:process.env.GEO_ESTADOS_CACHE||path.join(root,'.data','estados-cache'),
+ cacheMaxMB:Number(process.env.GEO_ESTADOS_CACHE_MB||4096),semMemoria:String(process.env.GEO_ESTADOS_SEM_MEMORIA??'BA,MG').split(','),maxNaMemoria:Math.max(1,Number(process.env.GEO_ESTADOS_NA_MEMORIA||1)),
+ // estado parado sai da memória (GEO_ESTADOS_OCIOSO_MIN, padrão 10; 0 desliga); gc existe com --expose-gc (npm start)
+ ociosoMs:Math.max(0,Number(process.env.GEO_ESTADOS_OCIOSO_MIN||10))*60_000,coletar:()=>globalThis.gc?.(),
+ limitesUF:(()=>{try{return JSON.parse(fs.readFileSync(path.join(root,'public','limites-uf.json'),'utf8'))}catch{return null}})(),
+ criarMotor:(uf,dir)=>createGeoIntel({dataDir:dir,store,domainError,uf,malhasDir:path.join(root,'data','malhas'),arquivoBrasil:path.join(dirGeo,'brasil','pam-municipios.json.gz'),embargosAoCarregar:true,ufsExtras:()=>estados.disponiveis()})
+})
+const geo=estados
 
 const catalog={
  commodities:Object.entries(commodityLabels).map(([value,label])=>({value,label})),
@@ -314,6 +333,6 @@ http.createServer(async(request,response)=>{
  }catch(error){
   const status=error.statusCode||500
   if(status>=500)console.error(error)
-  return json(response,status,{error:status>=500?'Erro interno no servidor.':error.message})
+  return json(response,status,{error:status>=500&&!error.publico?'Erro interno no servidor.':error.message})   // publico: aviso escrito para quem usa
  }
 }).listen(port,'0.0.0.0',()=>console.log(`VAL Geomap disponível na porta ${port} (armazenamento: ${store.mode}${accessPassword?', acesso protegido':', acesso aberto'})`))

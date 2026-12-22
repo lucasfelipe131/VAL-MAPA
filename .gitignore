@@ -5,3 +5,6 @@ node_modules/
 !.env.example
 *.log
 .DS_Store
+
+# bases de imóveis dos outros estados: ficam no bucket do Railway (scripts/geo-estados-bucket.mjs)
+data/geo/estados/
