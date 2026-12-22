@@ -3,7 +3,7 @@
 // depois de carregar a base e a cada 12 h, cruza com os imóveis e atualiza a triagem: embargo novo entra, embargo que
 // saiu da lista ativa vira "fora da lista do IBAMA" (atenção), e os do ICMBio ficam como vieram na base.
 // Nunca pede nome nem CPF/CNPJ do embargado: só número, data, área, bioma e tipo.
-import { indexarCamadas, cruzarImovelAosPoucos, caixa } from './geo-socioambiental.js'
+import { indexarCamadas, cruzarImovelAosPoucos, caixa, caixasDasPartes } from './geo-socioambiental.js'
 
 export const PAMGIA_EMBARGOS = 'https://pamgia.ibama.gov.br/server/rest/services/01_Publicacoes_Bases/adm_embargos_ibama_a/FeatureServer/0/query'
 export const CAMPOS_EMBARGO = ['num_tad', 'serie_tad', 'dat_embargo', 'qtd_area_embargada', 'des_tipo_bioma', 'tipo_area', 'dat_ult_alteracao', 'cod_municipio', 'num_latitude_tad', 'num_longitude_tad']
@@ -72,14 +72,13 @@ export async function baixarEmbargos(fetchImpl, { uf = 'RS', url = PAMGIA_EMBARG
 }
 
 // cruza os embargos com os imóveis da base (pela grade do motor): Map imóvelId → [[IBAMA, número, data, ha, situação, '']].
-// Só abre a geometria de quem tem a caixa encostando na caixa de algum embargo; `pausa` (async) deixa o servidor respirar.
+// Só abre a geometria de quem tem a caixa encostando na caixa de alguma área embargada; `pausa` (async) deixa o servidor respirar.
 // `parar` (estado que saiu da memória): larga a conta no meio e devolve null.
 const encosta = (a, b) => !(a[2] < b[0] || a[0] > b[2] || a[3] < b[1] || a[1] > b[3])
 export async function cruzarEmbargos(embargos, { geom, grade, celula }, { pausa = null, parar = () => false } = {}) {
   const idx = indexarCamadas({ em: embargos.map(e => ({ o: 'IBAMA', n: e.serie ? `${e.numero}-${e.serie}` : e.numero, d: e.data, st: 'ativo', des: '', ...(e.g ? { g: e.g } : { p: e.p, ha: e.haTad }) })) }, celula)
   const candidatos = new Set()
-  for (const e of embargos) {
-    const b = e.g ? caixa(e.g) : [e.p[0], e.p[1], e.p[0], e.p[1]]
+  for (const e of embargos) for (const b of e.g ? caixasDasPartes(e.g) : [[e.p[0], e.p[1], e.p[0], e.p[1]]]) {
     for (let i = Math.floor(b[0] / celula); i <= Math.floor(b[2] / celula); i++)
       for (let j = Math.floor(b[1] / celula); j <= Math.floor(b[3] / celula); j++)
         for (const r of grade.get(`${i}|${j}`) || []) if (r.b && encosta(r.b, b)) candidatos.add(r)

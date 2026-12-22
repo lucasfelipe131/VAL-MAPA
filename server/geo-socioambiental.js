@@ -46,6 +46,15 @@ export function caixa(g) {
   return b
 }
 const cruzam = (a, b) => !(a[2] < b[0] || a[0] > b[2] || a[3] < b[1] || a[1] > b[3])
+// caixa de cada área do polígono. Um embargo do Pará junta 42 áreas numa caixa de 300 × 670 km: pela caixa do conjunto,
+// quase toda fazenda dali entrava na conta e era testada contra todas as áreas
+export const caixasDasPartes = g => polis(g).map(p => caixa({ type: 'Polygon', coordinates: p }))
+// só as áreas do item que encostam na caixa b (as outras não têm como cair no imóvel); null quando nenhuma encosta
+function areasPerto(it, b) {
+  if (it.g?.type !== 'MultiPolygon') return it.g
+  const caixas = (it.caixas ||= caixasDasPartes(it.g)), perto = it.g.coordinates.filter((_, i) => cruzam(b, caixas[i]))
+  return !perto.length ? null : perto.length === caixas.length ? it.g : { type: 'MultiPolygon', coordinates: perto }
+}
 // hectares de um retângulo em graus, na latitude dele
 const haDaCaixa = b => Math.max(0, b[2] - b[0]) * 111.32 * Math.cos(((b[1] + b[3]) / 2) * Math.PI / 180) * Math.max(0, b[3] - b[1]) * 110.57 * 100
 
@@ -108,12 +117,14 @@ export function* cruzarImovelAosPoucos(g, idx, b = caixa(g)) {
       for (const it of idx.grade.get(`${i}|${j}`) || []) {
         if (vistos.has(it) || !cruzam(b, it.b)) continue
         vistos.add(it)
+        const perto = areasPerto(it, b)
+        if (it.g && !perto) continue
         yield
         const x = it.x
         let ha
         if (it.g) {
           // amostra-se o menor dos dois; a do imóvel e a de cada polígono da camada são calculadas uma vez só
-          ha = haDaCaixa(b) <= haDaCaixa(it.b) ? sobreposicaoHa(g, b, it.g, it.b, amostraImovel()) : sobreposicaoHa(g, b, it.g, it.b, null, (it.amostra ||= amostras(it.g, it.b)))
+          ha = haDaCaixa(b) <= haDaCaixa(it.b) ? sobreposicaoHa(g, b, perto, it.b, amostraImovel()) : sobreposicaoHa(g, b, it.g, it.b, null, (it.amostra ||= amostras(it.g, it.b)))
         } else ha = contem(g, x.p) ? (x.ha || 0) || MIN_HA : 0   // embargo só com ponto: conta se o ponto cai no imóvel
         if (ha < MIN_HA) continue
         if (it.tipo === 'd') (sa.d ||= []).push([x.a, r1(ha), x.bi === 'Pampa' ? 'P' : 'M'])

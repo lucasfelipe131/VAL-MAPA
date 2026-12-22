@@ -117,3 +117,17 @@ test('embargos: fazenda grande com muitos embargos dá folga e para no meio dela
   const inteiro = await cruzarEmbargos(lista, { geom, grade, celula }, { pausa: async () => {} })
   assert.equal(inteiro.porImovel.get('CAR:GRANDE').length, 100)
 })
+
+test('embargos: áreas espalhadas num embargo só não puxam para a conta as fazendas que ficam entre elas', async () => {
+  // no Pará um embargo tem 42 áreas numa caixa de 300 × 670 km: a caixa do conjunto pegava meio estado
+  const anel = (x, y, d) => [[x, y], [x + d, y], [x + d, y + d], [x, y + d], [x, y]], celula = 0.05, grade = new Map(), geom = new Map(), abertas = []
+  const lista = [{ numero: 'ESPALHADO', serie: '', data: '', haTad: 1, g: { type: 'MultiPolygon', coordinates: [[anel(-54, -8, 0.01)], [anel(-52, -6, 0.01)], [anel(-53.005, -7.005, 0.01)]] } }]
+  const fazenda = (id, x, y, d) => {
+    const r = { id, b: [x, y, x + d, y + d] }; geom.set(id, JSON.stringify({ type: 'Polygon', coordinates: [anel(x, y, d)] }))
+    for (let i = Math.floor(x / celula); i <= Math.floor((x + d) / celula); i++) for (let j = Math.floor(y / celula); j <= Math.floor((y + d) / celula); j++) { const k = `${i}|${j}`; if (!grade.has(k)) grade.set(k, []); grade.get(k).push(r) }
+  }
+  fazenda('ATINGIDA', -54, -8, 0.02); fazenda('NO-MEIO', -53.5, -7.5, 0.02); fazenda('VIZINHA', -53.98, -7.98, 0.005); fazenda('CENTRO', -53, -7, 0.02)
+  const r = await cruzarEmbargos(lista, { geom: { get: id => { abertas.push(id); return geom.get(id) } }, grade, celula })
+  assert.deepEqual(abertas.sort(), ['ATINGIDA', 'CENTRO'], 'só abre a geometria de quem encosta numa das áreas')
+  assert.deepEqual([...r.porImovel.keys()].sort(), ['ATINGIDA', 'CENTRO'])
+})
