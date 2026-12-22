@@ -236,7 +236,7 @@ function htmlFicha(p, outros) {
   const produtores = (V.state.data?.producers || []).slice().sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
   const selecionado = G.sel.has(p.id)
   return `
-    <div class="gf-topo"><span class="gf-fonte ${p.fonte === 'CAR' ? 'car' : 'sigef'}">${esc(p.fonte)}</span><span class="gf-mun">${esc(p.municipio)}</span>${seloRisco(nivel)}</div>
+    <div class="gf-topo"><span class="gf-fonte ${p.fonte === 'CAR' ? 'car' : 'sigef'}">${esc(p.fonte)}</span><span class="gf-mun">${esc(p.municipio)}</span>${seloRisco(nivel, p.semTriagem)}</div>
     <b class="gf-nome">${esc(rotulo(p))}</b>
     ${p.dentroDoCar ? '<span class="gf-sub">Parcela SIGEF dentro de um imóvel do CAR</span>' : p.situacao ? `<span class="gf-sub">CAR ${esc(p.situacao.toLowerCase())}${p.car ? ` · …${esc(p.car.slice(-8))}` : ''}${p.dataCadastro ? ` · cadastrado em ${esc(p.dataCadastro.slice(0, 4))}` : ''}</span>` : ''}
     ${p.repeteCar ? `<span class="gf-aviso-dado">CAR repetido: o mesmo polígono está no CAR …${esc(p.repeteCar.slice(-8))}, cadastrado depois. Não soma duas vezes.</span>` : p.repetidoEm?.length ? `<span class="gf-aviso-dado">O mesmo polígono também está em ${p.repetidoEm.length === 1 ? 'outro CAR, mais antigo' : `${p.repetidoEm.length} CAR mais antigos`} (provável cadastro sem cancelar).</span>` : ''}
@@ -252,7 +252,7 @@ function htmlFicha(p, outros) {
       ${p.matricula ? `<li>Matrícula <b>${esc(p.matricula)}</b>${p.cns ? ` · cartório ${esc(p.cns)}` : ''}</li>` : ''}
       ${p.porte ? `<li>${esc(p.porte.rotulo)} · ${fmt(p.porte.modulos, 1)} módulos fiscais</li>` : ''}
       ${sa?.motivos?.length ? sa.motivos.slice(0, 2).map(m => `<li class="gf-risco ${m.nivel}">${esc(m.texto)}</li>`).join('') : ''}
-      ${G.status?.embargosAoVivo?.estado === 'ok' ? `<li class="gf-vivo">Embargos do IBAMA conferidos na lista ativa de ${esc(new Date(G.status.embargosAoVivo.consultadoEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }))}</li>` : ''}
+      ${p.semTriagem ? '<li>Triagem socioambiental (PRODES, terras indígenas e unidades de conservação) ainda não feita neste estado: sem alerta aqui não quer dizer livre.</li>' : G.status?.embargosAoVivo?.estado === 'ok' ? `<li class="gf-vivo">Embargos do IBAMA conferidos na lista ativa de ${esc(new Date(G.status.embargosAoVivo.consultadoEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }))}</li>` : ''}
       ${p.produtores?.length ? `<li class="gf-vinc">Vinculado a ${p.produtores.map(id => `<a href="#" data-detail="${esc(id)}">${esc(produtorNome(id))}</a>`).join(', ')}</li>` : ''}
     </ul>
     <div class="gf-mais" data-gf-mais><span class="gf-mais-carregando">Procurando nomes ligados à área…</span></div>
@@ -684,7 +684,7 @@ async function enviarDocumento(producerId) {
 }
 // Selo socioambiental (triagem com INPE, FUNAI, ICMBio e IBAMA)
 const ROT_RISCO = { critico: 'risco crítico', atencao: 'atenção', ok: 'sem alerta' }
-const seloRisco = n => `<span class="badge ${n === 'critico' ? 'risco-critico' : n === 'atencao' ? 'watch' : 'high'}">${ROT_RISCO[n || 'ok']}</span>`
+const seloRisco = (n, semTriagem) => semTriagem && (n || 'ok') === 'ok' ? '<span class="badge muted" title="Triagem socioambiental ainda não feita neste estado">sem triagem</span>' : `<span class="badge ${n === 'critico' ? 'risco-critico' : n === 'atencao' ? 'watch' : 'high'}">${ROT_RISCO[n || 'ok']}</span>`
 const badgeRisco = i => (i?.socioambiental && i.socioambiental.nivel !== 'ok'
   ? `<span class="badge ${i.socioambiental.nivel === 'critico' ? 'risco-critico' : 'watch'}" title="${esc(i.socioambiental.motivos.map(m => m.texto).join(' · '))}">${ROT_RISCO[i.socioambiental.nivel]}</span>` : '')
 

@@ -115,6 +115,7 @@
 .im-pan-rodape{display:flex;flex-direction:column;gap:3px;margin-top:8px}
 .gf-topo .badge.risco-critico{background:#d92d20;color:#fff}
 .gf-topo .badge.watch{background:#f5c66b;color:#3d2800}
+.gf-topo .badge.muted{background:rgba(255,255,255,.12);color:rgba(255,255,255,.88)}
 .gf-topo .badge.high{background:rgba(200,242,94,.18);color:var(--val-lime)}
 .im-pan-cab [data-pan-fechar],.im-ajuda-x{display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--val-muted);cursor:pointer}
 .im-pan-cab [data-pan-fechar]:hover,.im-ajuda-x:hover{background:#eef3f1;color:var(--val-text)}

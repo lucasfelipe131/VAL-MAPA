@@ -17,7 +17,7 @@ import { montarProspectos, filtrarProspectos, primeirosNomes, nomeProdutor } fro
 import { createGeoIA } from './geo-ia.js'
 import { perimetro, memorial, memorialSimples, memorialTecnico, usoDoSolo, kml, geojson, gpx, csvVertices, memorialHtml, zip, shapefileZip, direcao } from './geo-exportar.js'
 import { nomeHumano, marcarRepetidos, repararPoligono, consertarMojibake } from './geo-qualidade.js'
-import { baixarEmbargos, cruzarEmbargos, juntarEmbargos, chaveTad } from './geo-embargos.js'
+import { baixarEmbargos, cruzarEmbargos, embargosNovos, juntarEmbargos, chaveTad } from './geo-embargos.js'
 import { planilhaXlsx, planilhaCsv, paginaPdf, paginaBriefing } from './geo-planilha.js'
 import { createValLocal } from './geo-val.js'
 import { buscarConhecimento, definirVerbetesDaEquipe } from './geo-conhecimento.js'
@@ -568,14 +568,21 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   // atualiza a triagem; o que veio no build fica guardado (emBase) para as próximas atualizações.
   // ---------------------------------------------------------------------------------------------
   let embargosVivo = { estado: 'aguardando', consultadoEm: null }, atualizandoEmbargos = null
+  let encerrado = false   // o estado saiu da memória (geo-estados.js): a conta de fundo para e o motor pode ser recolhido
+  // folga de verdade entre as fatias da conta: com setImmediate, o download da base de outro estado recebia um pedaço por
+  // fatia e levava 75 s em vez de 4 s
+  const folga = () => new Promise(resolve => setTimeout(resolve, 20))
   function atualizarEmbargos() {
+    if (encerrado) return Promise.resolve(embargosVivo)
     if (atualizandoEmbargos) return atualizandoEmbargos
     atualizandoEmbargos = (async () => {
       const t0 = Date.now()
       try {
         const b = await carregarAsync()
         const lista = await baixarEmbargos(fetchImpl, { uf: ufBase || 'RS' })
-        const { porImovel, candidatos, maiorTrechoMs } = await cruzarEmbargos(lista, { geom: b.geom, grade: b.grade, celula: CELULA }, { pausa })
+        const cruzados = encerrado ? null : await cruzarEmbargos(lista, { geom: b.geom, grade: b.grade, celula: CELULA }, { pausa: folga, parar: () => encerrado })
+        if (!cruzados) return embargosVivo
+        const { porImovel, candidatos, maiorTrechoMs } = cruzados
         const ativos = new Set(lista.map(e => chaveTad(e.numero))), data = hojeIso()
         if (!b.emBase) { b.emBase = new Map(); for (const r of b.imoveis) if (r.sa?.em?.length) b.emBase.set(r.id, r.sa.em) }
         const tadsBase = new Set(), ativosBase = new Set()
@@ -594,10 +601,10 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
         }
         b.emVivoIds = [...porImovel.keys()]
         b.panorama = null; b.fichas = null; b.eudrArea = null   // números que dependem da triagem são refeitos na próxima consulta
-        const novos = [...ativos].filter(k => !tadsBase.has(k) && [...porImovel.values()].some(em => em.some(e => chaveTad(e[1]) === k))).length
+        const novos = embargosNovos(ativos, tadsBase, porImovel)
         embargosVivo = { estado: 'ok', consultadoEm: new Date().toISOString(), fonte: 'IBAMA, áreas embargadas ativas (camada pública do PAMGIA, atualizada todo dia)', ativosRS: lista.length + (lista.semLocal || 0), semLocal: lista.semLocal || 0,
           imoveisAtingidos: porImovel.size, novosNaBase: novos, sairamDaLista: [...ativosBase].filter(k => !ativos.has(k)).length, imoveisQueMudaramDeNivel: mudaram, candidatos, maiorTrechoMs, ms: Date.now() - t0 }
-        console.log(`Embargos do IBAMA ao vivo: ${embargosVivo.ativosRS} ativos no RS, ${porImovel.size} imóveis atingidos, ${novos} embargos novos e ${embargosVivo.sairamDaLista} fora da lista desde a base, ${mudaram} imóveis mudaram de nível, em ${embargosVivo.ms} ms`)
+        console.log(`Embargos do IBAMA ao vivo: ${embargosVivo.ativosRS} ativos em ${ufBase || 'RS'}, ${porImovel.size} imóveis atingidos, ${novos} embargos novos e ${embargosVivo.sairamDaLista} fora da lista desde a base, ${mudaram} imóveis mudaram de nível, em ${embargosVivo.ms} ms`)
       } catch (e) {
         embargosVivo = { ...embargosVivo, estado: 'erro', erro: e.message, tentativaEm: new Date().toISOString() }
         console.error('Embargos do IBAMA ao vivo:', e.message)
@@ -676,10 +683,12 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
       car: r.car || (car ? car.car : ''), parcela: r.parcela || '', codigoIncra: r.incra || '', situacao: r.st || '', modulosFiscais: r.mf || null, tipo: r.tp || '',
       dentroDoCar: r.dup && !r.gem ? r.lk : '', repeteCar: r.gem ? r.lk : '', repetidoEm: r.rep || [], dataCadastro: r.f === 'CAR' ? r.dc || '' : '', parcelas: r.parcelas || [], ponto: r.c, bbox: r.b,
       produtores: vinc ? (vinc.get(r.id) || []) : [],
-      socioambiental: r.risco || null, moduloFiscalHa: b.moduloHa[r.mun] || null, porte: porte(modulosDe(r)),
+      socioambiental: r.risco || null, ...(semTriagem() ? { semTriagem: true } : {}), moduloFiscalHa: b.moduloHa[r.mun] || null, porte: porte(modulosDe(r)),
       cobertura: coberturaCurta(r), relevo: relevoCurto(r), solo: soloCurto(r), historico: historicoCurto(r)
     }
   }
+  // estado carregado sem as camadas socioambientais (só o RS tem hoje): sem alerta ali não quer dizer livre
+  const semTriagem = () => Boolean(ufBase && ufBase !== 'RS' && base && !base.cab.camadas)
   // módulos fiscais do imóvel: o do CAR; para parcela SIGEF, a área ÷ módulo do município
   const modulosDe = r => (r.mf > 0 ? r.mf : base.moduloHa[r.mun] ? (r.a || 0) / base.moduloHa[r.mun] : 0)
   const feature = (r, vinc) => `{"type":"Feature","id":${JSON.stringify(r.id)},"properties":${JSON.stringify(resumo(r, vinc))},"geometry":${base.geom.get(r.id)}}`
@@ -1215,7 +1224,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const areas = ids.map(id => {
       const r = b.porId.get(id), carRel = r.f === 'CAR' ? r : (r.lk ? b.porId.get(r.lk) : null)
       const g = geometriaEudr(JSON.parse(b.geom.get(id)))
-      const p = parecerEudr({ fonte: r.f, situacaoCar: carRel?.st ?? null, temCar: Boolean(carRel), sa: r.sa, historico: historicoDe(r), geometria: g })
+      const p = parecerEudr({ fonte: r.f, situacaoCar: carRel?.st ?? null, temCar: Boolean(carRel), sa: r.sa, historico: historicoDe(r), geometria: g, semCamadas: semTriagem() })
       const titulo = r.nome || (r.f === 'CAR' ? `CAR ${r.car}` : `Parcela SIGEF ${r.parcela || r.id}`)
       const lugar = `${r.nome ? `${r.nome} · ` : ''}${carRel?.car ? `CAR ${carRel.car}` : `SIGEF ${r.parcela || r.id}`} · ${r.municipio}/RS`
       return { id, fonte: r.f, titulo, lugar, car: carRel?.car || '', situacaoCar: carRel?.st || '', parcela: r.parcela || '', matricula: r.mat || '', municipio: r.municipio, codigoIbge: r.mun,
@@ -1253,7 +1262,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     const carRel = r.f === 'CAR' ? r : (r.lk ? b.porId.get(r.lk) : null)
     let g
     try { g = geometriaEudr(JSON.parse(b.geom.get(r.id))) } catch { g = { geometria: null, invalida: 'polígono ilegível', avisos: [] } }
-    const p = parecerEudr({ fonte: r.f, situacaoCar: carRel?.st ?? null, temCar: Boolean(carRel), sa: r.sa, historico: historicoDe(r), geometria: g })
+    const p = parecerEudr({ fonte: r.f, situacaoCar: carRel?.st ?? null, temCar: Boolean(carRel), sa: r.sa, historico: historicoDe(r), geometria: g, semCamadas: semTriagem() })
     const motivo = p.nivel === 'ok' ? null : p.criterios.flatMap(c => c.itens).find(i => i.status === p.nivel)
     const x = { nivel: p.nivel, motivo: motivo?.texto || '', carRel }
     b.eudrArea.set(r.id, x)
@@ -3148,7 +3157,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     return {
       id: r.id, fonte: r.f, nome: r.nome || '', municipio: r.municipio, areaHa: r1(r.a || 0), lavouraHa: r1(r.lav || 0), potencialMediaT: arred(r.pot?.med || 0), potencialAnoBomT: arred(r.pot?.bom || 0),
       ...(r.f === 'CAR' ? { situacaoCar: r.st || '', tipo: r.tp || '', ...(r.gem ? { repeteOPoligonoDoCar: base.porId.get(r.lk)?.car || r.lk } : {}) } : { dentroDeCar: r.dup ? r.lk : '' }), ...(r.mat ? { matricula: r.mat } : {}),
-      porte: pc ? `${pc.rotulo} (${pc.modulos} MF)` : '', risco: r.risco ? { nivel: r.risco.nivel, motivo: r.risco.motivos?.[0]?.texto || '' } : { nivel: 'ok' },
+      porte: pc ? `${pc.rotulo} (${pc.modulos} MF)` : '', risco: r.risco ? { nivel: r.risco.nivel, motivo: r.risco.motivos?.[0]?.texto || '' } : semTriagem() ? { nivel: 'sem triagem', motivo: 'PRODES, terras indígenas e unidades de conservação ainda não consultados neste estado' } : { nivel: 'ok' },
       produtoresVal: (vinc.get(r.id) || []).map(id => nomesVal.get(id) || id), ...creditoCurto(r), ...coberturaIA(r), ...relevoSoloIA(r), ...historicoIA(r)
     }
   }
@@ -4210,6 +4219,6 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
     throw domainError('Rota não encontrada.', 404)
   }
 
-  return { handle, atualizarEmbargos, embargosAoVivo: () => embargosVivo, aguardarMatricula: idm => leituras.get(idm) || Promise.resolve(), carregar, carregarAsync, buscarMatricula, buscarNome, buscarTudo, buscarPonto, sugestoes, naJanela, potencialProdutor, prospectos, detalheImovel, ia,
+  return { handle, encerrar: () => { encerrado = true }, atualizarEmbargos, embargosAoVivo: () => embargosVivo, aguardarMatricula: idm => leituras.get(idm) || Promise.resolve(), carregar, carregarAsync, buscarMatricula, buscarNome, buscarTudo, buscarPonto, sugestoes, naJanela, potencialProdutor, prospectos, detalheImovel, ia,
     consultas: { filtrarImoveis, buscarNomeGeral, fichaCompleta, rankingMunicipios, rankingBrasil: rankingBrasilIA, buscarEmpresas: buscarEmpresasIA, produtoresBase: produtoresBaseIA, produtoresVal: produtoresValIA, imovel: imovelIA, raio: raioIA, produtoresRaio: produtoresRaioIA, lugares: lugaresIA, referencias } }
 }

@@ -232,3 +232,35 @@ test('bucket: base nova no índice troca a cópia; teto do disco apaga a mais ve
   b.derrubar(false)
   assert.equal((await chamar('/api/geo/panorama?uf=PR')).body.uf, 'PR', 'volta quando o bucket volta')
 })
+
+test('carga por estado: uma carga de cada vez, e o motor que sai da memória é encerrado', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'geo-fila-'))
+  for (const uf of ['MS', 'PR', 'SP']) { fs.mkdirSync(path.join(dir, uf)); fs.writeFileSync(path.join(dir, uf, 'imoveis-1.ndjson.gz'), '') }
+  const eventos = []; let juntas = 0, pico = 0
+  const criarMotor = uf => { let p = null; return {
+    carregarAsync: () => (p ||= (async () => { pico = Math.max(pico, ++juntas); eventos.push(`carrega ${uf}`); await new Promise(r => setTimeout(r, 25)); juntas--; if (uf === 'SP' && !eventos.includes('falhou SP')) { eventos.push('falhou SP'); throw new Error('arquivo cortado') } })()),
+    encerrar: () => eventos.push(`encerra ${uf}`),
+    async handle({ response, json }) { await this.carregarAsync(); json(response, 200, { uf }) } } }
+  const estados = createGeoEstados({ principal: { handle: async () => {} }, dirEstados: dir, criarMotor, log: () => {} })
+  const pedir = async uf => { let corpo = null; await estados.handle({ request: { method: 'GET' }, response: {}, url: new URL(`http://x/api/geo/panorama?uf=${uf}`), segments: ['api', 'geo', 'panorama'], json: (r, s, b) => { corpo = b }, readBody: async () => ({}) }); return corpo.uf }
+  // a pessoa troca de estado três vezes sem esperar: todos respondem, mas só uma base entra na memória por vez
+  const r = await Promise.allSettled([pedir('PR'), pedir('MS'), pedir('SP'), pedir('SP')])
+  assert.deepEqual(r.map(x => x.value || x.reason.statusCode), ['PR', 'MS', 503, 503], 'a carga que falhou vira aviso de "tente de novo"')
+  assert.equal(pico, 1, 'duas cargas juntas passam do limite de memória do servidor')
+  assert.ok(eventos.includes('encerra PR') && eventos.includes('encerra MS'), eventos.join(', '))
+  assert.equal(await pedir('SP'), 'SP', 'depois da falha, o próximo pedido carrega de novo e a fila anda')
+  assert.deepEqual(estados.naMemoria(), ['SP'])
+})
+
+test('estado sem triagem socioambiental: o imóvel e o dossiê EUDR dizem que falta conferir', async () => {
+  const { chamar } = await montar()
+  const p = JSON.parse((await chamar('/api/geo/imoveis/CAR%3AMS-5002704-B')).raw).features[0].properties
+  assert.equal(p.semTriagem, true)
+  const d = (await chamar('/api/geo/eudr?ids=CAR%3AMS-5002704-B')).body
+  const itens = d.areas[0].criterios.flatMap(c => c.itens)
+  assert.ok(!itens.some(i => i.status === 'ok' && /PRODES|FUNAI|CNUC|ICMBio/.test(i.fonte)), 'nada de "nenhuma supressão" ou "sem terra indígena" sem ter consultado')
+  assert.ok(itens.some(i => i.status === 'conferir' && /ainda não/.test(i.texto) && /terra indígena/i.test(i.texto)))
+  assert.equal(d.areas[0].nivel, 'conferir')
+  const rs = JSON.parse((await chamar('/api/geo/imoveis/CAR%3ARS-4318903-A')).raw).features[0].properties
+  assert.equal(rs.semTriagem, undefined)
+})

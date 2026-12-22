@@ -113,6 +113,8 @@ para o disco (`GEO_ESTADOS_CACHE`, padrão `.data/estados-cache`, teto `GEO_ESTA
 quando passa do limite (`GEO_ESTADOS_NA_MEMORIA`, padrão 1), o estado usado há mais tempo sai da memória. Estado
 sem consultas por 10 minutos também sai (`GEO_ESTADOS_OCIOSO_MIN`; `0` desliga) e volta, da cópia em disco, na próxima
 consulta. O `npm start` usa `--expose-gc` para devolver essa memória na hora: parado, o Node não a recolhe sozinho.
+Só uma base carrega por vez (quem troca de estado sem esperar entra na fila), e o cruzamento de embargos do estado que
+saiu para na hora. Estado sem as camadas socioambientais aparece como "sem triagem" na ficha e "conferir" no EUDR.
 
 - **Bucket**: o servidor lê com as credenciais só de leitura (`GEO_BUCKET_ENDPOINT`, `GEO_BUCKET_NOME`,
   `GEO_BUCKET_REGIAO`, `GEO_BUCKET_CHAVE`, `GEO_BUCKET_SEGREDO`, por referência ao bucket no Railway). O índice é

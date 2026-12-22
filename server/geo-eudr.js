@@ -100,7 +100,9 @@ export function geometriaEudr(geom) {
 // Parecer por área: três critérios, cada um com itens (status bloqueio | conferir | ok, texto, fonte)
 // ---------------------------------------------------------------------------------------------
 const desembargado = s => /^(s|sim|desembargad)/i.test(String(s || '').trim())
-export function parecerEudr({ fonte = 'CAR', situacaoCar = null, temCar = true, sa = null, historico = null, geometria = null } = {}) {
+export function parecerEudr({ fonte = 'CAR', situacaoCar = null, temCar = true, sa = null, historico = null, geometria = null, semCamadas = false } = {}) {
+  // semCamadas: estado em que PRODES, terras indígenas e unidades de conservação ainda não foram cruzados com os imóveis.
+  // Não ter apontamento ali não quer dizer livre: vira "conferir".
   // (a) desmatamento depois de 31/12/2020
   const desm = []
   const porAno = new Map()
@@ -112,7 +114,8 @@ export function parecerEudr({ fonte = 'CAR', situacaoCar = null, temCar = true, 
       : { status: 'conferir', texto: `${fmtHa(x.ha)} de supressão em ${x.ano} na Mata Atlântica, na borda do imóvel (provável diferença de limite): confira em imagem`, fonte: 'INPE PRODES' })
     else desm.push({ status: 'conferir', texto: `${fmtHa(x.ha)} de supressão de vegetação nativa em ${x.ano} no Pampa. No Pampa o PRODES inclui campo nativo, que não é floresta pela definição do EUDR: confira em imagem se era mata`, fonte: 'INPE PRODES' })
   }
-  if (!depois.length) desm.push({ status: 'ok', texto: 'Nenhuma supressão de vegetação nativa mapeada no imóvel depois de 2020', fonte: 'INPE PRODES' })
+  if (semCamadas) desm.push({ status: 'conferir', texto: 'Supressão de vegetação nativa depois de 2020 ainda não consultada para este estado: confira no PRODES (TerraBrasilis)', fonte: 'INPE PRODES' })
+  else if (!depois.length) desm.push({ status: 'ok', texto: 'Nenhuma supressão de vegetação nativa mapeada no imóvel depois de 2020', fonte: 'INPE PRODES' })
   const h = historico
   if (h?.anos?.corte) {
     const mata = h.mataConvertida2020Ha || 0
@@ -142,7 +145,8 @@ export function parecerEudr({ fonte = 'CAR', situacaoCar = null, temCar = true, 
   if (sup2008 > 0) partes.push(`${fmtHa(sup2008)} de supressão mapeada pelo PRODES desde 2009`)
   if (h?.alerta?.abertura2008 || h?.alerta?.mata2008) partes.push(`${fmtHa(Math.max(h.abertura2008Ha || 0, h.mataConvertida2008Ha || 0))} de vegetação nativa convertida desde 2008 no MapBiomas`)
   if (partes.length) leg.push({ status: 'conferir', texto: `${partes.join(' e ')}: confira a autorização de supressão (ASV) do órgão ambiental (Lei 12.651/2012, art. 26)`, fonte: partes.length > 1 ? 'INPE PRODES e MapBiomas' : sup2008 > 0 ? 'INPE PRODES' : 'MapBiomas' })
-  if (!(sa?.em?.length || sa?.ti?.length || sa?.uc?.length)) leg.push({ status: 'ok', texto: 'Sem embargo ambiental, terra indígena ou unidade de conservação de proteção integral nas camadas consultadas', fonte: 'IBAMA, ICMBio, FUNAI, CNUC' })
+  if (semCamadas) leg.push({ status: 'conferir', texto: 'Terra indígena, unidade de conservação e embargo do ICMBio ainda não consultados para este estado: confira nas listas oficiais', fonte: 'FUNAI, CNUC, ICMBio' })
+  else if (!(sa?.em?.length || sa?.ti?.length || sa?.uc?.length)) leg.push({ status: 'ok', texto: 'Sem embargo ambiental, terra indígena ou unidade de conservação de proteção integral nas camadas consultadas', fonte: 'IBAMA, ICMBio, FUNAI, CNUC' })
   // CAR (por último)
   const st = String(situacaoCar || '')
   if (!temCar) leg.push({ status: 'conferir', texto: `${fonte === 'SIGEF' ? 'Parcela SIGEF' : 'Área'} sem CAR ligado na base: confirme a inscrição no Cadastro Ambiental Rural`, fonte: 'SICAR' })

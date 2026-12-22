@@ -89,7 +89,7 @@ export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipa
       try {
         const novo = await bucket.lerJson('estados/indice.json')
         if (novo?.estados) {
-          for (const [uf, m] of motores) if (indice?.estados?.[uf] && novo.estados[uf]?.geradoEm !== indice.estados[uf].geradoEm && !locais().includes(uf)) { motores.delete(uf); log(`Carga por estado: ${uf} tem base nova no bucket`) }
+          for (const [uf, m] of motores) if (indice?.estados?.[uf] && novo.estados[uf]?.geradoEm !== indice.estados[uf].geradoEm && !locais().includes(uf)) { soltar(uf); log(`Carga por estado: ${uf} tem base nova no bucket`) }
           indice = novo
         }
       } catch (e) { log(`Carga por estado: índice do bucket indisponível (${e.message.slice(0, 120)})`) }
@@ -147,6 +147,20 @@ export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipa
     }
   }
 
+  // tira um estado da memória: a conta de fundo dele (embargos) para, senão segura a base inteira e disputa o servidor
+  function soltar(uf) {
+    const m = motores.get(uf); motores.delete(uf)
+    m?.pronto.then(g => g.encerrar?.(), () => {})
+  }
+  // uma carga por vez: duas bases entrando juntas com o RS passam do limite de memória do servidor. Quem troca de estado
+  // sem esperar entra na fila; uma carga que falha não prende as outras.
+  let fila = Promise.resolve()
+  function naFila(fazer) {
+    const vez = fila.then(fazer)
+    fila = vez.then(() => {}, () => {})   // sem o resultado: a fila guardaria o motor, e o estado parado não sairia da memória
+    return vez
+  }
+
   // motor de um estado (carga sob demanda; acima do limite, sai o que está há mais tempo sem uso). As consultas do
   // estado esperam a mesma criação.
   async function motor(uf) {
@@ -154,9 +168,14 @@ export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipa
     if (!m) {
       while (motores.size >= Math.max(1, maxNaMemoria)) {
         const [velho] = [...motores.entries()].sort((a, b) => a[1].usadoEm - b[1].usadoEm)[0]
-        motores.delete(velho); log(`Carga por estado: ${velho} saiu da memória para entrar ${uf}`)
+        soltar(velho); log(`Carga por estado: ${velho} saiu da memória para entrar ${uf}`)
       }
-      const p = pastaDe(uf).then(dir => { log(`Carga por estado: carregando ${uf}`); return criarMotor(uf, dir) })
+      const p = naFila(async () => {
+        const dir = await pastaDe(uf)
+        log(`Carga por estado: carregando ${uf}`)
+        const g = criarMotor(uf, dir); await g.carregarAsync?.()
+        return g
+      })
       m = { geo: null, pronto: p, criadoEm: agora(), usadoEm: agora() }
       motores.set(uf, m)
       p.then(g => { m.geo = g }, () => { if (motores.get(uf) === m) motores.delete(uf) })
