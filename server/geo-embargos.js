@@ -3,7 +3,7 @@
 // depois de carregar a base e a cada 12 h, cruza com os imóveis e atualiza a triagem: embargo novo entra, embargo que
 // saiu da lista ativa vira "fora da lista do IBAMA" (atenção), e os do ICMBio ficam como vieram na base.
 // Nunca pede nome nem CPF/CNPJ do embargado: só número, data, área, bioma e tipo.
-import { indexarCamadas, cruzarImovel, caixa } from './geo-socioambiental.js'
+import { indexarCamadas, cruzarImovelAosPoucos, caixa } from './geo-socioambiental.js'
 
 export const PAMGIA_EMBARGOS = 'https://pamgia.ibama.gov.br/server/rest/services/01_Publicacoes_Bases/adm_embargos_ibama_a/FeatureServer/0/query'
 export const CAMPOS_EMBARGO = ['num_tad', 'serie_tad', 'dat_embargo', 'qtd_area_embargada', 'des_tipo_bioma', 'tipo_area', 'dat_ult_alteracao', 'cod_municipio', 'num_latitude_tad', 'num_longitude_tad']
@@ -85,15 +85,21 @@ export async function cruzarEmbargos(embargos, { geom, grade, celula }, { pausa 
         for (const r of grade.get(`${i}|${j}`) || []) if (r.b && encosta(r.b, b)) candidatos.add(r)
   }
   const porImovel = new Map()
-  // pausa por tempo (a cada ~30 ms de conta): polígono de embargo com muitos vértices custa caro e o servidor segue
-  // respondendo as outras requisições no meio do cruzamento
+  // pausa por tempo (a cada ~30 ms de conta), também no meio de uma fazenda: no Pará há fazenda com mais de mil embargos
+  // em cima, e o servidor precisa seguir respondendo as outras requisições
   let ultimo = Date.now(), maiorTrecho = 0
+  const cansou = () => { const ms = Date.now() - ultimo; maiorTrecho = Math.max(maiorTrecho, ms); return pausa && ms > 30 }
   for (const r of candidatos) {
+    if (cansou()) { await pausa(); ultimo = Date.now() }
     if (parar()) return null
-    if (pausa && Date.now() - ultimo > 30) { maiorTrecho = Math.max(maiorTrecho, Date.now() - ultimo); await pausa(); ultimo = Date.now() }
     let g; try { g = simplificar(JSON.parse(String(geom.get(r.id)))) } catch { continue }   // CAR com dezenas de milhares de vértices também
-    const sa = cruzarImovel(g, idx, caixa(g))
-    if (sa?.em?.length) porImovel.set(r.id, sa.em)
+    const conta = cruzarImovelAosPoucos(g, idx, caixa(g))
+    let passo
+    while (!(passo = conta.next()).done) {
+      if (cansou()) { await pausa(); ultimo = Date.now() }
+      if (parar()) return null
+    }
+    if (passo.value?.em?.length) porImovel.set(r.id, passo.value.em)
   }
   return { porImovel, candidatos: candidatos.size, maiorTrechoMs: maiorTrecho }
 }
