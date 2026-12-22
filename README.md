@@ -110,7 +110,9 @@ O RS continua no motor principal, sempre na memória. Os outros estados ficam no
 (`geomap-estados`, em `estados/<UF>/`, com o índice `estados/indice.json`) ou, em desenvolvimento, em
 `data/geo/estados/<UF>/`. Cada estado ganha um motor só dele na primeira consulta: o servidor baixa a base do bucket
 para o disco (`GEO_ESTADOS_CACHE`, padrão `.data/estados-cache`, teto `GEO_ESTADOS_CACHE_MB`, padrão 4096) e carrega;
-quando passa do limite (`GEO_ESTADOS_NA_MEMORIA`, padrão 1), o estado usado há mais tempo sai da memória.
+quando passa do limite (`GEO_ESTADOS_NA_MEMORIA`, padrão 1), o estado usado há mais tempo sai da memória. Estado
+sem consultas por 10 minutos também sai (`GEO_ESTADOS_OCIOSO_MIN`; `0` desliga) e volta, da cópia em disco, na próxima
+consulta. O `npm start` usa `--expose-gc` para devolver essa memória na hora: parado, o Node não a recolhe sozinho.
 
 - **Bucket**: o servidor lê com as credenciais só de leitura (`GEO_BUCKET_ENDPOINT`, `GEO_BUCKET_NOME`,
   `GEO_BUCKET_REGIAO`, `GEO_BUCKET_CHAVE`, `GEO_BUCKET_SEGREDO`, por referência ao bucket no Railway). O índice é

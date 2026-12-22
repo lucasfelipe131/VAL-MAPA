@@ -32,6 +32,8 @@ estados=createGeoEstados({
  principal:geoPrincipal,dirEstados,
  bucket:cfgBucket?criarBucket(cfgBucket):null,dirCache:process.env.GEO_ESTADOS_CACHE||path.join(root,'.data','estados-cache'),
  cacheMaxMB:Number(process.env.GEO_ESTADOS_CACHE_MB||4096),semMemoria:String(process.env.GEO_ESTADOS_SEM_MEMORIA??'BA,MG').split(','),maxNaMemoria:Math.max(1,Number(process.env.GEO_ESTADOS_NA_MEMORIA||1)),
+ // estado parado sai da memória (GEO_ESTADOS_OCIOSO_MIN, padrão 10; 0 desliga); gc existe com --expose-gc (npm start)
+ ociosoMs:Math.max(0,Number(process.env.GEO_ESTADOS_OCIOSO_MIN||10))*60_000,coletar:()=>globalThis.gc?.(),
  limitesUF:(()=>{try{return JSON.parse(fs.readFileSync(path.join(root,'public','limites-uf.json'),'utf8'))}catch{return null}})(),
  criarMotor:(uf,dir)=>createGeoIntel({dataDir:dir,store,domainError,uf,malhasDir:path.join(root,'data','malhas'),arquivoBrasil:path.join(dirGeo,'brasil','pam-municipios.json.gz'),embargosAoCarregar:true,ufsExtras:()=>estados.disponiveis()})
 })
