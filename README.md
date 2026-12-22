@@ -80,6 +80,30 @@ Módulo independente (`server/geo-inteligencia.js` + `public/geo-inteligencia.js
 - **Ficha do município: perguntar à VAL.** Atalhos de um clique fazem a pergunta pronta sobre o município: Radar de oportunidades, Quem compra o grão, Maiores fora da carteira, Crédito vencendo (90 dias) e Pivôs. A ficha fecha e a resposta abre no painel da VAL, com o mapa e os arquivos.
 - **Tour** de boas-vindas no primeiro acesso e o botão **?** no cabeçalho com os atalhos. A ajuda também traz **De quando são os dados**: cada base com a fonte, a data em que foi baixada e o período.
 
+### Brasil: conhecimento municipal dos 5.570 municípios (`server/geo-brasil.js`)
+
+A base de imóveis (CAR, SIGEF, socioambiental, produtores da base) é do RS. O **conhecimento municipal** vale para o
+Brasil inteiro:
+
+- **Panorama com o estado**: na legenda do panorama, escolha o estado ou **Brasil** (as 27 UFs pelo potencial). O RS
+  continua o padrão, com todos os indicadores; nos outros estados, os municípios saem pelo potencial do IBGE e pela
+  carteira do VAL. A busca acha município de qualquer estado e troca o panorama sozinha.
+- **Ficha de qualquer município**: fora da base de imóveis, a ficha traz a área oficial (malha do IBGE da UF), o
+  potencial de grãos com a safrinha, a tabela por cultura e as partes das fontes nacionais (culturas do SIDRA, chuva da
+  NASA, relevo do OpenTopoData, embargos do IBAMA), com aviso do que ainda é só do RS.
+- **Potencial com a safrinha**: mesmo método do RS (área do ano mais recente × rendimento médio de 2021 a 2025, com as
+  secas; ano bom = 2 melhores anos), com o milho separado em 1ª e 2ª safra (tabela 839 da PAM). A safrinha e o trigo são
+  colheitas a mais sobre a terra de verão (soja + milho 1ª safra). No RS o número não muda (São Luiz Gonzaga segue com
+  soja 1,81/2,94 t/ha).
+- **Rotas**: `GET /api/geo/brasil` (27 UFs, `ufsComBase`), `GET /api/geo/brasil/:uf` (municípios da UF),
+  `GET /api/geo/brasil/ranking?uf=&ordem=mediaT|anoBomT|veraoHa|segundaSafraHa|invernoHa|tHaMedia&limite=`.
+- **VAL**: ferramenta `ranking_brasil` e `ficha_municipio` para qualquer município; marca `[[m:CODIGO]]` de qualquer
+  estado.
+- **Dados**: `node scripts/geo-brasil.mjs --pam` (≈2 min, refazer quando o IBGE publicar a PAM nova) gera
+  `data/geo/brasil/pam-municipios.json.gz`; `--malhas` gera `data/malhas/<UF>.json` das UFs que faltarem.
+- Próximas fases (base de imóveis por estado e as fontes nacionais que ainda filtram o RS):
+  `docs/superpowers/specs/2026-12-20-geomap-brasil-design.md`.
+
 ### Ficha do município (`/api/geo/municipio/:codigo`)
 
 Painel à direita (gaveta de baixo no celular) que carrega por seções, cada uma com a fonte escrita embaixo:

@@ -99,6 +99,12 @@
 .im-pan-titulo span{font-size:12.5px;font-weight:700;color:var(--val-emerald-dark);white-space:nowrap}
 .im-pan-titulo .im-seta{width:15px;height:15px;color:var(--val-muted);transform:rotate(180deg);transition:transform .2s}
 .im-pan-leg.recolhida{width:auto;padding:7px 8px 7px 12px}
+/* Panorama do Brasil: escolha do estado (ou Brasil inteiro) na legenda; no celular ocupa a largura toda */
+.im-pan-uf{display:flex;align-items:center;gap:8px;margin:0 0 8px}
+.im-pan-uf span{font-size:12px;font-weight:700;color:var(--val-muted)}
+.im-pan-uf select{flex:1;min-width:0;height:34px;padding:0 8px;border:1px solid var(--val-line);border-radius:10px;background:#fff;font:inherit;font-size:13px;font-weight:700;color:var(--val-text)}
+.im-metricas button:disabled{opacity:.38;cursor:not-allowed}
+.im-fm-tab th small{font-weight:600;color:var(--val-muted)}
 .im-pan-leg.recolhida .im-pan-cab{margin:0}
 .im-pan-leg.recolhida .im-seta{transform:none}
 .im-escala{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:2px;height:12px}
