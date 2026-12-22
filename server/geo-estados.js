@@ -62,7 +62,8 @@ export function ufDaConsulta({ url, segments, corpo = null }, ufDoPonto = () => 
 }
 
 export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipal = 'RS', maxNaMemoria = 1, limitesUF = null, agora = () => Date.now(), log = console.log,
-  bucket = null, dirCache = null, semMemoria = [], cacheMaxMB = 4096, indiceACada = 10 * 60000 }) {
+  bucket = null, dirCache = null, semMemoria = [], cacheMaxMB = 4096, indiceACada = 10 * 60000,
+  ociosoMs = 0, coletar = () => {} }) {
   const ufDoPonto = criarLocalizadorUF(limitesUF)
   const motores = new Map()   // UF → { geo, criadoEm, usadoEm }
   const aguardam = new Set(semMemoria.map(s => String(s).trim().toUpperCase()).filter(Boolean))
@@ -187,6 +188,8 @@ export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipa
       throw Object.assign(new Error(`A base de imóveis de ${uf} não pôde ser carregada agora. Tente de novo em instantes.`), { statusCode: 503, publico: true })
     }
     const ctxAlvo = { ...ctx, readBody: ler }
+    const emUso = [...motores.values()].find(m => m.geo === alvo)
+    if (emUso) emUso.pedidos = (emUso.pedidos || 0) + 1
     try {
       return await alvo.handle(ctxAlvo)
     } catch (e) {
@@ -199,6 +202,8 @@ export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipa
         }
       }
       throw e
+    } finally {
+      if (emUso) { emUso.pedidos--; emUso.usadoEm = agora() }
     }
   }
   // para a VAL do motor principal: o motor de um estado com base própria, já carregado (soCarregado: só se já estiver
@@ -208,6 +213,20 @@ export function createGeoEstados({ principal, dirEstados, criarMotor, ufPrincipa
     if (soCarregado && !motores.get(uf)?.geo) return null
     const g = await motor(uf); await g.carregarAsync(); return g
   }
+  // estado parado por ociosoMs sai da memória (0 = nunca): a próxima consulta dele carrega de novo, da cópia em disco.
+  // Quem está carregando ou respondendo fica. coletar() pede a coleta: sem consultas o Node não recolhe por conta própria.
+  async function soltarOciosos() {
+    if (!(ociosoMs > 0)) return []
+    const parados = [...motores].filter(([, m]) => m.geo && !m.pedidos && agora() - m.usadoEm >= ociosoMs)
+    for (const [uf, m] of parados) {
+      motores.delete(uf); m.geo.encerrar?.()
+      log(`Carga por estado: ${uf} saiu da memória (${Math.round((agora() - m.usadoEm) / 60000)} min sem uso)`)
+    }
+    // a coleta espera esta função acabar: aqui dentro, parados ainda aponta para o motor e nada seria liberado
+    if (parados.length) setImmediate(coletar)
+    return parados.map(([uf]) => uf)
+  }
+  if (ociosoMs > 0) setInterval(soltarOciosos, 60000).unref()
   if (bucket) lerIndice()
-  return { handle, disponiveis, aguardandoMemoria, lerIndice, pastaDe, naMemoria: () => [...motores.keys()], motor, outroEstado, ufDoPonto, ufDaConsulta: ctx => ufDaConsulta(ctx, ufDoPonto) }
+  return { handle, disponiveis, aguardandoMemoria, lerIndice, pastaDe, naMemoria: () => [...motores.keys()], motor, outroEstado, soltarOciosos, ufDoPonto, ufDaConsulta: ctx => ufDaConsulta(ctx, ufDoPonto) }
 }
