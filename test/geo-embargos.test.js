@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { Readable } from 'node:stream'
-import { baixarEmbargos, juntarEmbargos, chaveTad, CAMPOS_EMBARGO } from '../server/geo-embargos.js'
+import { baixarEmbargos, cruzarEmbargos, embargosNovos, juntarEmbargos, chaveTad, CAMPOS_EMBARGO } from '../server/geo-embargos.js'
 import { createStore } from '../server/store.js'
 import { createGeoIntel } from '../server/geo-inteligencia.js'
 import { domainError } from '../server/rules.js'
@@ -84,4 +84,23 @@ test('embargos ao vivo no motor: triagem, panorama e EUDR mudam depois da consul
   // falha na consulta: fica o que havia, com o erro no estado
   const geo3 = createGeoIntel({ dataDir: dir, store, domainError, fetchImpl: async () => ({ ok: false, status: 503 }) })
   const s3 = await geo3.atualizarEmbargos(); assert.equal(s3.estado, 'erro'); assert.match(s3.erro, /503/)
+})
+
+test('embargos novos: conta certo e não trava com a lista do Pará (18 mil embargos)', () => {
+  const porImovel = new Map([['A', [['IBAMA', '111-E'], ['ICMBio', '9']]], ['B', [['IBAMA', '333'], ['IBAMA', '111-E']]], ['C', [['IBAMA', '555']]]])
+  assert.equal(embargosNovos(new Set(['111', '333', '444', '555']), new Set(['555']), porImovel), 2, '111 e 333: ativos, fora da base e sobre algum imóvel')
+  const n = 18000, ativos = new Set(Array.from({ length: n }, (_, i) => `T${i}`)), muitos = new Map(Array.from({ length: n }, (_, i) => [`CAR:${i}`, [['IBAMA', `T${i}-A`]]]))
+  const t = Date.now(); assert.equal(embargosNovos(ativos, new Set(), muitos), n)
+  assert.ok(Date.now() - t < 1000, `levou ${Date.now() - t} ms: a conta não pode crescer como embargos × imóveis`)
+})
+
+test('embargos: o cruzamento para no meio quando o estado sai da memória', async () => {
+  const quad = (x, y, d) => ({ type: 'Polygon', coordinates: [[[x, y], [x + d, y], [x + d, y + d], [x, y + d], [x, y]]] })
+  const regs = Array.from({ length: 50 }, (_, i) => ({ id: `CAR:${i}`, b: [-54, -28, -53.98, -27.98] })), grade = new Map([['-1080|-560', regs]])
+  let lidos = 0
+  const geom = { get: () => { lidos++; return JSON.stringify(quad(-54, -28, 0.02)) } }
+  const lista = [{ numero: '1', serie: '', data: '', haTad: 1, g: quad(-53.995, -27.995, 0.005) }]
+  assert.equal(await cruzarEmbargos(lista, { geom, grade, celula: 0.05 }, { parar: () => lidos >= 5 }), null)
+  assert.equal(lidos, 5, 'não abre a geometria dos imóveis que faltam')
+  assert.equal((await cruzarEmbargos(lista, { geom, grade, celula: 0.05 })).porImovel.size, 50)
 })

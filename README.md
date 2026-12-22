@@ -111,6 +111,8 @@ O RS continua no motor principal, sempre na memória. Os outros estados ficam no
 `data/geo/estados/<UF>/`. Cada estado ganha um motor só dele na primeira consulta: o servidor baixa a base do bucket
 para o disco (`GEO_ESTADOS_CACHE`, padrão `.data/estados-cache`, teto `GEO_ESTADOS_CACHE_MB`, padrão 4096) e carrega;
 quando passa do limite (`GEO_ESTADOS_NA_MEMORIA`, padrão 1), o estado usado há mais tempo sai da memória.
+Só uma base carrega por vez (quem troca de estado sem esperar entra na fila), e o cruzamento de embargos do estado que
+saiu para na hora. Estado sem as camadas socioambientais aparece como "sem triagem" na ficha e "conferir" no EUDR.
 
 - **Bucket**: o servidor lê com as credenciais só de leitura (`GEO_BUCKET_ENDPOINT`, `GEO_BUCKET_NOME`,
   `GEO_BUCKET_REGIAO`, `GEO_BUCKET_CHAVE`, `GEO_BUCKET_SEGREDO`, por referência ao bucket no Railway). O índice é

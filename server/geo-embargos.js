@@ -73,8 +73,9 @@ export async function baixarEmbargos(fetchImpl, { uf = 'RS', url = PAMGIA_EMBARG
 
 // cruza os embargos com os imóveis da base (pela grade do motor): Map imóvelId → [[IBAMA, número, data, ha, situação, '']].
 // Só abre a geometria de quem tem a caixa encostando na caixa de algum embargo; `pausa` (async) deixa o servidor respirar.
+// `parar` (estado que saiu da memória): larga a conta no meio e devolve null.
 const encosta = (a, b) => !(a[2] < b[0] || a[0] > b[2] || a[3] < b[1] || a[1] > b[3])
-export async function cruzarEmbargos(embargos, { geom, grade, celula }, { pausa = null } = {}) {
+export async function cruzarEmbargos(embargos, { geom, grade, celula }, { pausa = null, parar = () => false } = {}) {
   const idx = indexarCamadas({ em: embargos.map(e => ({ o: 'IBAMA', n: e.serie ? `${e.numero}-${e.serie}` : e.numero, d: e.data, st: 'ativo', des: '', ...(e.g ? { g: e.g } : { p: e.p, ha: e.haTad }) })) }, celula)
   const candidatos = new Set()
   for (const e of embargos) {
@@ -88,12 +89,23 @@ export async function cruzarEmbargos(embargos, { geom, grade, celula }, { pausa 
   // respondendo as outras requisições no meio do cruzamento
   let ultimo = Date.now(), maiorTrecho = 0
   for (const r of candidatos) {
+    if (parar()) return null
     if (pausa && Date.now() - ultimo > 30) { maiorTrecho = Math.max(maiorTrecho, Date.now() - ultimo); await pausa(); ultimo = Date.now() }
     let g; try { g = simplificar(JSON.parse(String(geom.get(r.id)))) } catch { continue }   // CAR com dezenas de milhares de vértices também
     const sa = cruzarImovel(g, idx, caixa(g))
     if (sa?.em?.length) porImovel.set(r.id, sa.em)
   }
   return { porImovel, candidatos: candidatos.size, maiorTrechoMs: maiorTrecho }
+}
+
+// quantos embargos ativos não vieram na base e estão sobre algum imóvel. Uma passada só: o Pará tem 18 mil embargos, e
+// procurar cada um em todos os imóveis parava o servidor por perto de um minuto.
+export function embargosNovos(ativos, tadsBase, porImovel) {
+  const sobreImovel = new Set()
+  for (const em of porImovel.values()) for (const e of em) sobreImovel.add(chaveTad(e[1]))
+  let n = 0
+  for (const k of ativos) if (!tadsBase.has(k) && sobreImovel.has(k)) n++
+  return n
 }
 
 // junta o que a base trouxe com a consulta de hoje. emBase: a lista original do build (IBAMA e ICMBio).
