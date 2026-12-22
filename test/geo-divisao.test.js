@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { paraUTM, deUTM, perimetro, divisas } from '../server/geo-exportar.js'
 import { poligonoDoPerimetro, paraSirgas, normalizarPerimetro } from '../server/geo-perimetro.js'
 import polygonClipping from 'polygon-clipping'
-import { areaHaGeom, recortar, tirar, unir, cortarNaCaixa, fragmentos, cortarPorArea, aplicarCortes, ajustarCorte, montarDivisao, pedidoOrdem, vizinhosPorLado, ordemPorRegras, validarOrdem, createOrdenadorIA, confrontantesDaPeca, impressaoDivisao, ESQUEMA_ORDEM } from '../server/geo-divisao.js'
+import { areaHaGeom, recortar, tirar, unir, cortarNaCaixa, recortarNoContorno, tirarDoContorno, fragmentos, cortarPorArea, aplicarCortes, ajustarCorte, montarDivisao, pedidoOrdem, vizinhosPorLado, ordemPorRegras, validarOrdem, createOrdenadorIA, confrontantesDaPeca, impressaoDivisao, ESQUEMA_ORDEM } from '../server/geo-divisao.js'
 
 const q = (x, y, d) => ({ type: 'Polygon', coordinates: [[[x, y], [x, y + d], [x + d, y + d], [x + d, y], [x, y]]] })
 const retangulo = (x0, y0, x1, y1) => ({ type: 'Polygon', coordinates: [[[x0, y0], [x0, y1], [x1, y1], [x1, y0], [x0, y0]]] })
@@ -517,6 +517,42 @@ test('cortarNaCaixa: o recorte de uma peça pequena contra o desenho na caixa (c
   // inteiro dentro: os mesmos anéis; fora: null
   assert.deepEqual(cortarNaCaixa(QUADRADO, [-55, -29, -54, -28]), QUADRADO)
   assert.equal(cortarNaCaixa(QUADRADO, [-50, -29, -49, -28]), null)
+})
+
+// CAR em pente: dentes ao norte (a caixa de uma parcela corta vários, o anel sai e volta), borda sul serrilhada (2 mil
+// vértices) e um furo
+function pente({ dentes = 40, serra = 2000 } = {}) {
+  const x0 = -54.30, x1 = -54.20, y0 = -28.40, yVao = -28.35, y1 = -28.30, w = (x1 - x0) / (2 * dentes), anel = []
+  for (let i = 0; i <= serra; i++) anel.push([x0 + (x1 - x0) * i / serra, y0 + (i % 2 ? 0.0005 : 0)])
+  for (let k = 2 * dentes - 1; k >= 0; k--) { const y = k % 2 ? yVao : y1; anel.push([x0 + (k + 1) * w, y], [x0 + k * w, y]) }
+  anel.push(anel[0])
+  return { type: 'Polygon', coordinates: [anel, retangulo(-54.25, -28.39, -54.248, -28.388).coordinates[0]] }
+}
+test('recortarNoContorno e tirarDoContorno: o mesmo que recortar e tirar com o CAR inteiro, também nas peças da montagem', () => {
+  const car = pente(), fora = retangulo(-54.10, -28.40, -54.09, -28.39)
+  const parcelas = {
+    A: retangulo(-54.29, -28.37, -54.26, -28.31),        // atravessa dentes e vãos do pente: parte fora do CAR
+    B: retangulo(-54.215, -28.39, -54.19, -28.36),       // passa da borda leste
+    C: retangulo(-54.255, -28.3995, -54.24, -28.385),    // na borda serrilhada, com o furo
+    D: fora                                              // longe do CAR
+  }
+  assert.ok(car.coordinates[0].length > 2000)
+  for (const g of [...Object.values(parcelas), retangulo(-54.31, -28.41, -54.19, -28.29)]) {
+    assert.ok(Math.abs(areaHaGeom(recortarNoContorno(g, car)) - areaHaGeom(recortar(g, car))) < 1e-6, `${areaHaGeom(recortarNoContorno(g, car))} vs ${areaHaGeom(recortar(g, car))}`)
+    assert.ok(Math.abs(areaHaGeom(tirarDoContorno(g, car)) - areaHaGeom(tirar(g, car))) < 1e-6, `${areaHaGeom(tirarDoContorno(g, car))} vs ${areaHaGeom(tirar(g, car))}`)
+  }
+  assert.equal(recortarNoContorno(fora, car), null); assert.ok(proximo(areaHaGeom(tirarDoContorno(fora, car)), areaHaGeom(fora), 1e-6))
+  // a montagem: cada peça SIGEF com a parte no CAR e a parte fora como no recorte contra o CAR inteiro
+  const d = montarDivisao({ car: { id: 'CAR:P', car: 'RS-P', geom: car }, sigef: Object.entries(parcelas).map(([id, geom]) => ({ id, mats: [id], cns: '1', nome: `Parcela ${id}`, geom })) })
+  assert.deepEqual(d.pecas.map(p => p.parcelaId).sort(), ['A', 'B', 'C']); assert.ok(d.avisos.some(a => /Parcela D.*não cruza/.test(a)), d.avisos.join(' | '))
+  for (const p of d.pecas) {
+    const s = parcelas[p.parcelaId]
+    assert.ok(proximo(p.areaNoCarHa, areaHaGeom(recortar(s, car)), 0.001), `${p.parcelaId}: ${p.areaNoCarHa}`)
+    assert.ok(proximo(p.foraDoCarHa, areaHaGeom(tirar(s, car)), 0.001), `${p.parcelaId}: ${p.foraDoCarHa}`)
+    assert.ok(p.foraDoCarHa > 1, `${p.parcelaId} passa do CAR`)
+  }
+  const soma = d.pecas.reduce((s, p) => s + p.areaNoCarHa, 0) + d.livre.areaHa
+  assert.ok(proximo(soma / d.car.areaHa, 1, 0.005), `${soma} vs ${d.car.areaHa}`)
 })
 
 // ---------------------------------------------------------------------------------------------

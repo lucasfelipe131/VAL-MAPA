@@ -10,6 +10,7 @@ import { createGeoIntel } from '../server/geo-inteligencia.js'
 import { domainError } from '../server/rules.js'
 import { CLASSES_MB } from '../server/geo-mapbiomas.js'
 import { areaHaGeom, recortar, unir, tirar, SISTEMA_ORDEM } from '../server/geo-divisao.js'
+import { createTrabalhador } from '../server/geo-divisao-tarefas.js'
 import { SISTEMA_MATRICULA } from '../server/geo-matricula.js'
 import { SISTEMA_PERIMETRO, paraSirgas } from '../server/geo-perimetro.js'
 import { paraUTM } from '../server/geo-exportar.js'
@@ -92,12 +93,12 @@ function iaFalsa() {
   return { cliente, modo, pedidos }
 }
 
-function preparar({ carA } = {}, store = null, ia = iaFalsa()) {
+function preparar({ carA, prazoOrdemIAms, trabalhoDivisao } = {}, store = null, ia = iaFalsa()) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'geo-div-'))
   escreverBase(dir, { carA }); escreverRaster(dir)
   return (async () => {
     const st = store || createStore({ dataDir: path.join(dir, 'dados') }); if (!store) await st.migrate()
-    const geo = createGeoIntel({ dataDir: dir, store: st, domainError, clienteIA: ia.cliente })
+    const geo = createGeoIntel({ dataDir: dir, store: st, domainError, clienteIA: ia.cliente, ...(prazoOrdemIAms ? { prazoOrdemIAms } : {}), ...(trabalhoDivisao ? { trabalhoDivisao } : {}) })
     const chamar = async (metodo, caminho, corpo) => {
       const url = new URL(caminho, 'http://localhost'), request = Readable.from(corpo ? [Buffer.from(JSON.stringify(corpo))] : []); request.method = metodo
       const res = { status: 0, headers: {}, body: null, raw: null, writeHead(s, h) { this.status = s; this.headers = h }, end(b) { this.raw = b } }
@@ -149,6 +150,81 @@ test('GET de CAR: rascunho com a peça SIGEF e livre ≈ metade; pela parcela ab
   await assert.rejects(chamar('GET', '/api/geo/divisao/CAR%3ANADA'), e => e.statusCode === 404)
 })
 
+test('o contexto, o rascunho e o MapBiomas saem da worker (uma conta para dois pedidos juntos); sem a worker, a mesma divisão', async () => {
+  const contar = t => { const n = {}; return { n, executar: (tarefa, dados) => { n[tarefa] = (n[tarefa] || 0) + 1; return t.executar(tarefa, dados) } } }
+  const worker = createTrabalhador(), pela = contar(worker), aqui = contar(createTrabalhador({ usarWorker: false }))
+  try {
+    const w = await preparar({ trabalhoDivisao: pela }), a = await preparar({ trabalhoDivisao: aqui })
+    // pelo CAR e pela parcela, ao mesmo tempo: o mesmo CAR, contado uma vez
+    const [g1, g2] = await Promise.all([w.chamar('GET', '/api/geo/divisao/CAR%3AA'), w.chamar('GET', '/api/geo/divisao/SIGEF%3AP1')])
+    assert.deepEqual(g1.body, g2.body)
+    assert.equal(pela.n.contexto, 1); assert.equal(pela.n.rascunho, 1); assert.ok(pela.n.mapas >= 1)
+    assert.ok(g1.body.divisao.pecas[0].uso.mataHa > 50, 'o MapBiomas da worker chega à peça')
+    for (const id of ['CAR%3AA', 'CAR%3AF', 'CAR%3AL', 'CAR%3AS', 'CAR%3AX']) assert.deepEqual((await w.chamar('GET', `/api/geo/divisao/${id}`)).body, (await a.chamar('GET', `/api/geo/divisao/${id}`)).body, id)
+    // a proposta com matrículas (monta na linha principal, com os vizinhos da base) e salvar: o mesmo
+    const p = [await w.chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS), await a.chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS)]
+    assert.deepEqual(p[0].body, p[1].body)
+    const s = await Promise.all([w, a].map(x => x.chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: p[0].body.divisao })))
+    const semData = b => ({ ...b, salvaEm: null })
+    assert.equal(s[0].status, 200); assert.deepEqual(semData(s[0].body), semData(s[1].body))
+    assert.ok(aqui.n.contexto >= 5 && aqui.n.rascunho >= 5 && aqui.n.mapas >= 1)
+  } finally { await worker.fechar() }
+})
+
+// quem roda as tarefas, contando cada uma e guardando os dados que recebeu
+const espiao = t => { const pedidos = []; return { pedidos, quantas: nome => pedidos.filter(p => p.tarefa === nome).length, executar: (tarefa, dados) => { pedidos.push({ tarefa, dados }); return t.executar(tarefa, dados) } } }
+const semData = b => ({ ...b, salvaEm: null })
+
+test('salvar: a divisão é conferida na worker (uma tarefa por PUT); sem a worker, ou com ela quebrada, o mesmo vai para o banco e as recusas são as mesmas', async () => {
+  const worker = createTrabalhador(), pela = espiao(worker), quebrada = createTrabalhador({ arquivo: new URL('data:text/javascript,throw new Error("worker quebrada")'), log: { error() {} } })
+  try {
+    const [w, ...outros] = await Promise.all([pela, createTrabalhador({ usarWorker: false }), quebrada].map(t => preparar({ trabalhoDivisao: t })))
+    const d = (await w.chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS)).body.divisao
+    const troca = (id, mudar) => ({ ...d, pecas: d.pecas.map(p => (p.id === id ? { ...p, ...mudar(p) } : p)) })
+    const salvar = async (x, divisao) => { try { return semData((await x.chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao })).body) } catch (e) { return { statusCode: e.statusCode, mensagem: e.message } } }
+    const recusadas = [troca('mat:a', p => ({ geomNoCar: deslocar(p.geomNoCar, 0.004, 0) })), troca('mat:b', () => ({ geomNoCar: peca(d, 'mat:a').geomNoCar })), { ...d, pecas: d.pecas.filter(p => p.id !== 'sigef:P1') }, troca('mat:a', () => ({ origem: 'certidao' }))]
+    for (const [i, x] of recusadas.entries()) {
+      const r = await salvar(w, x)
+      assert.equal(r.statusCode, 422, JSON.stringify(r)); assert.match(r.mensagem, [/fora do contorno do CAR/, /se sobrepõem/, /^As parcelas do SIGEF/, /a leitura dela não veio junto/][i])
+      for (const o of outros) assert.deepEqual(await salvar(o, x), r)
+    }
+    assert.equal(pela.quantas('conferir'), recusadas.length); assert.equal((await w.store.all('divisoes')).length, 0, 'nada salvo')
+    const r = await salvar(w, d), guardada = (await w.store.all('divisoes'))[0].divisao
+    assert.equal(r.salva, true); assert.equal(pela.quantas('conferir'), recusadas.length + 1); conferirInvariantes(guardada)
+    // os pedaços não entram na conferência: ficam na linha principal (num CAR grande, copiar o desenho deles custa caro)
+    assert.deepEqual(Object.keys(pela.pedidos.findLast(p => p.tarefa === 'conferir').dados.divisao).sort(), ['avisos', 'pecas']); assert.deepEqual(guardada.fragmentos, d.fragmentos.map(({ vizinhos, ...f }) => f))
+    for (const o of outros) {
+      assert.deepEqual(await salvar(o, d), r); assert.deepEqual((await o.store.all('divisoes'))[0].divisao, guardada)
+      // a conta na linha principal não mexe no rascunho guardado
+      await o.chamar('DELETE', '/api/geo/divisao/CAR%3AA'); await w.chamar('DELETE', '/api/geo/divisao/CAR%3AA').catch(() => {})
+      assert.deepEqual((await o.chamar('GET', '/api/geo/divisao/CAR%3AA')).body, (await w.chamar('GET', '/api/geo/divisao/CAR%3AA')).body)
+    }
+  } finally { await worker.fechar() }
+})
+
+test('salvar: conta que passa do prazo pede para tentar de novo; erro técnico vira texto simples, com o técnico no log; nada é salvo', async () => {
+  const real = createTrabalhador({ usarWorker: false }), falha = { erro: null }
+  const { chamar, store } = await preparar({ trabalhoDivisao: { executar: (tarefa, dados) => (tarefa === 'conferir' && falha.erro ? Promise.reject(falha.erro) : real.executar(tarefa, dados)) } })
+  const d = (await chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS)).body.divisao
+  for (const [erro, padrao] of [[Object.assign(new Error('A tarefa conferir passou de 120000 ms.'), { prazo: true }), /^A conta desta divisão demorou demais\. Tente de novo\.$/], [new Error('Unable to complete output ring'), /^A divisão enviada tem um desenho que não dá para recortar\. Refaça a proposta\.$/]]) {
+    falha.erro = erro
+    const log = await comLog(() => assert.rejects(chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: d }), erro422(padrao)))
+    assert.ok(log.includes('CAR:A (salvar): ' + erro.message), log)
+  }
+  assert.equal((await store.all('divisoes')).length, 0)
+  falha.erro = null
+  assert.equal((await chamar('PUT', '/api/geo/divisao/CAR%3AA', { divisao: d })).body.salva, true)
+})
+
+test('salvar: a parte de fora da parcela SIGEF, medida uma vez, não é medida de novo no próximo PUT', async () => {
+  const pela = espiao(createTrabalhador({ usarWorker: false })), { chamar } = await preparar({ trabalhoDivisao: pela })
+  const d = (await chamar('GET', '/api/geo/divisao/CAR%3AX')).body.divisao, fora = peca(d, 'sigef:X1').foraDoCarHa
+  assert.ok(fora > 1)
+  for (let i = 0; i < 2; i++) assert.equal(peca((await chamar('PUT', '/api/geo/divisao/CAR%3AX', { divisao: d })).body.divisao, 'sigef:X1').foraDoCarHa, fora)
+  const x1 = pela.pedidos.filter(p => p.tarefa === 'conferir').map(p => p.dados.parcelas.find(s => s.id === 'X1').foraHa)
+  assert.deepEqual(x1, [undefined, fora])
+})
+
 test('SIGEF entra se cruzar o CAR com ≥ 1 ha ou ≥ 5% da parcela, ligada ou não ao CAR', async () => {
   const { chamar } = await preparar()
   const d = (await chamar('GET', '/api/geo/divisao/CAR%3AF')).body.divisao
@@ -188,6 +264,29 @@ test('a VAL falha ou devolve ordem que não fecha: a ordem sai pelas regras, com
   ia.modo.ordem = 'invalida'
   const d2 = (await chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS)).body.divisao
   assert.equal(d2.ordem.fonte, 'regras'); assert.ok(d2.avisos.some(x => /não fecha/.test(x) && /regras/.test(x)), d2.avisos.join(' | '))
+})
+
+test('a VAL começa a responder e não para: passado o prazo, o pedido é abortado e a ordem sai pelas regras, com o aviso simples', { timeout: 15000 }, async () => {
+  // como no SDK: a resposta da ordem segue chegando em stream, sem fim, e só para quando o sinal do pedido aborta
+  const ia = iaFalsa(), sinais = [], stream = ia.cliente.beta.messages.stream
+  ia.cliente.beta.messages.stream = (params, opcoes) => {
+    if (params.system !== SISTEMA_ORDEM) return stream(params, opcoes)
+    sinais.push(opcoes?.signal)
+    return { finalMessage: () => new Promise((_, rejeitar) => {
+      const chegando = setInterval(() => {}, 20)
+      opcoes?.signal?.addEventListener('abort', () => { clearInterval(chegando); rejeitar(Object.assign(new Error('Request was aborted.'), { name: 'APIUserAbortError' })) })
+    }) }
+  }
+  const { chamar } = await preparar({ prazoOrdemIAms: 300 }, null, ia)
+  const t0 = Date.now()
+  let d
+  const log = await comLog(async () => { d = (await chamar('POST', '/api/geo/divisao/CAR%3AA/propor', DUAS)).body.divisao })
+  assert.ok(Date.now() - t0 < 10000, 'a proposta não fica esperando a resposta sem fim')
+  assert.equal(sinais.length, 1, 'uma tentativa só'); assert.ok(sinais[0]?.aborted, 'o pedido leva o sinal do prazo, e ele abortou')
+  assert.match(log, /não respondeu no prazo \(300 ms\)/)
+  assert.equal(d.ordem.fonte, 'regras'); assert.ok(d.avisos.includes('A VAL não respondeu; a ordem saiu pelas regras.'), d.avisos.join(' | '))
+  assert.doesNotMatch(JSON.stringify(d), /aborted|prazo|Anthropic|Claude/)
+  assert.equal(d.pecas.length, 3); conferirInvariantes(d)
 })
 
 test('cortes: mover um corte deixa as peças desenhadas, a soma igual; ajustar volta a 20 ha', async () => {
@@ -531,6 +630,6 @@ test('a divisão salva vem do banco pelo CAR (findBy), sem ler a tabela de divis
   const g = (await chamar('GET', '/api/geo/divisao/CAR%3AA')).body
   assert.equal(g.salva, true); assert.deepEqual(g.divisao.pecas.map(p => p.id).sort(), d.pecas.map(p => p.id).sort())
   assert.equal((await chamar('GET', '/api/geo/divisao/CAR%3AA/memorial?formato=html')).status, 200)
-  assert.equal(lidas.filter(n => n === 'divisoes').length, 0, `leu a tabela inteira: ${lidas.join(', ')}`)
+  assert.equal(lidas.filter(n => n === 'divisoes' || n === 'matriculas').length, 0, `leu a tabela inteira: ${lidas.join(', ')}`)
   assert.ok(buscas.length >= 4 && buscas.every(([n, campo, v]) => n === 'divisoes' && campo === 'carId' && v === 'CAR:A'), JSON.stringify(buscas))
 })

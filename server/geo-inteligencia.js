@@ -275,7 +275,7 @@ export function juntarCabecalhos(cabs) {
 
 // uf: estado da base (embargos ao vivo do IBAMA e textos; padrão RS); arquivoBrasil: PAM nacional (padrão
 // <dataDir>/brasil); ufsExtras: estados com base em outros motores (carga por estado, server/geo-estados.js)
-export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer = false, malhasDir = dataDir ? path.join(dataDir, '..', 'malhas') : null, fetchImpl = fetch, clienteIA = null, motorIA = null, uf: ufBase = null, arquivoBrasil = null, ufsExtras = null, embargosAoCarregar = false, outroEstado = null, localizarUF = null }) {
+export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer = false, malhasDir = dataDir ? path.join(dataDir, '..', 'malhas') : null, fetchImpl = fetch, clienteIA = null, motorIA = null, prazoOrdemIAms = 45000, trabalhoDivisao = null, uf: ufBase = null, arquivoBrasil = null, ufsExtras = null, embargosAoCarregar = false, outroEstado = null, localizarUF = null }) {
   // dados da ficha calculados antes (scripts/geo-municipios.mjs), embarcados ao lado da base
   const lerPre = nome => { try { return dataDir ? JSON.parse(fs.readFileSync(path.join(dataDir, `municipios-${nome}.json`), 'utf8')) : null } catch { return null } }
   const pre = { relevo: lerPre('relevo')?.itens || null, credito: lerPre('credito'), estrutura: lerPre('estrutura') }
@@ -558,8 +558,9 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   }
   // no servidor: carrega a base logo depois de subir e, em seguida, monta os produtores da base (empresas incluídas)
   if (aquecer) setTimeout(() => carregarAsync().then(() => setTimeout(() => { try { prospectos(); const t = Date.now(), i = rastros.info(); if (i) console.log(`Rastros de nomes: ${i.total} (Censo 2022, OpenStreetMap, estradas e localidades) em ${Date.now() - t} ms`) } catch (e) { console.error('Produtores da base:', e.message) } setTimeout(atualizarEmbargos, 2000); setTimeout(preCalcular, 15000) }, 500)).catch(e => console.error('Motor geo:', e.message)), 1500)
-  // as contas pesadas da primeira consulta (mercado do RS, pivôs por imóvel) ficam prontas antes do primeiro pedido
-  function preCalcular() { const t = Date.now(); try { mercadoRsBase(); pivosPorImovel(); creditoBase(); console.log(`Pré-cálculo (mercado do RS, pivôs por imóvel e crédito) em ${Date.now() - t} ms`) } catch (e) { console.error('Pré-cálculo:', e.message) } }
+  // as contas pesadas da primeira consulta (mercado do RS, pivôs por imóvel) ficam prontas antes do primeiro pedido; a
+  // worker da divisão do CAR abre junto
+  function preCalcular() { const t = Date.now(); try { mercadoRsBase(); pivosPorImovel(); creditoBase(); console.log(`Pré-cálculo (mercado do RS, pivôs por imóvel e crédito) em ${Date.now() - t} ms`) } catch (e) { console.error('Pré-cálculo:', e.message) } divisoes.aquecer() }
   // embargos do IBAMA ao vivo a cada 12 h (a primeira vez, logo depois da base e dos produtores da base)
   if (aquecer) setInterval(() => atualizarEmbargos(), 12 * 36e5).unref?.()
 
@@ -3575,7 +3576,7 @@ export function createGeoIntel({ dataFile, dataDir, store, domainError, aquecer 
   const leitor = createLeitorMatricula({ cliente: clienteIA })
   const leituras = new Map()   // id → leitura em andamento (promessa)
   // divisão do CAR por matrícula (geo-divisao-motor.js): base, leituras e MapBiomas por injeção
-  const divisoes = createMotorDivisao({ carregar, naJanela, contemPonto, store, domainError, leitor, clienteIA, rasterMB, usoDoDesenho: usoMBdoDesenho, localDe: localDoImovel, nomeArquivo: slugArq })
+  const divisoes = createMotorDivisao({ carregar, naJanela, contemPonto, store, domainError, leitor, clienteIA, rasterMB, usoDoDesenho: usoMBdoDesenho, localDe: localDoImovel, nomeArquivo: slugArq, prazoOrdemIAms, ...(trabalhoDivisao ? { trabalho: trabalhoDivisao } : {}) })
   const digitos = s => String(s || '').replace(/\D/g, '')
   // imóveis da base ligados à matrícula (o escolhido e os do mesmo número no município/cartório) e o que eles mostram
   async function cruzarMatricula(laudo, { imovelId = '', producerId = '' } = {}) {
