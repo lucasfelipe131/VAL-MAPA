@@ -11,10 +11,32 @@ const polis = g => (!g ? [] : g.type === 'Polygon' ? [g.coordinates] : g.type ==
 // caixa de cada anel, guardada junto do próprio anel: ponto fora da caixa nem percorre os vértices (polígono com
 // muitas partes, como alguns embargos do IBAMA, fica dezenas de vezes mais rápido)
 const caixaAnel = new WeakMap()
+// Contorno com muitos vértices e muitos pontos para testar: as arestas ficam separadas em faixas de latitude, e cada
+// ponto só olha as da faixa dele (as outras não passam na altura do ponto e não mudam o resultado). Fazenda do Pará com
+// 3 mil vértices e mil embargos em cima: de mais de 1 min para uns 3 s.
+function faixasDoAnel(anel, c) {
+  const n = Math.min(256, anel.length >> 2), alt = c[3] - c[1]
+  if (!(alt > 0)) return null
+  const faixa = y => Math.min(n - 1, Math.floor((y - c[1]) / alt * n)), ini = new Int32Array(n + 1)
+  const cada = f => { for (let i = 0, j = anel.length - 1; i < anel.length; j = i++) { const yi = anel[i][1], yj = anel[j][1]; if (yi !== yj) for (let k = faixa(Math.min(yi, yj)), fim = faixa(Math.max(yi, yj)); k <= fim; k++) f(k, i) } }
+  cada(k => { ini[k + 1]++ })
+  for (let k = 0; k < n; k++) ini[k + 1] += ini[k]
+  const arestas = new Int32Array(ini[n]), pos = ini.slice()
+  cada((k, i) => { arestas[pos[k]++] = i })
+  return { faixa, ini, arestas }
+}
 function anelContem(pt, anel) {
   let c = caixaAnel.get(anel)
-  if (!c) { c = [Infinity, Infinity, -Infinity, -Infinity]; for (const [x, y] of anel) { if (x < c[0]) c[0] = x; if (y < c[1]) c[1] = y; if (x > c[2]) c[2] = x; if (y > c[3]) c[3] = y } caixaAnel.set(anel, c) }
+  if (!c) { c = [Infinity, Infinity, -Infinity, -Infinity]; c.usos = 0; for (const [x, y] of anel) { if (x < c[0]) c[0] = x; if (y < c[1]) c[1] = y; if (x > c[2]) c[2] = x; if (y > c[3]) c[3] = y } caixaAnel.set(anel, c) }
   if (pt[0] < c[0] || pt[0] > c[2] || pt[1] < c[1] || pt[1] > c[3]) return false
+  if (anel.length > 64 && ++c.usos > 8) {
+    if (c.faixas === undefined) c.faixas = faixasDoAnel(anel, c)
+    if (c.faixas) {
+      const { faixa, ini, arestas } = c.faixas, k = faixa(pt[1]); let d = false
+      for (let q = ini[k]; q < ini[k + 1]; q++) { const i = arestas[q], [xi, yi] = anel[i], [xj, yj] = anel[i ? i - 1 : anel.length - 1]; if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi) d = !d }
+      return d
+    }
+  }
   let d = false; for (let i = 0, j = anel.length - 1; i < anel.length; j = i++) { const [xi, yi] = anel[i], [xj, yj] = anel[j]; if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi) d = !d } return d
 }
 export const contem = (g, pt) => polis(g).some(p => p[0] && anelContem(pt, p[0]) && !p.slice(1).some(h => anelContem(pt, h)))
@@ -76,7 +98,8 @@ export function indexarCamadas(camadas, celula = 0.05) {
   }
   return { grade, celula, total: itens.length }
 }
-export function cruzarImovel(g, idx, b = caixa(g)) {
+// Aos poucos: devolve o controle a cada item cruzado, para o servidor poder responder no meio de uma fazenda grande.
+export function* cruzarImovelAosPoucos(g, idx, b = caixa(g)) {
   const vistos = new Set(), sa = {}
   let cache = null
   const amostraImovel = () => (cache ||= amostras(g, b))
@@ -85,6 +108,7 @@ export function cruzarImovel(g, idx, b = caixa(g)) {
       for (const it of idx.grade.get(`${i}|${j}`) || []) {
         if (vistos.has(it) || !cruzam(b, it.b)) continue
         vistos.add(it)
+        yield
         const x = it.x
         let ha
         if (it.g) {
@@ -99,6 +123,11 @@ export function cruzarImovel(g, idx, b = caixa(g)) {
       }
   if (sa.d) sa.d.sort((a, c) => c[0] - a[0] || c[1] - a[1])
   return Object.keys(sa).length ? sa : null
+}
+export function cruzarImovel(g, idx, b = caixa(g)) {
+  const conta = cruzarImovelAosPoucos(g, idx, b)
+  let passo; do passo = conta.next(); while (!passo.done)
+  return passo.value
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -104,3 +104,16 @@ test('embargos: o cruzamento para no meio quando o estado sai da memória', asyn
   assert.equal(lidos, 5, 'não abre a geometria dos imóveis que faltam')
   assert.equal((await cruzarEmbargos(lista, { geom, grade, celula: 0.05 })).porImovel.size, 50)
 })
+
+test('embargos: fazenda grande com muitos embargos dá folga e para no meio dela, não só entre uma fazenda e outra', async () => {
+  const quad = (x, y, d) => ({ type: 'Polygon', coordinates: [[[x, y], [x + d, y], [x + d, y + d], [x, y + d], [x, y]]] })
+  const reg = { id: 'CAR:GRANDE', b: [-54, -8, -53.6, -7.6] }, celula = 0.05, grade = new Map()
+  for (let i = Math.floor(-54 / celula); i <= Math.floor(-53.6 / celula); i++) for (let j = Math.floor(-8 / celula); j <= Math.floor(-7.6 / celula); j++) grade.set(`${i}|${j}`, [reg])
+  const geom = { get: () => JSON.stringify(quad(-54, -8, 0.4)) }
+  const lista = Array.from({ length: 100 }, (_, i) => ({ numero: String(i), serie: '', data: '', haTad: 1, g: quad(-53.99 + 0.038 * (i % 10), -7.99 + 0.038 * Math.floor(i / 10), 0.01) }))
+  let vezes = 0
+  assert.equal(await cruzarEmbargos(lista, { geom, grade, celula }, { parar: () => ++vezes > 20 }), null, 'uma fazenda só: tem de parar dentro dela')
+  assert.equal(vezes, 21)
+  const inteiro = await cruzarEmbargos(lista, { geom, grade, celula }, { pausa: async () => {} })
+  assert.equal(inteiro.porImovel.get('CAR:GRANDE').length, 100)
+})
