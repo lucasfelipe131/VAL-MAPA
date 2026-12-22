@@ -84,3 +84,18 @@ test('ponto no polígono: contorno com muitos vértices dá o mesmo resultado da
   assert.equal(cruzarImovel(fazenda, idx).em.length, 200)
   assert.ok(Date.now() - t < 1000, `levou ${Date.now() - t} ms`)
 })
+
+test('embargo com muitas áreas espalhadas: mesmo resultado da conta com todas, olhando só as que encostam no imóvel', () => {
+  const anel = (x, y, d) => [[x, y], [x + d, y], [x + d, y + d], [x, y + d], [x, y]]
+  const partes = Array.from({ length: 900 }, (_, i) => [anel(-54 + 0.1 * (i % 30), -8 + 0.1 * Math.floor(i / 30), 0.01 + 0.0001 * (i % 7))])
+  let lidas = 0   // quantas vezes a conta percorre alguma das áreas
+  const espiadas = partes.map(p => new Proxy(p, { get: (o, k, eu) => { if (k === '0') lidas++; return Reflect.get(o, k, eu) } }))
+  const inteiro = { type: 'MultiPolygon', coordinates: partes }, idx = indexarCamadas({ em: [{ o: 'IBAMA', n: '1', g: { type: 'MultiPolygon', coordinates: espiadas } }] })
+  for (const [x, y, d] of [[-53.005, -7.005, 0.02], [-52.5, -6.5, 0.15], [-51.96, -5.96, 0.02]]) {
+    const imovel = { type: 'Polygon', coordinates: [anel(x, y, d)] }, b = caixa(imovel)
+    lidas = 0
+    const em = cruzarImovel(imovel, idx)?.em, certo = Math.round(sobreposicaoHa(imovel, b, inteiro, caixa(inteiro)) * 10) / 10
+    assert.equal(em?.[0]?.[3] ?? 0, certo)
+    assert.ok(lidas < 30000, `${lidas} leituras: tem de olhar só as áreas perto do imóvel`)
+  }
+})
