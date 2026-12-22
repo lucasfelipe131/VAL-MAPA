@@ -39,7 +39,33 @@ pode ir já. A **base de imóveis** precisa de outra arquitetura antes de sair d
 Fica igual: tudo que depende da base de imóveis (alertas, armazém, terra, mercado, imóveis no mapa, produtores da
 base, empresas, raio, agentes) continua só no RS, e a tela diz isso.
 
-## Fase 2 — Imóveis por estado (decisão pendente)
+## Fase 2 — Imóveis por estado
+
+**Decidido em 20/12/2026: carga por estado (caminho 1).** Feito na branch `geomap-imoveis-por-estado`:
+
+- `server/geo-estados.js`: roteador com um motor por estado sob demanda (limite `GEO_ESTADOS_NA_MEMORIA`, padrão 1);
+  o RS segue no motor principal. A UF vem de `?uf=`, código IBGE, janela/ponto (divisa do IBGE), código do CAR ou
+  imóvel do vínculo; SIGEF pelo ID procura nos estados na memória.
+- `scripts/geo-estado.mjs`: baixa e monta a base de uma UF inteira (CAR sem cancelados, SIGEF ligado ao CAR que o
+  contém, mercado da PAM com a safrinha). Piloto: **MS** (90.853 CARs, 87.674 parcelas SIGEF).
+- Potencial por imóvel com a safrinha (`milho2` no mercado do estado; o RS não muda).
+- A VAL delega as ferramentas de imóveis ao motor do estado do município, do CAR ou do ponto.
+- Ainda não vêm na base de um estado novo: área consolidada, camadas socioambientais, MapBiomas, relevo, solos,
+  crédito por imóvel, empresas, armazéns, VTN e mercado de compra (a tela e a VAL avisam).
+
+**Todos os estados (21/12/2026).** Decidido: bases no **bucket do Railway** (`geomap-estados`) e BA/MG prontas mas
+fechadas até haver memória.
+
+- `scripts/geo-estados-bucket.mjs` (serviço `geomap-construtor`, o app com `GEO_MODO=construtor`): monta cada UF dentro
+  do Railway e envia a `estados/<UF>/`, com o índice `estados/indice.json`. Credenciais de gravação só nesse serviço.
+- `server/s3.js`: cliente S3 sem dependências (assinatura V4). O val-mapa lê com as credenciais só de leitura.
+- `server/geo-estados.js`: estados do índice entram na lista; a base é baixada para o disco na primeira consulta
+  (teto do cache, sai a cópia mais velha), base nova troca a cópia, bucket fora do ar dá 503.
+  `GEO_ESTADOS_SEM_MEMORIA` (padrão `BA,MG`) deixa esses fora.
+- Memória medida: RS 1,4 GB de heap; RS + PR (745 mil imóveis) 3,0 GB, de 4 GB do `npm start`. Os outros estados
+  cabem (pelo número de CARs, o maior depois de BA e MG é o PR); BA e MG pedem subir o heap (o serviço tem teto de 24 GB).
+
+### Caminhos que estavam na mesa
 
 Caminhos:
 

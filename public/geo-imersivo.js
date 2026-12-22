@@ -14,7 +14,8 @@ const comBase = (uf = I.uf) => I.ufsBase.includes(uf)
 const rotuloPanorama = () => (I.uf === 'BR' ? 'Panorama do Brasil' : `Panorama ${I.uf === 'RS' ? 'do RS' : `· ${I.uf}`}`)
 // fora dos estados com a base de imóveis (e no Brasil inteiro) só existem o potencial do IBGE e a carteira
 const METRICAS_NACIONAIS = ['potencial', 'carteira']
-const metricaOk = k => comBase() || METRICAS_NACIONAIS.includes(k)
+const METRICAS_ESTADO = () => ['potencial', 'carteira', ...(I.panCamadas ? ['alertas'] : [])]
+const metricaOk = k => (comBase() ? I.uf === 'RS' || METRICAS_ESTADO().includes(k) : METRICAS_NACIONAIS.includes(k))
 const mAtual = () => (metricaOk(I.metrica) ? I.metrica : 'potencial')
 const esc = s => (V ? V.esc(s) : String(s ?? ''))
 const fmt = (v, d = 0) => (v === null || v === undefined || v === '' ? '—' : Number(v).toLocaleString('pt-BR', { maximumFractionDigits: d }))
@@ -167,7 +168,8 @@ async function sugerir(texto) {
   mostrarSug(itens)
   if (!nomeNaBase) return
   try {
-    const r = await V.api(`/api/geo/nome?q=${encodeURIComponent(texto.trim())}&municipio=`)
+    // com o panorama num estado de base própria (fora do RS), a busca de nome vai na base daquele estado
+    const r = await V.api(`/api/geo/nome?q=${encodeURIComponent(texto.trim())}&municipio=${comBase() && I.uf !== 'RS' && I.uf !== 'BR' ? `&uf=${I.uf}` : ''}`)
     if (id !== I.seq || q.value.trim() !== texto.trim()) return
     const base = itens.filter(i => i.tipo !== 'carregando')
     const grupo = GRUPO_NOME, pontos = r.pontos || []
@@ -487,7 +489,11 @@ async function trocarUF(uf, { voar = true, inicial = false } = {}) {
       itens = (I.brasil?.ufs || []).map(u => ({ codigoIbge: u.uf, municipio: u.nome, potencialMediaT: u.mediaT, potencialAnoBomT: u.anoBomT, lavouraVeraoHa: u.veraoHa, segundaSafraHa: u.segundaSafraHa, invernoHa: u.invernoHa, municipios: u.municipios, baseImoveis: u.baseImoveis, ehUF: true }))
     } else {
       malha = await V.loadMesh(uf)
-      if (comBase(uf)) itens = (await V.api('/api/geo/panorama')).itens
+      if (comBase(uf)) {
+        // estado com base própria fora do RS: o servidor carrega a base dele na primeira vez (pode levar um minuto)
+        const lento = uf !== 'RS' ? setTimeout(() => V.toast(`Carregando os imóveis de ${NOME_UF[uf] || uf} (na primeira vez leva até um minuto)…`), 2500) : null
+        try { const r = await V.api(uf === 'RS' ? '/api/geo/panorama' : `/api/geo/panorama?uf=${uf}`); itens = r.itens; I.panCamadas = uf === 'RS' || r.camadas !== false } finally { clearTimeout(lento) }
+      }
       else itens = (await V.api(`/api/geo/brasil/${uf}`)).itens.map(m => ({ codigoIbge: m.codigoIbge, municipio: m.municipio, potencialMediaT: m.mediaT, potencialAnoBomT: m.anoBomT, lavouraVeraoHa: m.veraoHa, segundaSafraHa: m.segundaSafraHa, invernoHa: m.invernoHa, foraDaBase: true }))
     }
     if (seq !== I.ufSeq) return false
@@ -622,6 +628,7 @@ function desenharLegenda() {
     <div class="im-escala" style="--n:${cores.length}">${faixa}</div>
     <div class="im-escala-rot" style="--n:${cores.length}">${q.map(v => `<span>${esc(met.curto(v))}</span>`).join('')}</div>
     <div class="im-pan-rodape"><span class="im-faixa"><i style="background:${SEM_DADO};opacity:.45"></i>sem dado</span><small>${fmt(n)} de ${fmt(I.feicoes.length)} ${unidade} · ${esc(met.fonte)}</small></div>
+    ${comBase() && I.uf !== 'RS' ? `<p class="im-merc-nota">Imóveis do CAR e do SIGEF de ${esc(NOME_UF[I.uf] || I.uf)} carregados. ${I.panCamadas ? '' : 'Triagem socioambiental (PRODES, terras indígenas, UCs) ainda não feita; '}armazém, terra e mercado ainda são só do RS.</p>` : ''}
     ${!comBase() ? `<p class="im-merc-nota">${I.uf === 'BR' ? 'Toque num estado para ver os municípios.' : `A base de imóveis (CAR e SIGEF) de ${esc(NOME_UF[I.uf] || I.uf)} ainda não foi carregada: alertas, armazém, terra e mercado ficam para depois.`}</p>` : ''}`}`}`
 }
 // legenda do Mercado: o modo (líder, disputa, empresa), a empresa escolhida e, no modo líder, as cores das 8 que
@@ -783,7 +790,7 @@ function htmlTopoMun(d) {
   return `${topo}
     <div class="im-fm-kpis">
       <div><span>Potencial na safra média</span><b>${d.potencialMediaT ? abrev(d.potencialMediaT) : '—'}</b><small>${d.potencialAnoBomT ? `ano bom: ${abrev(d.potencialAnoBomT)}` : 'IBGE PAM'}</small></div>
-      <div><span>Lavoura de verão</span><b>${d.lavouraVeraoHa ? `${fmt(d.lavouraVeraoHa)} ha` : '—'}</b><small>soja + milho (IBGE)</small></div>
+      <div><span>Lavoura de verão</span><b>${d.lavouraVeraoHa ? `${fmt(d.lavouraVeraoHa)} ha` : '—'}</b><small>${I.uf === 'RS' ? 'soja + milho (IBGE)' : 'soja + milho 1ª safra (IBGE)'}</small></div>
       <div><span>Imóveis</span><b>${fmt(d.car)} no CAR</b><small>${fmt(d.sigef)} parcelas SIGEF${d.moduloFiscalHa ? ` · MF ${fmt(d.moduloFiscalHa)} ha` : ''}</small></div>
       <div class="${d.criticos ? 'risco' : ''}"><span>Alerta crítico</span><b>${fmt(d.criticos)}</b><small>${d.car ? `${fmt(pctCrit, pctCrit < 10 ? 1 : 0)}% dos imóveis do CAR` : '—'}${d.atencao ? ` · ${fmt(d.atencao)} em atenção` : ''}</small></div>
     </div>
@@ -791,9 +798,10 @@ function htmlTopoMun(d) {
     <div class="gf-acoes">
       <button type="button" class="btn small primary" data-m-imoveis>Ver imóveis no mapa</button>
       <button type="button" class="btn small" data-m-nomes>Buscar nomes aqui</button>
-      <button type="button" class="btn small ghost" data-m-rel>Relatório</button>
+      ${I.uf === 'RS' ? '<button type="button" class="btn small ghost" data-m-rel>Relatório</button>' : ''}
     </div>
-    <div class="im-fm-val"><b>Perguntar à VAL sobre ${esc(d.municipio)}</b><div>${ATALHOS_MUN.map(a => `<button type="button" class="im-chip" data-m-val="${a.id}" title="${esc(a.dica)}">${esc(a.rotulo)}</button>`).join('')}</div></div>
+    ${I.uf === 'RS' ? `<div class="im-fm-val"><b>Perguntar à VAL sobre ${esc(d.municipio)}</b><div>${ATALHOS_MUN.map(a => `<button type="button" class="im-chip" data-m-val="${a.id}" title="${esc(a.dica)}">${esc(a.rotulo)}</button>`).join('')}</div></div>`
+      : `<div class="im-fm-val"><b>Perguntar à VAL sobre ${esc(d.municipio)}</b><div><button type="button" class="im-chip" data-m-val="potencial" title="Potencial de grãos, safrinha e culturas do IBGE">Potencial e culturas</button><button type="button" class="im-chip" data-m-val="vizinhos" title="Os municípios de maior potencial do estado">Maiores do estado</button></div></div>`}
     ${SECOES.map(s => `<section class="im-fm-sec" id="fm-${s.id}" aria-busy="true"><h3>${s.titulo}</h3><div class="im-fm-corpo" data-fm-corpo="${s.id}">${esqueleto()}</div></section>`).join('')}`
 }
 async function carregarParteMun(code, parte, seq) {
@@ -834,7 +842,7 @@ function cliqueFichaMun(e) {
   const emp = e.target.closest('[data-m-empresa]')
   if (emp) return window.valPesquisa?.abrirEmpresa(emp.dataset.mEmpresa)
   const at = e.target.closest('[data-m-val]')
-  if (at) { const a = (d.foraDaBase ? ATALHOS_MUN_BR : ATALHOS_MUN).find(x => x.id === at.dataset.mVal); if (a && window.valPesquisa?.perguntar) { fecharFichaMun(); window.valPesquisa.perguntar(a.frase(d.municipio, I.uf)) } return }
+  if (at) { const a = (d.foraDaBase || I.uf !== 'RS' ? ATALHOS_MUN_BR : ATALHOS_MUN).find(x => x.id === at.dataset.mVal); if (a && window.valPesquisa?.perguntar) { fecharFichaMun(); window.valPesquisa.perguntar(a.frase(d.municipio, I.uf)) } return }
   if (e.target.closest('[data-m-rel]')) return window.open(`/relatorio.html?municipio=${encodeURIComponent(d.municipio)}`, '_blank', 'noopener')
   if (e.target.closest('[data-m-imoveis]')) {
     window.valGeo.ligarCamada(true)
@@ -889,7 +897,7 @@ function htmlHectaresNacional(r) {
     ${p.principais?.length ? `<p class="im-fm-lead">Principais lavouras pela área: ${p.principais.map(c => `${esc(c.nome)} (${fmt(c.areaHa)} ha)`).join(', ')}.</p>` : ''}
     ${fonteFm(`${esc(p.fonte || 'IBGE, Produção Agrícola Municipal')} · ${esc(p.referencia || '')}. Safra média = rendimento médio dos anos, com as secas; ano bom = média dos 2 melhores anos. Safrinha e trigo são colheitas a mais sobre a terra de verão.`)}`
 }
-const semDadoNacional = (r, o) => `<p class="im-fm-vazio">${o} deste município entram com a próxima carga nacional do Geomap (hoje só ${esc((I.ufsBase || ['RS']).join(', '))}).</p>`
+const semDadoNacional = (r, o) => `<p class="im-fm-vazio">${o} deste município entram com a próxima carga nacional do Geomap (hoje só no RS).</p>`
 function htmlHectares(r) {
   if (r.foraDaBase) return htmlHectaresNacional(r)
   const t = r.territorio
@@ -898,7 +906,7 @@ function htmlHectares(r) {
   return `
     ${linhaFm('Área do município', t.areaMunicipioHa ? `${fmt(t.areaMunicipioHa)} ha` : '—', 'limite oficial do IBGE')}
     ${linhaFm('Cadastrada no CAR', `${fmt(t.areaCarHa)} ha`, `${fmt(t.imoveisCar)} imóveis${t.carSobreMunicipioPct != null ? ` · ${fmt(t.carSobreMunicipioPct, 0)}% da área do município${t.carSobreMunicipioPct > 100 ? ' (há cadastros sobrepostos)' : ''}` : ''}`)}
-    ${linhaFm('Área consolidada declarada', `${fmt(t.areaConsolidadaHa)} ha`, 'uso agropecuário anterior a 22/07/2008, declarado no CAR')}
+    ${linhaFm('Área consolidada declarada', !t.areaConsolidadaHa && r.uf && r.uf !== 'RS' ? 'não carregada' : `${fmt(t.areaConsolidadaHa)} ha`, 'uso agropecuário anterior a 22/07/2008, declarado no CAR')}
     ${linhaFm('Lavoura estimada nos imóveis', `${fmt(t.lavouraEstimadaHa)} ha`, `calibrada pela lavoura de verão do IBGE (${fmt(t.lavouraVeraoIbgeHa)} ha)`)}
     ${linhaFm('Certificada no SIGEF (INCRA)', `${fmt(t.areaSigefHa)} ha`, `${fmt(t.parcelasSigef)} parcelas`)}
     ${t.assentamentos ? linhaFm('Assentamentos no CAR', fmt(t.assentamentos), 'cadastros do tipo AST') : ''}
@@ -964,6 +972,7 @@ function htmlCulturas(r) {
     ${fonteFm(`${esc(r.fonte)}. Ano ${r.ano}, o mais recente publicado; variação do rendimento contra ${r.anoAnterior}. Sacas de 60 kg (arroz: 50 kg).`)}`
 }
 function htmlAmbiental(r) {
+  if (!r.foraDaBase && r.uf && r.uf !== 'RS' && !r.camadas) return `<p class="im-fm-vazio">A triagem socioambiental dos imóveis (PRODES, terras indígenas, unidades de conservação) ainda não foi feita para ${esc(NOME_UF[r.uf] || r.uf)}: os imóveis aparecem sem alerta, o que não quer dizer que estejam livres. Os embargos do IBAMA do município aparecem abaixo, ao vivo.</p>`
   if (r.foraDaBase) return `<p class="im-fm-vazio">A triagem socioambiental imóvel por imóvel (PRODES, terras indígenas, unidades de conservação) entra quando a base de imóveis de ${esc(NOME_UF[r.uf] || r.uf || 'este estado')} for carregada. Os embargos do IBAMA do município aparecem abaixo.</p>`
   const s = r.socioambiental, em = s.embargos
   const lista = (itens, f) => (itens.length ? `<ul class="im-fm-lista">${itens.map(f).join('')}</ul>` : '')
@@ -992,7 +1001,7 @@ function htmlAmbiental(r) {
 // --- terra, armazenagem e logística, estrutura e pecuária (dados embarcados: scripts/geo-estrutura.mjs) ---------
 const tMil = t => (t >= 1e6 ? `${fmt(t / 1e6, 2)} mi t` : t >= 1e3 ? `${fmt(t / 1e3, 0)} mil t` : `${fmt(t)} t`)
 function htmlTerra(r) {
-  if (r.foraDaBase && !r.estrutura) return semDadoNacional(r, 'O valor da terra nua (Receita Federal)')
+  if ((r.foraDaBase || (r.uf && r.uf !== 'RS')) && !r.estrutura) return semDadoNacional(r, 'O valor da terra nua (Receita Federal)')
   const v = r.estrutura?.vtn
   if (!v) return `<p class="im-fm-vazio">O município não informou o valor da terra nua à Receita Federal em 2025 nem em 2026.</p>${fonteFm(esc(r.fontesEstrutura?.vtn || 'Receita Federal, VTN'))}`
   const classes = [['Lavoura, aptidão boa', v.lavouraBoa], ['Lavoura, aptidão regular', v.lavouraRegular], ['Lavoura, aptidão restrita', v.lavouraRestrita], ['Pastagem plantada', v.pastagemPlantada], ['Silvicultura ou pastagem natural', v.silviculturaOuPastagemNatural], ['Preservação', v.preservacao]]
@@ -1007,7 +1016,7 @@ function htmlTerra(r) {
     ${fonteFm(`${esc(r.fontesEstrutura?.vtn || '')}. Valor de ${v.ano}, informado pelo ${esc(v.informadoPor || 'município')}. É a referência fiscal do ITR para a terra sem benfeitorias, não laudo de avaliação; serve de piso para conversar sobre garantia.`)}`
 }
 function htmlArmazenagem(r) {
-  if (r.foraDaBase && !r.estrutura) return semDadoNacional(r, 'Os armazéns da CONAB e a logística')
+  if ((r.foraDaBase || (r.uf && r.uf !== 'RS')) && !r.estrutura) return semDadoNacional(r, 'Os armazéns da CONAB e a logística')
   const a = r.estrutura?.armazens, c = r.estrutura?.censo, l = r.estrutura?.logistica, prod = r.producaoMediaT || r.producaoAnoBomT || 0
   const cap = a?.capacidadeT || 0, fazenda = c?.armazemFazendaT || 0
   const cobre = prod ? Math.round(cap / prod * 100) : null
@@ -1027,7 +1036,7 @@ function htmlArmazenagem(r) {
     ${fonteFm(`${esc(r.fontesEstrutura?.armazens || 'CONAB')}. ${esc(r.fontesEstrutura?.logistica || '')} Ligue a camada Armazéns no mapa para ver as unidades de empresas e cooperativas.`)}`
 }
 function htmlEstrutura(r) {
-  if (r.foraDaBase && !r.estrutura) return semDadoNacional(r, 'O Censo Agro e a pecuária')
+  if ((r.foraDaBase || (r.uf && r.uf !== 'RS')) && !r.estrutura) return semDadoNacional(r, 'O Censo Agro e a pecuária')
   const c = r.estrutura?.censo, p = r.estrutura?.pecuaria
   if (!c && !p) return '<p class="im-fm-vazio">Sem dados do IBGE para este município.</p>'
   const pct = (a, b) => (a != null && b ? ` (${fmt(a / b * 100, 0)}%)` : '')
